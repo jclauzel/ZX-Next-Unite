@@ -14,7 +14,7 @@
 // version a controller reads over the wire can never drift from the
 // one printed on screen. On a bump ALSO update ZX_NEXT_UNITE_DOTN_VERSION
 // in zxnu_config.py (the app's refresh-your-.sync5 advisory).
-#define SYNC_VERSION "5.9.18"
+#define SYNC_VERSION "5.9.19"
 
 #define TIMEOUT 20000
 #define TIMEOUT_FLUSHUART 10000
@@ -1812,6 +1812,18 @@ extern void listen_rfsize(char *arg, unsigned char *inbuf, unsigned char *scratc
 // invocation at a time, so static is safe.
 static char fn[256];
 
+// Is the argument line the word *w* (followed by its end or a space)?
+// 5.9.19: one helper for -send, -legacy and the three listen spellings, in
+// place of the hand-unrolled character tests main() carried - code inside
+// main() costs more than the same code in a function (5.9.16, measured).
+static unsigned char arg_is(const char *w)
+{
+    const char *p = fn;
+    while (*w)
+        if (*p++ != *w++) return 0;
+    return (unsigned char)(*p == 0 || *p == ' ');
+}
+
 // v5.9.5 - inbuf is the one buffer that is NOT in main-bank bss any more.
 // uart.asm defines _inbuf as the absolute address $6000: the base of the
 // mmu3 window, which main() points at a private 8 KB page the dotN loader
@@ -1875,7 +1887,8 @@ int main(int arglen, char *rawcmd)
     const char *cipstart_postfix = "\",2048\r\n";
     const char *conffile         = "c:/sys/config/nextsync.cfg";
     char sendmode = 0;
-    char listenmode = 0;   // -listen: run as a remote file server for the PC
+    char listenmode = 0;   // remote file server for the PC: 1 = asked for
+                           // (-listen -l -L), 2 = the bare default (5.9.19)
     unsigned char fnlen;
     unsigned char *dp;
     unsigned short len = 0;
@@ -2022,8 +2035,7 @@ int main(int arglen, char *rawcmd)
     // raw command line so ':' (e.g. c:/foo) survives - parse_cmdline() stops at
     // ':'. Skip the same leading spaces there to stay aligned with fn.
     sendpath[0] = 0;
-    if (len >= 5 && fn[0] == '-' && fn[1] == 's' && fn[2] == 'e' &&
-        fn[3] == 'n' && fn[4] == 'd' && (fn[5] == 0 || fn[5] == ' '))
+    if (arg_is("-send"))
     {
         unsigned short ci = 0, di = 0;
         while (cmdline[ci] == ' ') ci++; // leading spaces in the raw line
@@ -2036,19 +2048,25 @@ int main(int arglen, char *rawcmd)
             sendmode = 1;
     }
 
-    // Detect "-listen" (or its short alias "-l" / "-L"): run as a remote file
-    // server driven by the PC. Like -send, it connects to the saved server
-    // (from the config file). "-l" is accepted because "-listen" is a mouthful
-    // to type; upper-case "-L" too because a lone lower-case l is easily
-    // misread as a 1 or an I on the Next's screen.
-    if (!sendmode &&
-        ((len >= 7 && fn[0] == '-' && fn[1] == 'l' && fn[2] == 'i' && fn[3] == 's' &&
-          fn[4] == 't' && fn[5] == 'e' && fn[6] == 'n' && (fn[7] == 0 || fn[7] == ' ')) ||
-         (len >= 2 && fn[0] == '-' && (fn[1] == 'l' || fn[1] == 'L') &&
-          (fn[2] == 0 || fn[2] == ' '))))
-    {
-        listenmode = 1;
-    }
+    // LISTEN IS THE DEFAULT SINCE 5.9.19 (Julien): a bare ".sync5" - with
+    // or without the speed/anim/verbose switches parse_speed_switches()
+    // has already stripped - runs as the remote file server driven by the
+    // PC, connecting to the saved server like -send. "-listen", "-l" and
+    // "-L" still say the same, so every existing command line keeps
+    // working ("-l" because "-listen" is a mouthful, "-L" because a lone
+    // lower-case l reads as a 1 or an I on the Next's screen).
+    // "-legacy" is the old bare ".sync5": the one-way sync of the PC's
+    // sync root (Sync3/Sync4 classic server). It empties the argument
+    // line, which is exactly what that path used to receive.
+    // A server name saves the config (the first run, or a new PC) and then
+    // listens as a bare ".sync5" does.
+    // The bare default is listenmode 2: it falls back to the one-way sync
+    // when the PC runs the classic server (see the "Listen" handshake).
+    if (arg_is("-legacy"))
+        len = 0;
+    else if (!sendmode &&
+             (!len || arg_is("-listen") || arg_is("-l") || arg_is("-L")))
+        listenmode = (char)(len ? 1 : 2);
 
     // -v (verbose) and -anim/-a (sprite eye-candy) were already recognised and
     // stripped by parse_speed_switches() above, so g_verbose/g_anim are set.
@@ -2073,14 +2091,15 @@ int main(int arglen, char *rawcmd)
             // ever reached after it.
             conprint(
                //12345678901234567890123456789012
-                ".SYNC5 [server] : save cfg\r"
-                ".SYNC5 : sync files from PC\r"
-                ".SYNC5 -send <file|dir> : to PC\r"
-                ".SYNC5 -listen -l -L\r"
-                "  : file server. PC drives:\r"
-                "  ls get put mkdir rmdir rm\r"
-                "  ren free rcpy rfsize\r"
+                ".SYNC5 <server> : save, listen\r"
+                ".SYNC5 : file server (listen)\r"
+                "  (same: -listen -l -L)\r"
+                "  PC drives: ls get put mkdir\r"
+                "  rmdir rm ren free rcpy rfsize\r"
                 "  BREAK key stops it (safe)\r"
+                ".SYNC5 -legacy : one-way sync\r"
+                "  of files from the PC\r"
+                ".SYNC5 -send <file|dir> : to PC\r"
                 ".SYNC5 -slow -default -fast\r"
                 ".SYNC5 -nfc : no UART flow ctl\r"
                 "  (on by default on issue 4/5)\r"
@@ -2125,12 +2144,20 @@ int main(int arglen, char *rawcmd)
             fwrite(filehandle, fn, len);
             fclose(filehandle);
             conprint("Ok\r");
-            goto restorecpu;
+            // 5.9.19 (Julien): saving the address goes straight on to
+            // listen, so the first run - or the first on a new PC - is one
+            // command. listenmode 2, the bare default's: a classic server
+            // still gets the one-way sync. fn/len already hold the address
+            // the connect below uses (len is what CIPSTART copies). A flag
+            // and an else, not a jump: see the classic fallback's note.
+            listenmode = 2;
         }
-
-        len = fread(filehandle, fn, 255);
-        fclose(filehandle);
-        fn[len] = 0;
+        else
+        {
+            len = fread(filehandle, fn, 255);
+            fclose(filehandle);
+            fn[len] = 0;
+        }
     }
     else
     {
@@ -2211,6 +2238,19 @@ int main(int arglen, char *rawcmd)
         g_flow = (unsigned char)(g_flow_ask
                                  && (bid == 2u || bid == 3u)
                                  && g_syncmode != MODE_SLOW);
+        // TURBO ON ISSUE 4 AND LATER (5.9.19, Julien): "The turbo bit enables
+        // the fastz80. Register 7 controls the speed: setting it to 3 runs at
+        // 28MHz, while setting it to 7 runs at 28MHz with the 2-bit toggle
+        // enabled for Turbo mode." Open-ended on purpose, unlike g_flow's
+        // closed {2,3}: Julien wants board issues after 5 to get it too, so
+        // every id from 2 (issue 4) up - which includes 15, the nibble an
+        // emulator with no 0x0F model reads back. The exit's restore writes
+        // nextreg7 (bits 1:0 as found), so turbo goes off with us. NOTE every
+        // TIMEOUT in this file counts loop passes, not time: a faster CPU
+        // makes each one shorter in wall-clock terms. The Z80N nextreg in
+        // place of a writenextreg() call (that form cost 17 bytes).
+        if (bid >= 2u)
+            __asm__("nextreg 0x07, 7");
 
         memcpy(nb, "Brd - t- p", 11);            /* the NUL travels too */
         nb[4] = (char)((bid < 4) ? ('2' + bid) : '?');
@@ -2472,9 +2512,27 @@ connbreak:
         }
         if (len < 12 || checksum(dp, len - 3) != 0 || memcmp(dp, "Listening", 9) != 0)
         {
-            print("Server too old (-listen)");
-            goto closeconn;
+            // 5.9.19: a CLASSIC server (the app's Classic sync, Jari
+            // Komppa's nextsync.py) answers an unknown keyword with a
+            // framed "Error" and keeps the connection. A bare ".sync5"
+            // asked for no mode, so it does what a bare ".sync5" did until
+            // 5.9.19 - the one-way sync - on this same connection: every
+            // prompt that says "run .sync5" for the classic server keeps
+            // working. An explicit -listen/-l/-L still refuses. Falling
+            // OUT of this block (listenmode 0, the Sync3 handshake follows
+            // it) rather than a goto: a new jump into main()'s far end cost
+            // 189 bytes of register-allocation ripple, measured.
+            if (!(listenmode == 2 && len == 5+3 && dp[0] == 'E'))
+            {
+                print("Server too old (-listen)");
+                goto closeconn;
+            }
+            print("Classic server: sync");
+            listenmode = 0;
         }
+    }
+    if (listenmode)
+    {
         // "BREAK exits" earns its place by replacing words that said nothing
         // (5.9.13). -listen is the mode that sits and waits, so it is the one
         // where the user needs telling how to get out - and the -help screen

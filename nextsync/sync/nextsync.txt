@@ -4,6 +4,22 @@ http://iki.fi/sol
 
 
 
+SINCE .SYNC5 5.9.19 (ZX Next Unite): a plain ".sync5" is the LISTENER - the
+remote file server the ZX Next Unite app (or nextsync5.py) drives: browse,
+get, put, mkdir, rename, copy and so on from the PC, until BREAK. ".sync5 -l",
+".sync5 -L" and ".sync5 -listen" still mean the same, so nothing that used
+them breaks. The one-way sync this document describes below - the PC's sync
+folder pushed to the Next by the classic server - is ".sync5 -legacy". A plain
+".sync5" still does it when the PC runs the classic server: the server answers
+the listener's greeting with "Error", and the dot then syncs on the same
+connection ("Classic server: sync" on the Next; the server logs one "Unknown
+command"). An explicit -l / -L / -listen never falls back. ".sync5 <ip or
+host name>" saves the server address, the first time and whenever the PC
+changes, and then listens straight away, as a plain ".sync5" would (with the
+same fallback). "-send", the speed switches (-slow -default -fast)
+and -nfc work with every form; ".sync5 -h" lists them all.
+
+
 What is this?
 -------------
 NextSync provides a way to transfer files to the ZX Spectrum Next using
@@ -120,6 +136,9 @@ ZX SPECTRUM NEXT SIDE SETUP
    it just won't work. You can always try the other one later.
    
 9. Now you can type .sync without parameters and it should do the sync.
+   (.sync5 5.9.19 and later: a plain .sync5 is the listener for the ZX Next
+   Unite app, and falls back to this sync when the PC runs the classic
+   server; .sync5 -legacy asks for the sync outright.)
 
 Now you can add/modify files to the server directory (or, more likely, a 
 subdirectory) and run .sync again. Note that you don't need to close the server.
@@ -380,8 +399,8 @@ or leading slash is stripped by the app, and ".."/"." segments are dropped so
 nothing can escape the destination folder.
 
 This requires an up-to-date app: send mode negotiates a new protocol version,
-"Sync4". Plain ".sync" (receiving, PC -> Next) still uses "Sync3" exactly as
-before, so existing setups are unaffected. An older app that only knows Sync3
+"Sync4". The one-way sync (receiving, PC -> Next; a plain ".sync" before
+.sync5 5.9.19, ".sync5 -legacy" since) still uses "Sync3" exactly as before. An older app that only knows Sync3
 will refuse the upload ("App too old for upload").
 
 
@@ -410,7 +429,7 @@ mode by then.
 
 Notes / limitations:
 - The configured server (from .sync <server>) is reused; configure it once with
-  a normal .sync first.
+  ".sync <server>" first.
 - Directory recursion keeps one esxDOS directory handle open per nesting level,
   so extremely deep trees may run out of handles.
 - To make room for the send code within the 8KB .dot size limit, this build uses
@@ -507,9 +526,11 @@ builds). Add one of these switches to the .sync command line:
 With no switch the dot keeps its built-in default (fast / 2000000). The switch
 may appear before or after the rest of the command, and works with every form:
 
-    .sync -fast                 sync from PC at 2000000
-    .sync -slow                 sync from PC at 115200
-    .sync <ip> -default         save the server ip (speed irrelevant here)
+    .sync5 -fast                listener (the default since 5.9.19) at 2000000
+    .sync5 -slow                listener at 115200
+    .sync5 -legacy -fast        one-way sync from PC at 2000000
+    .sync -fast                 (before 5.9.19) sync from PC at 2000000
+    .sync <ip> -default         save the server ip (5.9.19+: then listen at 1152000)
     .sync -fast -send mygame    push a file/dir to the app at 2000000
     .sync -send mygame -slow    same, at 115200
 
@@ -537,6 +558,7 @@ dot older than 5.9.12 does not know the switch and shows its help screen
 when it comes first - and after -send it would swallow a trailing -nfc into
 the path, so -send with -nfc needs the 5.9.12 dot.
 
+    .sync5                      file server (5.9.19+), flow control where the board can
     .sync -listen               file server, flow control where the board can
     .sync -listen -nfc          file server, no flow control
     .sync -send mygame -nfc     push a file/dir, no flow control
