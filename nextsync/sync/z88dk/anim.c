@@ -179,15 +179,50 @@ static const unsigned short ufo_mask[16] = {
 // (DOTN_REGISTER_SP, $4000 down). build_dotn.ps1 now guards the map's
 // __BSS_END against REGISTER_SP so a too-thin layout can never ship
 // again.
-static unsigned short spx[N_SPR] = {0};  // 0..319 (9-bit sprite X)
-static unsigned char  spy[N_SPR] = {0};  // 0..255
-static unsigned char  spd[N_SPR] = {0};  // horizontal speed
-static unsigned char  sdir[N_SPR] = {0}; // 0 = moving right, 1 = left
-static unsigned char  sturn[3] = {0};    // birds: >0 = turn tween countdown
-static unsigned char  g_frame = 0;
-static unsigned char  last_frame = 0;    // FRAMES value of the last real tick
-static unsigned char  saved_r15 = 0;
-static unsigned char  g_anim_on = 0;
+//
+// THE FLIGHT (5.9.19): each sprite flies a chain of quadratic Bezier
+// segments. A segment starts where the sprite is (P0), with its control
+// point on the current heading (P1 = P0 + v*N/2), so every join is smooth:
+// speed and direction never change in one frame. At the start of a segment
+// the sprite picks a waypoint, aims a target velocity vt at it, and blends
+// its velocity to vt over the segment's N frames at a constant
+// acceleration. That is exactly the Bezier from P0 through P1 to
+// P0 + (v + vt)*N/2, walked by forward differencing: two adds per axis per
+// frame, no multiply, no table. Gulls: N = 128 frames, vt = 1/128 of the
+// way to the waypoint per frame in x and half that in y, so they climb
+// and dive gently (0.6 pixel a frame on average, 2.5 at most, in the
+// flight simulation). Saucers: N = 64 and twice as quick (1.2 on average,
+// about 5 at most), so they dart off, slow and hang. A sprite covers
+// about half the way to each waypoint before it picks the next: with
+// 64/32-frame segments it covered a quarter and the six stayed bunched in
+// the middle third of the screen (seen on MAME).
+// (Until 5.9.18 every sprite slid at a fixed 1 to 4 pixels a frame, bobbed
+// on a 32-frame triangle wave and turned on a timer.)
+// Units: position 1/64 pixel (sprite coordinates, x 0..319, y 0..255),
+// velocity and acceleration 1/1024 pixel per frame (per frame^2).
+// The field order is anim_tick's: fly_step walks one axis as a, v, p.
+typedef struct {
+    int ax, vx, x;          // x axis: acceleration, velocity, position
+    int ay, vy, y;          // y axis
+    unsigned char seg;      // frames left in this segment
+} fly_t;                    // 13 bytes: anim_tick steps by 13
+// The start: spread across the screen, cruising both ways at half a pixel
+// a frame, each choosing its first waypoint at a different frame (seg).
+// Initialized DATA, so anim_begin needs no setup code.
+static fly_t fly[N_SPR] = {
+    { 0,  512,  40 << 6, 0, 0,  48 << 6,  1 },
+    { 0, -512,  84 << 6, 0, 0,  74 << 6, 10 },
+    { 0,  512, 128 << 6, 0, 0, 100 << 6, 19 },
+    { 0, -512, 172 << 6, 0, 0, 126 << 6,  5 },
+    { 0,  512, 216 << 6, 0, 0, 152 << 6, 14 },
+    { 0, -512, 260 << 6, 0, 0, 178 << 6, 23 }
+};
+static unsigned char fly_i = 0;         // the sprite anim_tick is on
+static unsigned char fly_sh = 0;        // its segment length, log2 N
+static unsigned int  g_rnd = 1;         // xorshift state, never 0
+static unsigned char last_frame = 0;    // FRAMES value of the last real tick
+static unsigned char saved_r15 = 0;
+static unsigned char g_anim_on = 0;
 
 // FRAMES (sysvar 23672): incremented at 50 Hz by the ROM's IM1 interrupt
 // handler, which keeps running the whole time the dot works - a plain RAM
@@ -213,38 +248,10 @@ static void upload_pattern(unsigned char slot, const unsigned short *mask,
     }
 }
 
-// Write the 4 attribute bytes for sprite i: X, Y, (X msb / palette / mirror),
-// (visible + pattern). Selecting the slot first resets the attribute index.
-// *mirror* (always 0 or 1, from sdir) sets the attribute-2 X-mirror bit,
-// used for the leftward heading.
-static void put_sprite(unsigned char i, unsigned short x, unsigned char y,
-                       unsigned char pattern, unsigned char mirror)
-{
-    IO_SPRITE_SLOT = i;
-    IO_SPRITE_ATTRIBUTE = (unsigned char)(x & 0xFF);      // attr0: X lsb
-    IO_SPRITE_ATTRIBUTE = y;                              // attr1: Y
-    IO_SPRITE_ATTRIBUTE = (unsigned char)(((x >> 8) & 1)  // attr2: X msb, pal 0
-                          | (unsigned char)(mirror << 3));//        + X mirror
-    IO_SPRITE_ATTRIBUTE = (unsigned char)(0x80 | pattern);// attr3: visible+pattern
-}
-
-// Pattern-slot uploads and per-sprite start states, table-driven: the six
-// explicit upload_pattern calls + the init arithmetic cost ~90 more bytes of
-// the (packed-full) head page than these rows. Values are identical to the
-// old computed ones.
 static const unsigned short *const pat_mask[6] = {
     gull_up, gull_level, gull_down,   // gull wing poses -> slots 0/1/2
     ufo_mask,                         // saucer -> slot 3 (cyan dome, grey body)
-    gull_bank, gull_edge              // turn tween -> slots 4/5
-};
-static const unsigned char spr_init[N_SPR][4] = {
-    // x/8   y  speed dir      (x stored /8 so it fits a byte; old formulas:
-    {   0,  40,   1,   0 },   // x = i*48, y = 40+i*22, spd = 1+(i&3);
-    {   6,  62,   2,   1 },   // dir: bird 1 and saucer 4 start leftward so
-    {  12,  84,   3,   0 },   // the flock/fleet moves both ways from the
-    {  18, 106,   4,   0 },   // start; everyone flips later too (anim_tick)
-    {  24, 128,   1,   1 },   // - birds with the turn tween, saucers by
-    {  30, 150,   2,   0 }    // darting back.)
+    gull_bank, gull_edge              // turn poses -> slots 4/5
 };
 
 void anim_begin(void)
@@ -261,106 +268,236 @@ void anim_begin(void)
                        (unsigned char)(i == 3 ? GREY : PINK),
                        (unsigned char)(i == 3 ? CYAN : PINK));
 
-    g_frame = 0;
-    sturn[0] = sturn[1] = sturn[2] = 0;
-    for (i = 0; i < N_SPR; i++)
-    {
-        spx[i] = (unsigned short)((unsigned short)spr_init[i][0] << 3);
-        spy[i] = spr_init[i][1];
-        spd[i] = spr_init[i][2];
-        sdir[i] = spr_init[i][3];
-        put_sprite(i, spx[i], spy[i], (unsigned char)(i < 3 ? 0 : 3), sdir[i]);
-    }
-    g_anim_on = 1;
+    // The waypoints differ from run to run; xorshift must not start at 0.
+    g_rnd = *((unsigned int *)23672) | 1;
+    g_anim_on = 1;          // the first tick places the sprites
 }
 
-void anim_tick(void)
+// One step of the flight for all six sprites, then their attributes.
+// Z80N assembly: the C version of the same flight cost 242 more head-page
+// bytes than the old straight-line flock, and the head page had 59 left.
+// Rate limit: at most one step per video frame, however often the safe
+// points come round. Call sites can therefore sit in per-chunk /
+// per-packet loops for free - a repeat call inside the same frame is a
+// ~microsecond early-out, and the flight keeps wall-clock speed whether
+// ticks arrive at 60/s or 6000/s.
+// Gull poses: facing follows the heading (X mirror when vx < 0). Turning
+// round means slowing through vx = 0, where the bird shows its edge
+// (|vx| under 1/8 px a frame) with banked wings either side of it (under
+// 1/4), the hardware mirror flipping slot 4 - the old 4-pose turn, now
+// played by the flight itself. Descending faster than 1/8 px a frame it
+// glides on level wings; otherwise it flaps up, level, down, level about
+// three times a second, each bird a quarter-beat apart.
+void anim_tick(void) __naked
 {
-    // Wing flap cycle: up -> level -> down -> level -> (repeat). Ticks are
-    // frame-locked (below), so the >>1 makes the wings flap at 25 Hz; the
-    // per-bird phase offset stops them flapping in lockstep. Tune the >>1
-    // and/or the phase if it looks too fast or slow on your Next.
-    static const unsigned char flap_frame[4] = { 0, 1, 2, 1 };
-    // Turn tween, indexed by the sturn countdown after decrement (7..0): two
-    // ticks per pose - banked (old heading), edge-on, banked (new heading,
-    // hardware-mirrored), wings level - then normal flight resumes. The
-    // heading itself flips at the edge-on midpoint (countdown == 3).
-    static const unsigned char turn_pat[8] = { 1, 1, 4, 4, 5, 5, 4, 4 };
-    unsigned char i, phf, ph85, ph5;
-    unsigned char fr = FRAMES_LO;
-    // Rate limit: at most one animation step per video frame, however often
-    // the safe points come round. Call sites can therefore sit in per-chunk /
-    // per-packet loops for free - a repeat call inside the same frame is a
-    // ~microsecond early-out, and the movement speed is wall-clock stable
-    // whether ticks arrive at 60/s or 6000/s.
-    if (!g_anim_on || fr == last_frame) return;
-    last_frame = fr;
+    __asm
+    ld   a, (_g_anim_on)
+    or   a
+    ret  z
+    ld   a, (23672)             ; FRAMES
+    ld   hl, _last_frame
+    cp   (hl)
+    ret  z
+    ld   (hl), a
+    push ix
+    ld   ix, _fly
+    xor  a
+fly_next:
+    ld   (_fly_i), a
+    dec  (ix+12)                ; seg
+    call z, fly_aim
+    push ix
+    pop  hl
+    call fly_step               ; x: v += a, p += v/16
+    call fly_step               ; y
+    ld   a, (_fly_i)
+    ld   bc, 0x303B
+    out  (c), a                 ; sprite slot i (resets the attribute index)
+    ld   b, 6
+    ld   e, (ix+4)
+    ld   d, (ix+5)
+    bsra de, b                  ; x in pixels
+    ld   a, e
+    out  (0x57), a              ; attr0: x lsb
+    push de
+    ld   e, (ix+10)
+    ld   d, (ix+11)
+    bsra de, b                  ; y in pixels
+    ld   a, e
+    out  (0x57), a              ; attr1: y
+    pop  de                     ; d bit 0 = x msb
+    ld   h, 0                   ; mirror bit
+    ld   a, (_fly_i)
+    cp   3
+    ld   a, 3                   ; saucer pattern
+    jr   nc, fly_put
+    ld   a, (ix+2)
+    rla
+    ld   a, (ix+3)
+    rla                         ; vx / 128
+    or   a
+    jp   p, fly_right
+    ld   h, 8                   ; heading left: X mirror
+    cpl
+fly_right:
+    ld   l, a
+    or   a
+    ld   a, 5                   ; edge-on
+    jr   z, fly_put
+    ld   a, l
+    cp   2
+    ld   a, 4                   ; banked
+    jr   c, fly_put
+    ld   a, (ix+8)
+    rla
+    ld   a, (ix+9)
+    rla                         ; vy / 128
+    dec  a
+    cp   127
+    ld   a, 1                   ; descending: glide, wings level
+    jr   c, fly_put
+    ld   a, (_fly_i)
+    ld   l, a
+    ld   a, (23672)
+    rrca
+    rrca
+    add  a, l
+    and  3
+    cp   3                      ; up 0, level 1, down 2, level (3 -> 1)
+    jr   nz, fly_put
+    ld   a, 1
+fly_put:
+    or   0x80
+    ld   l, a
+    ld   a, d
+    and  1
+    or   h
+    out  (0x57), a              ; attr2: x msb + mirror
+    ld   a, l
+    out  (0x57), a              ; attr3: visible + pattern
+    ld   de, 13
+    add  ix, de
+    ld   a, (_fly_i)
+    inc  a
+    cp   6
+    jp   c, fly_next
+    pop  ix
+    ret
 
-    g_frame++;
-    // Per-sprite phase offsets as running sums ((g_frame >> 1) + i for the
-    // flap, g_frame + i*85 and + i*5 for turns/bob): zsdcc's multiplies and
-    // repeated index math cost more head-page bytes than three adds.
-    phf = (unsigned char)(g_frame >> 1);
-    ph85 = g_frame;
-    ph5 = g_frame;
-    for (i = 0; i < N_SPR; i++, phf++, ph85 += 85, ph5 += 5)
-    {
-        unsigned short x = spx[i];
-        unsigned char ph, y, pat, mir;
-        signed char bob;
+; HL -> one axis (a, v, p). v += a; p += v >> 4. HL ends on the next axis.
+fly_step:
+    ld   e, (hl)
+    inc  hl
+    ld   d, (hl)
+    inc  hl
+    ld   a, (hl)
+    add  a, e
+    ld   (hl), a
+    ld   e, a
+    inc  hl
+    ld   a, (hl)
+    adc  a, d
+    ld   (hl), a
+    ld   d, a
+    inc  hl
+    ld   b, 4
+    bsra de, b
+    ld   a, (hl)
+    add  a, e
+    ld   (hl), a
+    inc  hl
+    ld   a, (hl)
+    adc  a, d
+    ld   (hl), a
+    inc  hl
+    ret
 
-        mir = 0;
-        if (i < 3 && sturn[i])
-        {
-            // Mid-turn: the bird brakes (X holds) while the 4-pose flip plays.
-            sturn[i]--;
-            if (sturn[i] == 3)
-                sdir[i] ^= 1;
-            pat = turn_pat[sturn[i]];
-            mir = sdir[i];
-        }
-        else
-        {
-            // Move, wrapping at the screen edges: x lives in [0,319], so a
-            // leftward underflow shows up as x >= 320 too (16-bit wrap) and
-            // +320 lands exactly on the old (x + 320 - spd) value.
-            if (sdir[i])
-            {
-                x = (unsigned short)(x - spd[i]);
-                if (x >= 320) x = (unsigned short)(x + 320);
-            }
-            else
-            {
-                x = (unsigned short)(x + spd[i]);
-                if (x >= 320) x = (unsigned short)(x - 320);
-            }
-            spx[i] = x;
-            if (i < 3)
-            {
-                // birds flap through slots 0/1/2, mirrored when flying left
-                pat = flap_frame[phf & 3];
-                mir = sdir[i];
-            }
-            else
-                pat = 3;    // saucers keep their single pose
-            // Occasionally change heading - staggered per sprite (the +i*85
-            // offset) so nobody turns in lockstep. Birds bank through the
-            // 4-pose turn tween; saucers just dart back the way they came
-            // (they're symmetric - an instant reverse reads as UFO-like).
-            if ((ph85 & 127) == 0)
-            {
-                if (i < 3)
-                    sturn[i] = 8;
-                else
-                    sdir[i] ^= 1;
-            }
-        }
-        // gentle vertical bob, triangle wave in [-8,+7] (no trig, no tables)
-        ph = (unsigned char)(ph5 & 31);
-        bob = (ph < 16) ? (signed char)(ph - 8) : (signed char)(23 - ph);
-        y = (unsigned char)(spy[i] + bob);
-        put_sprite(i, x, y, pat, mir);
-    }
+; A new segment for the sprite at IX: a waypoint, then each axis
+; acceleration a = (vt - v) >> sh, and seg = 1 << sh frames.
+fly_aim:
+    ld   a, (_fly_i)
+    cp   3
+    ld   a, 6
+    adc  a, 0                   ; sh: 7 for a gull, 6 for a saucer
+    ld   (_fly_sh), a
+    ld   b, a
+    ld   de, 1
+    bsla de, b
+    ld   (ix+12), e
+    call fly_rnd
+    ld   e, a
+    ld   d, 0
+    add  de, 40                 ; waypoint x: 40..295
+    ld   a, (_fly_sh)
+    sub  4                      ; vt = distance >> 3 (gull) or >> 2
+    call fly_axis
+    call fly_rnd
+    ld   e, a
+    srl  a
+    srl  a
+    neg
+    add  a, e
+    add  a, 24                  ; waypoint y: 24..216
+    ld   e, a
+    ld   d, 0
+    ld   a, (_fly_sh)
+    sub  3                      ; y: half the x rate
+    push ix
+    ld   bc, 6
+    add  ix, bc
+    call fly_axis
+    pop  ix
+    ret
+
+; IX -> one axis (a, v, p); DE = waypoint in pixels; A = the vt shift.
+fly_axis:
+    push af
+    ld   b, 6
+    bsla de, b                  ; waypoint, 1/64 px
+    ld   l, (ix+4)
+    ld   h, (ix+5)
+    ex   de, hl
+    or   a
+    sbc  hl, de                 ; distance = waypoint - p
+    ex   de, hl
+    pop  af
+    ld   b, a
+    bsra de, b                  ; vt
+    ex   de, hl
+    ld   e, (ix+2)
+    ld   d, (ix+3)
+    or   a
+    sbc  hl, de                 ; vt - v
+    ex   de, hl
+    ld   a, (_fly_sh)
+    ld   b, a
+    bsra de, b
+    ld   (ix+0), e
+    ld   (ix+1), d
+    ret
+
+; A random byte in A: the 16-bit xorshift (7,9,8) in John Metcalf form,
+; period 65535. (An 8-bit LCG was tried first: in the flight simulation
+; it gave only 44 different x waypoints.)
+fly_rnd:
+    ld   hl, (_g_rnd)
+    ld   a, h
+    rra
+    ld   a, l
+    rra
+    xor  h
+    ld   h, a
+    ld   a, l
+    rra
+    ld   a, h
+    rra
+    xor  l
+    ld   l, a
+    xor  h
+    ld   h, a
+    ld   (_g_rnd), hl
+    ret
+    __endasm;
 }
 
 void anim_end(void)

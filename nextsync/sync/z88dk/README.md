@@ -17,7 +17,9 @@ build of the *same* `nextsync.c` / `gfx.c` logic, compiled by z88dk instead.
 
 ## Build
 
-Requires z88dk (tested with the build at `C:\z88dk`). PySide app / hdfmonkey are
+Requires z88dk (tested with the build at `C:\z88dk`: since 5.9.19 the nightly
+v27374-a723696fbc-20261202, zsdcc = SDCC 4.6.0; 5.9.18 and before were built with
+v25397 / SDCC 4.5.0, kept in `C:\z88dk_old` - `-Z88dkDir C:\z88dk_old` builds with it). PySide app / hdfmonkey are
 not involved.
 
 ```
@@ -64,9 +66,12 @@ $C000–$FFFF   (mmu6/7)              : NextZXOS (saved/restored by the crt)
 very top of mmu5; v5.2's `0xBF00` wasted the last 256 bytes, which nothing in
 the dotn crt or clib touches). The large buffers (`inbuf`,
 `scratch`, …) are file-scope statics so they land in the main bank and keep the
-stack small. Current layout (v5.9.18): main-bank content ends at `0xBD74`
-(`__BSS_END_head` in `syncdev.map`), leaving 652 bytes of stack below `0xC000`
-(5.9.18 spent 46 on the server's cancel, the size in a get's `N` block and `run_cmd`; 5.9.17 was `0xBD46` / 698 and moved `scratch`, 1280 bytes, out of main-bank bss into the banked window at `0x7000` -
+stack small. Current layout (v5.9.19): main-bank content ends at `0xBE1D`
+(`__BSS_END_head` in `syncdev.map`), leaving 483 bytes of stack below `0xC000`
+(5.9.19 spent 170 - the flock's 48 bytes of state, 10 for turbo, 30 for listen by
+default, 72 for the classic fallback, 10 for listening after saving the address -
+and the nightly compiler gave 1 back; 5.9.18 was
+`0xBD74` / 652 and spent 46 on the server's cancel, the size in a get's `N` block and `run_cmd`; 5.9.17 was `0xBD46` / 698 and moved `scratch`, 1280 bytes, out of main-bank bss into the banked window at `0x7000` -
 the page `inbuf` has lived in since 5.9.5 - and spent about 1580: `run.asm`, the transfer
 display, is ~1330 of hand assembly, the CRC core came over from the head page (62) to make
 room there for `esx_f_fstat`, and the rest is its call sites and the part-file cleanup in `transfer()`; 5.9.16 was `0xBC1B` / 997, having spent 450 on the `Drives` banner line and the invalid-drive gate, as four small functions - inline in `main()` the same code cost 652; 5.9.15 was `0xBA59` / 1447, having spent 48 on the probing `listen_drives`; 5.9.14 was `0xBA29` / 1495,
@@ -78,7 +83,9 @@ one slice, never both; the head page did not move, `crc_update` and
 22 by moving the CPU bump to the top of `main()`, measured both ways against
 5.9.12's 1524)
 (`build_dotn.ps1` refuses a build under 150; 5.7.1's proven floor is 156);
-the primary dot page ends at `0x3EF6` (`__CODE_END_tail`), 10 bytes below the
+the primary dot page ends at `0x3D0F` (`__CODE_END_tail`, v5.9.19: the flock's
+`anim_tick` became Z80N assembly and the nightly compiler gave 61; 5.9.16 ended at
+`0x3EF6`), 497 bytes below the
 hard `0x3F00` line the build enforces (appmake's own fence; the guard said `0x3F0F` until 5.9.5 and was looser than the tool) — content past it triggers appmake's
 "may overlap stack area" warning and sits where the dotn loader's own
 startup/exit stack (SP = `0x4000`) and its 128-byte exit-message buffer
@@ -384,7 +391,9 @@ the ordering, the single state variable and the already-fast path.
 ## `-listen` — remote file server
 
 `.sync5 -listen` connects to the saved server and then acts as a small remote
-file server the PC drives. **Fully backward compatible:** it is only entered
+file server the PC drives. Since 5.9.19 a bare `.sync5` does the same (`-l`, `-L`
+and `-listen` still work), `.sync5 -legacy` is the one-way sync, and a bare
+`.sync5` that meets the classic server falls back to that sync by itself. **Fully backward compatible:** it is only entered
 after a *new* handshake keyword `"Listen"`; every Sync3/Sync4/`-send` path and
 the block framing are untouched, and an un-upgraded dot never sends `"Listen"`
 (an old server just replies `"Error"` and the dot exits).
@@ -721,6 +730,60 @@ update: staging c:/mydir/zxnextremote-n2n.nex.new (115200 bytes)
   mock Next), and the dot side is **hardware-confirmed release by release** on
   real Nexts and clones (most recently v5.9.0's release-and-swap flow, proven
   in both directions).
+- **5.9.19 (3 Dec 2026), tested on hardware by Julien:** the z88dk nightly, the listener by
+  default, a smoother flock, turbo on board issue 4 and later.
+  **Built with the z88dk nightly** in `C:\z88dk` (v27374-a723696fbc-20261202, zsdcc = SDCC
+  4.6.0 r16639; 5.9.18 and before used v25397 / SDCC 4.5.0, kept in `C:\z88dk_old`). The
+  same sources built 1 byte smaller in the main bank and 61 in the head page, in 8 minutes
+  instead of about 20. z88dk/z88dk#3348 (SDCC 4.6.0 drops the low byte of a sum like
+  `0x1000 + (x << 7)` worked out ahead of two branches) was looked for with the scan
+  Santa & the Magic Wagon used for it (`zsdccscan.py`) over the generated assembly of every
+  C file, the four head-page files included: no place of that shape. The dot packs nothing,
+  so the nightly's ZX0 v2 packer changes nothing here.
+  **Listen is the default:** a bare `.sync5` (with or without `-f`/`-s`/`-default`/`-na`/
+  `-nv`/`-nr`/`-nfc`) is the listener; `-listen`, `-l` and `-L` still say the same, so every
+  existing command line works. `-legacy` is the old bare `.sync5`, the one-way sync from the
+  classic server. A server name saves the config, the first time and for a new PC, and
+  then listens straight away as a bare `.sync5` would (Julien: the first run is one
+  command); before 5.9.19 it saved and exited. `-h`: `.SYNC5 <server> : save, listen`.
+  A bare `.sync5` that meets the CLASSIC server (it answers `Listen` with a framed `Error`
+  and keeps the connection) does the one-way sync on that connection - `Classic server:
+  sync` on the Next, one `Unknown command` in the server's log - so every "run .sync5"
+  prompt for the classic server, the app's and older apps', keeps working; an explicit
+  `-listen`/`-l`/`-L` still answers `Server too old (-listen)`. The three listen spellings,
+  `-send` and `-legacy` go through one `arg_is()` helper. `-h` gained the `-legacy` lines.
+  Measured cost: 30 bytes for the flip and its help text, 72 for the fallback. The
+  fallback falls OUT of the `Listen` block (`listenmode = 0`, the Sync3 handshake follows
+  it): the first form, a `goto retryhandshake`, cost 189 - a new jump into `main()`'s far
+  end ripples through zsdcc's register allocation, the 5.9.16 lesson again.
+  **The flock flies Bezier curves** (`anim.c`): each sprite flies a chain of quadratic Bezier
+  segments (C1 joins: the control point is on the current heading), walked by forward
+  differencing - per frame per axis two 16-bit adds and a `bsra de,b`; per segment a new
+  waypoint from a 16-bit xorshift and a constant acceleration. Gulls 128-frame segments,
+  saucers 64, twice as quick; gulls face their heading and turn by slowing through vx = 0
+  (banked, edge-on, banked mirrored: the old 4-pose turn, played by the flight), glide on
+  level wings when descending, flap about 3 times a second otherwise. `anim_tick` is Z80N
+  assembly now (`__naked`): the C form of the same flight cost 242 more head-page bytes.
+  On MAME (shots every 2 frames, `extra/dot-mame/flock_track.py`) the old flock moved
+  2.35 px a frame on average (gulls) and 2.57 (saucers), the first Bezier tuning 0.67 and
+  0.72; that tuning kept the six in the middle third of the screen, so the segments were
+  doubled: the shipped flight measured 0.66 (gulls) and 1.11 (saucers) on average, 1.53
+  and 2.55 at the 95th percentile (old 3.69 and 4.12), over most of the screen. z88dk-ticks (`extra/dot-mame/tick_cost.py`): `anim_tick` 5,253 T a frame
+  on average, 11,662 T at most (all six starting a segment), where the C flock took 10,265 T.
+  Head page 1265 -> 888 bytes for `anim.c`; the main bank pays 48 bytes of flight state.
+  **Turbo on board issue 4 and later:** the board block (board id 2 and up - open-ended
+  so later board issues get it too, Julien; unlike flow control's closed {2,3}, so it
+  includes 15, what an emulator with no 0x0F model reads) writes nextreg 0x07 = 7 -
+  28 MHz with bit 2, Julien's "turbo bit enables the fastz80" - as one Z80N `nextreg`
+  (10 bytes; the `writenextreg()` call was 17, the {2,3} test 12). The exit
+  restores bits 1:0 as found, so turbo goes with the dot. NOT verified: MAME does not
+  model the bit, and every UART `TIMEOUT` counts loop passes, so a faster CPU makes each
+  one shorter in wall-clock terms.
+  Layout: main bank ends `0xBE1D` (483 bytes of stack; 5.9.18 on the old compiler `0xBD74`
+  / 652), head page `0x3D0F` (497 under the `0x3F00` line; was 59). Seen on MAME with the
+  app's RS232 ESP emulation (`extra/dot-mame/`): connect, `ls`, a CRC-verified put; the help
+  screen; a bare `.sync5 -s` against a classic server; `.sync5 127.0.0.1 -s` on a card
+  with no server saved (the address saved, then seated on the listener).
 - **5.9.18 (17 Nov 2026), NOT yet run on hardware:** four small things, all in the transfer
   paths. **The display goes when the next command comes:** the man stayed at the end of his
   line, arms up, under every listing that followed a transfer. `run_cmd(op)` (run.asm, called
