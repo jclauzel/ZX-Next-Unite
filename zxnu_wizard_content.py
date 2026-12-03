@@ -793,10 +793,10 @@ TEXTS = {
         "fr": "🗂 Remote Explorer",
     },
     "btn.classic": {
-        "en": "🔁 Classic Sync", "es": "🔁 Classic Sync",
-        "pt": "🔁 Classic Sync", "pl": "🔁 Classic Sync",
-        "ru": "🔁 Classic Sync", "cs": "🔁 Classic Sync",
-        "fr": "🔁 Classic Sync",
+        "en": "🔁 Legacy NextSync", "es": "🔁 Legacy NextSync",
+        "pt": "🔁 Legacy NextSync", "pl": "🔁 Legacy NextSync",
+        "ru": "🔁 Legacy NextSync", "cs": "🔁 Legacy NextSync",
+        "fr": "🔁 Legacy NextSync",
     },
     # ── SD Card in-depth guide ───────────────────────────────────────────
     "sd.images": {
@@ -1216,48 +1216,62 @@ TEXTS = {
         "en": "ZX Next Unite (and its command-line twin nextsync5.py) is "
               "fully compatible with the LEGACY .sync command — but that "
               "road is one-way only: PC to Next, no picking and "
-              "choosing. That's what the 'Classic Sync' experience is "
-              "for. The shiny new way is the Remote Explorer: complete "
-              "file management between PC and Next. What shall we dive "
-              "into?",
+              "choosing. That's what the 'Legacy NextSync' tab is for — "
+              "hidden until you tick 'Enable legacy NextSync tab' in "
+              "Settings (Advanced mode). The shiny new way is the Remote "
+              "Explorer: complete file management between PC and Next. "
+              "What shall we dive into?",
         "es": "ZX Next Unite (y su gemelo de línea de comandos "
               "nextsync5.py) es totalmente compatible con el comando "
               ".sync CLÁSICO — pero ese camino es de sentido único: del "
-              "PC al Next, sin elegir qué. Para eso está la experiencia "
-              "«Classic Sync». La vía nueva y reluciente es el Remote "
-              "Explorer: gestión completa de archivos entre PC y Next. "
-              "¿En qué nos sumergimos?",
+              "PC al Next, sin elegir qué. Para eso está la pestaña "
+              "«Legacy NextSync», oculta hasta que marques «Activar la "
+              "pestaña Legacy NextSync» en Ajustes (modo Avanzado). La "
+              "vía nueva y reluciente es el Remote Explorer: gestión "
+              "completa de archivos entre PC y Next. ¿En qué nos "
+              "sumergimos?",
         "pt": "O ZX Next Unite (e o seu gémeo de linha de comandos "
               "nextsync5.py) é totalmente compatível com o comando "
               ".sync LEGADO — mas essa estrada é de sentido único: do "
               "PC para o Next, sem escolher o quê. É para isso que "
-              "existe a experiência «Classic Sync». O caminho novo e "
-              "reluzente é o Remote Explorer: gestão completa de "
-              "ficheiros entre PC e Next. Em que mergulhamos?",
+              "existe o separador «Legacy NextSync», escondido até "
+              "assinalares «Ativar o separador Legacy NextSync» nas "
+              "Definições (modo Avançado). O caminho novo e reluzente é "
+              "o Remote Explorer: gestão completa de ficheiros entre PC "
+              "e Next. Em que mergulhamos?",
         "pl": "ZX Next Unite (i jego bliźniak wiersza poleceń "
               "nextsync5.py) jest w pełni zgodny z DAWNYM poleceniem "
               ".sync — ale ta droga jest jednokierunkowa: z PC do "
-              "Nexta, bez wybierania. Po to jest tryb „Classic Sync”. "
+              "Nexta, bez wybierania. Po to jest karta „Legacy "
+              "NextSync”, ukryta, dopóki nie zaznaczysz „Włącz kartę "
+              "Legacy NextSync” w Ustawieniach (tryb Zaawansowane). "
               "Nowa, błyszcząca droga to Remote Explorer: pełne "
               "zarządzanie plikami między PC a Nextem. W co się "
               "zagłębiamy?",
         "ru": "ZX Next Unite (и его близнец для командной строки "
               "nextsync5.py) полностью совместим со СТАРОЙ командой "
               ".sync — но эта дорога односторонняя: с ПК на Next, без "
-              "выбора файлов. Для этого и есть режим «Classic Sync». "
+              "выбора файлов. Для этого и есть вкладка «Legacy "
+              "NextSync» — она скрыта, пока вы не отметите «Включить "
+              "вкладку Legacy NextSync» в Настройках (режим "
+              "Расширенные). "
               "Новый блестящий путь — Remote Explorer: полное "
               "управление файлами между ПК и Next. Во что нырнём?",
         "cs": "ZX Next Unite (a jeho dvojče pro příkazovou řádku "
               "nextsync5.py) je plně kompatibilní se STARÝM příkazem "
               ".sync — ale ta cesta je jednosměrná: z PC do Nextu, bez "
-              "vybírání. Od toho je zážitek „Classic Sync“. Nová lesklá "
+              "vybírání. Od toho je záložka „Legacy NextSync“, skrytá, "
+              "dokud nezaškrtneš „Zapnout záložku Legacy NextSync“ v "
+              "Nastavení (režim Pokročilé). Nová lesklá "
               "cesta je Remote Explorer: kompletní správa souborů mezi "
               "PC a Nextem. Do čeho se ponoříme?",
         "fr": "ZX Next Unite (et son jumeau en ligne de commande "
               "nextsync5.py) est entièrement compatible avec l'ANCIENNE "
               "commande .sync — mais cette route est à sens unique : du "
               "PC vers le Next, sans tri possible. C'est à cela que "
-              "sert l'expérience « Classic Sync ». La nouvelle voie "
+              "sert l'onglet « Legacy NextSync », masqué tant que vous "
+              "n'avez pas coché « Activer l'onglet Legacy NextSync » "
+              "dans les Réglages (mode Avancé). La nouvelle voie "
               "étincelante, c'est le Remote Explorer : gestion complète "
               "des fichiers entre PC et Next. Où plongeons-nous ?",
     },
@@ -1448,39 +1462,39 @@ TEXTS = {
     },
     "ns.classic": {
         "en": "The new sync5 command still speaks the legacy Sync3 "
-              "protocol: in 'Classic NextSync' mode, a plain '.sync5' "
+              "protocol: in 'Legacy NextSync' mode, a plain '.sync5' "
               "on the Next triggers a traditional sync — the server "
               "pushes everything new under the sync root, PC to Next. "
               "Let me show you the knobs that tame it.",
         "es": "El nuevo comando sync5 sigue hablando el protocolo "
-              "clásico Sync3: en modo «Classic NextSync», un «.sync5» a "
+              "clásico Sync3: en modo «Legacy NextSync», un «.sync5» a "
               "secas en el Next lanza una sincronización tradicional — "
               "el servidor envía todo lo nuevo bajo la raíz de "
               "sincronización, del PC al Next. Deja que te enseñe los "
               "mandos que la doman.",
         "pt": "O novo comando sync5 continua a falar o protocolo "
-              "clássico Sync3: em modo «Classic NextSync», um «.sync5» "
+              "clássico Sync3: em modo «Legacy NextSync», um «.sync5» "
               "simples no Next dispara uma sincronização tradicional — "
               "o servidor envia tudo o que é novo sob a raiz de "
               "sincronização, do PC para o Next. Deixa-me mostrar-te os "
               "botões que a domam.",
         "pl": "Nowe polecenie sync5 wciąż mówi starym protokołem "
-              "Sync3: w trybie „Classic NextSync” samo „.sync5” na "
+              "Sync3: w trybie „Legacy NextSync” samo „.sync5” na "
               "Nexcie wyzwala tradycyjną synchronizację — serwer "
               "wypycha wszystko, co nowe w katalogu głównym, z PC do "
               "Nexta. Pokażę ci pokrętła, które ją oswajają.",
         "ru": "Новая команда sync5 по-прежнему говорит на старом "
-              "протоколе Sync3: в режиме «Classic NextSync» простое "
+              "протоколе Sync3: в режиме «Legacy NextSync» простое "
               "«.sync5» на Next запускает традиционную синхронизацию — "
               "сервер отправляет всё новое из корня синхронизации, с "
               "ПК на Next. Покажу ручки, которые её укрощают.",
         "cs": "Nový příkaz sync5 stále mluví starým protokolem Sync3: "
-              "v režimu „Classic NextSync“ prosté „.sync5“ na Nextu "
+              "v režimu „Legacy NextSync“ prosté „.sync5“ na Nextu "
               "spustí tradiční synchronizaci — server pošle vše nové "
               "pod kořenem synchronizace, z PC do Nextu. Ukážu ti "
               "páčky, které ji krotí.",
         "fr": "La nouvelle commande sync5 parle toujours l'ancien "
-              "protocole Sync3 : en mode « Classic NextSync », un "
+              "protocole Sync3 : en mode « Legacy NextSync », un "
               "« .sync5 » tout court sur le Next déclenche une synchro "
               "traditionnelle — le serveur pousse tout ce qui est "
               "nouveau sous la racine de synchronisation, du PC vers le "
@@ -2453,8 +2467,9 @@ STORIES = {
 # step that can only name a MAIN tab would resolve to nothing and be
 # silently skipped - quietly losing two stops on the tour. "sdcard" selects
 # that sub-tab outright; "nextsync" means "either NextSync experience", so
-# it leaves the user on the one they already chose and only picks Classic
-# when they were on the SD Card page.
+# it leaves the user on the one they already chose and, when they were on
+# the SD Card page, picks the Legacy one (no lazy build) - or the Remote
+# Explorer while the Legacy NextSync sub-tab is hidden (9.7.80).
 TOUR_STEPS = (
     # The tour OPENS on Settings so the user can pick their language first
     # (the wizard re-speaks the step live when they do).
@@ -2503,7 +2518,9 @@ ZXNR_ITCH_URL = "https://jclauzel.itch.io/zxnextremote"
 # engine. Node ids double as TEXTS keys (so the translation tripwire covers
 # every screen). Node schema: "buttons" = ordered (button-key, target)
 # pairs where target is another node id or "close"; optional "linux_extra"
-# = a TEXTS key appended only on Linux; optional "goto" = a zxnu_config
+# = a TEXTS key appended only on Linux; optional "needs_legacy_tab" = a
+# button leading to this node is dropped while the Legacy NextSync sub-tab
+# is hidden; optional "goto" = a zxnu_config
 # tab-title constant offered as a "Take me there" button; optional
 # "gesture" for the sprite. Guide schema: "tab" = a zxnu_config tab-title
 # constant, plus an optional "subtab" token ("sdcard" / "nextsync") for the
@@ -2542,7 +2559,10 @@ GUIDES = {
         "start": "ns.what",
         "nodes": {
             # Intro, then a three-way branch: setup / Remote Explorer /
-            # Classic Sync.
+            # Legacy NextSync. That third button is offered only while the
+            # Legacy NextSync sub-tab is shown ("needs_legacy_tab" on its
+            # target node, 9.7.80): its steps name controls of a tab that
+            # is hidden by default.
             "ns.what":   {"buttons": [("btn.next", "ns.compat")]},
             "ns.compat": {"buttons": [("btn.setup", "ns.setup1"),
                                       ("btn.remotexp", "ns.remote"),
@@ -2560,8 +2580,9 @@ GUIDES = {
             "ns.remote2": {"buttons": [("btn.close", "close")],
                            "gesture": "cast",
                            "extra_links": [("btn.itch", "ZXNR_ITCH_URL")]},
-            # Branch 3: Classic Sync -> sync root -> server.
-            "ns.classic": {"buttons": [("btn.next", "ns.root")]},
+            # Branch 3: Legacy NextSync -> sync root -> server.
+            "ns.classic": {"needs_legacy_tab": True,
+                           "buttons": [("btn.next", "ns.root")]},
             "ns.root":   {"buttons": [("btn.next", "ns.server")]},
             "ns.server": {"buttons": [("btn.close", "close")],
                           "gesture": "cast"},

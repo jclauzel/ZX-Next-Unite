@@ -74,8 +74,11 @@ emulator launch buttons below:
 - **Transfer tools → NextSync** — push files over Wi-Fi from your PC to a real Spectrum Next
   (KS1/KS2 or clones with an ESP module) using the `.sync5` dot command.
   The Next can push files back the other way with `-send`, served by the
-  **Classic sync** server (start it from Transfer tools → Classic sync, after
-  choosing a sync root — that is where uploads land). **Quote a
+  **Legacy NextSync** server (the one-way "Classic sync" of earlier
+  releases: its sub-tab is hidden by default since 9.7.80 — tick Settings →
+  Advanced → **Enable legacy NextSync tab**, then start it from Transfer
+  tools → Legacy NextSync, after choosing a sync root — that is where
+  uploads land). **Quote a
   drive-qualified path**, because `:` is BASIC's statement separator and the
   editor rejects the line without quotes:
 

@@ -1361,8 +1361,8 @@ CATALOGS = {
             "Alien Floyd's — mostrar la pestaña «Alien Floyd's» a pantalla completa (Retro/pygame)",
         "Check for CSpect update on itch.io on startup":
             "Buscar actualizaciones de CSpect en itch.io al iniciar",
-        "CSpect - Discard Beta or Patrons, Builders updates":
-            "CSpect - Descartar actualizaciones Beta, Patrons o Builders",
+        "CSpect - Discard Beta or Patreons, Builders updates":
+            "CSpect - Descartar actualizaciones Beta, Patreons o Builders",
         "Check for ZX Next Unite updates at startup on Github":
             "Buscar actualizaciones de ZX Next Unite en GitHub al iniciar",
         "Offer to update an older .sync5 / ZX Next Remote when a Next connects": "Ofrecer actualizar un .sync5 / ZX Next Remote antiguo cuando se conecta un Next",
@@ -1481,6 +1481,8 @@ CATALOGS = {
             "Tarjeta SD — Avisar cuando una imagen esté casi llena.",
         "Send deleted files to the Recycle Bin (local file explorers).":
             "Enviar los archivos eliminados a la Papelera (exploradores locales).",
+        "Enable legacy NextSync tab":
+            "Activar la pestaña Legacy NextSync",
         "Show the itch.io tab (browse && install your itch.io collections)":
             "Mostrar la pestaña itch.io (explorar e instalar tus colecciones)",
         "Slow transfer": "Transferencia lenta",
@@ -1737,8 +1739,8 @@ CATALOGS = {
             "Puedes seguir las mismas instrucciones que se incluyen en el readme.txt de esa versión.",
         "On your Spectrum Next, clone or image copy the SYNC command that is located in the above release zip file into your Next dot folder.":
             "En tu Spectrum Next, clona o copia en la imagen el comando SYNC que se encuentra en el zip de esa versión dentro de tu carpeta dot del Next.",
-        "Navigate to the NextSync tab, select the root folder to sync on the left.":
-            "Ve a la pestaña NextSync y selecciona a la izquierda la carpeta raíz a sincronizar.",
+        "In Settings (Advanced mode) tick 'Enable legacy NextSync tab', then open Transfer tools → Legacy NextSync and select the root folder to sync on the left.":
+            "En Ajustes (modo Avanzado) marca 'Enable legacy NextSync tab'; después abre Transfer tools → Legacy NextSync y selecciona a la izquierda la carpeta raíz a sincronizar.",
         "Once you have selected the folder hit the 'Prepare Classic NextSync server' button, check the NextSync log window on the right.":
             "Una vez seleccionada la carpeta pulsa el botón 'Preparar servidor NextSync clásico' y comprueba la ventana de registro de NextSync a la derecha.",
         "The first time you run .sync on your Next you will be prompted to select the <server> IP address, this machine running NextSync.":
@@ -3073,8 +3075,8 @@ CATALOGS = {
             "Alien Floyd's — mostrar o separador «Alien Floyd's» em janela completa (Retro/pygame)",
         "Check for CSpect update on itch.io on startup":
             "Procurar atualizações do CSpect no itch.io ao arrancar",
-        "CSpect - Discard Beta or Patrons, Builders updates":
-            "CSpect - Ignorar atualizações Beta, Patrons ou Builders",
+        "CSpect - Discard Beta or Patreons, Builders updates":
+            "CSpect - Ignorar atualizações Beta, Patreons ou Builders",
         "Check for ZX Next Unite updates at startup on Github":
             "Procurar atualizações do ZX Next Unite no GitHub ao arrancar",
         "Offer to update an older .sync5 / ZX Next Remote when a Next connects": "Propor atualizar um .sync5 / ZX Next Remote antigo quando um Next se liga",
@@ -3193,6 +3195,8 @@ CATALOGS = {
             "Cartão SD — Avisar quando uma imagem estiver quase cheia.",
         "Send deleted files to the Recycle Bin (local file explorers).":
             "Enviar os ficheiros eliminados para a Reciclagem (exploradores locais).",
+        "Enable legacy NextSync tab":
+            "Ativar o separador Legacy NextSync",
         "Show the itch.io tab (browse && install your itch.io collections)":
             "Mostrar o separador itch.io (explorar e instalar as suas coleções)",
         "Slow transfer": "Transferência lenta",
@@ -3449,8 +3453,8 @@ CATALOGS = {
             "Podes seguir as mesmas instruções fornecidas no readme.txt dessa versão.",
         "On your Spectrum Next, clone or image copy the SYNC command that is located in the above release zip file into your Next dot folder.":
             "No teu Spectrum Next, clona ou copia para a imagem o comando SYNC que está no zip dessa versão para a pasta dot do teu Next.",
-        "Navigate to the NextSync tab, select the root folder to sync on the left.":
-            "Vai ao separador NextSync e seleciona à esquerda a pasta raiz a sincronizar.",
+        "In Settings (Advanced mode) tick 'Enable legacy NextSync tab', then open Transfer tools → Legacy NextSync and select the root folder to sync on the left.":
+            "Nas Definições (modo Avançado) assinala 'Enable legacy NextSync tab'; depois abre Transfer tools → Legacy NextSync e seleciona à esquerda a pasta raiz a sincronizar.",
         "Once you have selected the folder hit the 'Prepare Classic NextSync server' button, check the NextSync log window on the right.":
             "Depois de selecionada a pasta carrega no botão 'Preparar servidor NextSync clássico' e verifica a janela de registo do NextSync à direita.",
         "The first time you run .sync on your Next you will be prompted to select the <server> IP address, this machine running NextSync.":
@@ -4781,8 +4785,8 @@ CATALOGS = {
             "Alien Floyd's — pokaż pełnoekranową kartę «Alien Floyd's» (Retro/pygame)",
         "Check for CSpect update on itch.io on startup":
             "Sprawdzaj aktualizacje CSpect na itch.io przy starcie",
-        "CSpect - Discard Beta or Patrons, Builders updates":
-            "CSpect - Pomijaj aktualizacje Beta, Patrons i Builders",
+        "CSpect - Discard Beta or Patreons, Builders updates":
+            "CSpect - Pomijaj aktualizacje Beta, Patreons i Builders",
         "Check for ZX Next Unite updates at startup on Github":
             "Sprawdzaj aktualizacje ZX Next Unite na GitHubie przy starcie",
         "Offer to update an older .sync5 / ZX Next Remote when a Next connects": "Proponuj aktualizację starszego .sync5 / ZX Next Remote, gdy Next się połączy",
@@ -4901,6 +4905,8 @@ CATALOGS = {
             "Karta SD — ostrzegaj, gdy obraz jest prawie pełny.",
         "Send deleted files to the Recycle Bin (local file explorers).":
             "Przenoś usuwane pliki do Kosza (lokalne eksploratory).",
+        "Enable legacy NextSync tab":
+            "Włącz kartę Legacy NextSync",
         "Show the itch.io tab (browse && install your itch.io collections)":
             "Pokaż kartę itch.io (przeglądaj i instaluj swoje kolekcje)",
         "Slow transfer": "Wolny transfer",
@@ -5157,8 +5163,8 @@ CATALOGS = {
             "Możesz postępować według tych samych instrukcji z pliku readme.txt tego wydania.",
         "On your Spectrum Next, clone or image copy the SYNC command that is located in the above release zip file into your Next dot folder.":
             "Na swoim Spectrum Next sklonuj lub skopiuj do obrazu polecenie SYNC z zipa tego wydania do folderu dot twojego Nexta.",
-        "Navigate to the NextSync tab, select the root folder to sync on the left.":
-            "Przejdź do karty NextSync i wybierz po lewej folder główny do synchronizacji.",
+        "In Settings (Advanced mode) tick 'Enable legacy NextSync tab', then open Transfer tools → Legacy NextSync and select the root folder to sync on the left.":
+            "W Ustawieniach (tryb Zaawansowane) zaznacz 'Enable legacy NextSync tab', potem otwórz Transfer tools → Legacy NextSync i wybierz po lewej folder główny do synchronizacji.",
         "Once you have selected the folder hit the 'Prepare Classic NextSync server' button, check the NextSync log window on the right.":
             "Po wybraniu folderu naciśnij przycisk 'Przygotuj klasyczny serwer NextSync' i sprawdź okno dziennika NextSync po prawej.",
         "The first time you run .sync on your Next you will be prompted to select the <server> IP address, this machine running NextSync.":
@@ -6491,8 +6497,8 @@ CATALOGS = {
             "Alien Floyd's — показывать полноэкранную вкладку «Alien Floyd's» (Retro/pygame)",
         "Check for CSpect update on itch.io on startup":
             "Проверять обновления CSpect на itch.io при запуске",
-        "CSpect - Discard Beta or Patrons, Builders updates":
-            "CSpect - Пропускать обновления Beta, Patrons и Builders",
+        "CSpect - Discard Beta or Patreons, Builders updates":
+            "CSpect - Пропускать обновления Beta, Patreons и Builders",
         "Check for ZX Next Unite updates at startup on Github":
             "Проверять обновления ZX Next Unite на GitHub при запуске",
         "Offer to update an older .sync5 / ZX Next Remote when a Next connects": "Предлагать обновить устаревший .sync5 / ZX Next Remote при подключении Next",
@@ -6611,6 +6617,8 @@ CATALOGS = {
             "SD-карта — предупреждать, когда образ почти заполнен.",
         "Send deleted files to the Recycle Bin (local file explorers).":
             "Отправлять удалённые файлы в Корзину (локальные проводники).",
+        "Enable legacy NextSync tab":
+            "Включить вкладку Legacy NextSync",
         "Show the itch.io tab (browse && install your itch.io collections)":
             "Показывать вкладку itch.io (просмотр и установка ваших коллекций)",
         "Slow transfer": "Медленная передача",
@@ -6867,8 +6875,8 @@ CATALOGS = {
             "Можете следовать тем же инструкциям из readme.txt этого выпуска.",
         "On your Spectrum Next, clone or image copy the SYNC command that is located in the above release zip file into your Next dot folder.":
             "На вашем Spectrum Next склонируйте или скопируйте в образ команду SYNC из zip-архива этого выпуска в папку dot вашего Next.",
-        "Navigate to the NextSync tab, select the root folder to sync on the left.":
-            "Перейдите на вкладку NextSync и слева выберите корневую папку для синхронизации.",
+        "In Settings (Advanced mode) tick 'Enable legacy NextSync tab', then open Transfer tools → Legacy NextSync and select the root folder to sync on the left.":
+            "В Настройках (режим Расширенные) отметьте 'Enable legacy NextSync tab', затем откройте Transfer tools → Legacy NextSync и слева выберите корневую папку для синхронизации.",
         "Once you have selected the folder hit the 'Prepare Classic NextSync server' button, check the NextSync log window on the right.":
             "Выбрав папку, нажмите кнопку 'Подготовить классический сервер NextSync' и посмотрите окно журнала NextSync справа.",
         "The first time you run .sync on your Next you will be prompted to select the <server> IP address, this machine running NextSync.":
@@ -8197,8 +8205,8 @@ CATALOGS = {
             "Alien Floyd's — zobrazit celookennou kartu «Alien Floyd's» (Retro/pygame)",
         "Check for CSpect update on itch.io on startup":
             "Při startu hledat aktualizace CSpect na itch.io",
-        "CSpect - Discard Beta or Patrons, Builders updates":
-            "CSpect - Přeskakovat aktualizace Beta, Patrons a Builders",
+        "CSpect - Discard Beta or Patreons, Builders updates":
+            "CSpect - Přeskakovat aktualizace Beta, Patreons a Builders",
         "Check for ZX Next Unite updates at startup on Github":
             "Při startu hledat aktualizace ZX Next Unite na GitHubu",
         "Offer to update an older .sync5 / ZX Next Remote when a Next connects": "Nabídnout aktualizaci staršího .sync5 / ZX Next Remote, když se Next připojí",
@@ -8317,6 +8325,8 @@ CATALOGS = {
             "Karta SD — upozornit, když je obraz téměř plný.",
         "Send deleted files to the Recycle Bin (local file explorers).":
             "Přesouvat smazané soubory do Koše (místní průzkumníky).",
+        "Enable legacy NextSync tab":
+            "Zapnout záložku Legacy NextSync",
         "Show the itch.io tab (browse && install your itch.io collections)":
             "Zobrazit kartu itch.io (procházení a instalace vašich kolekcí)",
         "Slow transfer": "Pomalý přenos",
@@ -8573,8 +8583,8 @@ CATALOGS = {
             "Můžete postupovat podle stejných pokynů z readme.txt daného vydání.",
         "On your Spectrum Next, clone or image copy the SYNC command that is located in the above release zip file into your Next dot folder.":
             "Na svém Spectrum Next naklonujte nebo do obrazu zkopírujte příkaz SYNC ze zipu daného vydání do složky dot vašeho Nextu.",
-        "Navigate to the NextSync tab, select the root folder to sync on the left.":
-            "Přejděte na kartu NextSync a vlevo vyberte kořenovou složku k synchronizaci.",
+        "In Settings (Advanced mode) tick 'Enable legacy NextSync tab', then open Transfer tools → Legacy NextSync and select the root folder to sync on the left.":
+            "V Nastavení (režim Pokročilé) zaškrtněte 'Enable legacy NextSync tab', poté otevřete Transfer tools → Legacy NextSync a vlevo vyberte kořenovou složku k synchronizaci.",
         "Once you have selected the folder hit the 'Prepare Classic NextSync server' button, check the NextSync log window on the right.":
             "Po výběru složky stiskněte tlačítko 'Připravit klasický server NextSync' a sledujte okno protokolu NextSync vpravo.",
         "The first time you run .sync on your Next you will be prompted to select the <server> IP address, this machine running NextSync.":
@@ -9912,8 +9922,8 @@ CATALOGS = {
             "Alien Floyd's — afficher l'onglet « Alien Floyd's » plein écran (Rétro/pygame)",
         "Check for CSpect update on itch.io on startup":
             "Vérifier les mises à jour de CSpect sur itch.io au démarrage",
-        "CSpect - Discard Beta or Patrons, Builders updates":
-            "CSpect - Ignorer les mises à jour Beta, Patrons ou Builders",
+        "CSpect - Discard Beta or Patreons, Builders updates":
+            "CSpect - Ignorer les mises à jour Beta, Patreons ou Builders",
         "Check for ZX Next Unite updates at startup on Github":
             "Vérifier les mises à jour de ZX Next Unite sur GitHub au démarrage",
         "Offer to update an older .sync5 / ZX Next Remote when a Next connects": "Proposer de mettre à jour un .sync5 / ZX Next Remote ancien quand un Next se connecte",
@@ -10032,6 +10042,8 @@ CATALOGS = {
             "Carte SD — Avertir quand une image est presque pleine.",
         "Send deleted files to the Recycle Bin (local file explorers).":
             "Envoyer les fichiers supprimés à la Corbeille (explorateurs locaux).",
+        "Enable legacy NextSync tab":
+            "Activer l'onglet Legacy NextSync",
         "Show the itch.io tab (browse && install your itch.io collections)":
             "Afficher l'onglet itch.io (parcourir et installer vos collections)",
         "Slow transfer": "Transfert lent",
@@ -10288,8 +10300,8 @@ CATALOGS = {
             "Vous pouvez suivre les mêmes instructions que celles du readme.txt de cette version.",
         "On your Spectrum Next, clone or image copy the SYNC command that is located in the above release zip file into your Next dot folder.":
             "Sur votre Spectrum Next, clonez ou copiez dans l'image la commande SYNC présente dans le zip de cette version vers le dossier dot de votre Next.",
-        "Navigate to the NextSync tab, select the root folder to sync on the left.":
-            "Allez dans l'onglet NextSync et sélectionnez à gauche le dossier racine à synchroniser.",
+        "In Settings (Advanced mode) tick 'Enable legacy NextSync tab', then open Transfer tools → Legacy NextSync and select the root folder to sync on the left.":
+            "Dans les Réglages (mode Avancé), cochez 'Enable legacy NextSync tab', puis ouvrez Transfer tools → Legacy NextSync et sélectionnez à gauche le dossier racine à synchroniser.",
         "Once you have selected the folder hit the 'Prepare Classic NextSync server' button, check the NextSync log window on the right.":
             "Une fois le dossier sélectionné, cliquez sur le bouton 'Préparer le serveur NextSync classique' et surveillez la fenêtre de journal NextSync à droite.",
         "The first time you run .sync on your Next you will be prompted to select the <server> IP address, this machine running NextSync.":
@@ -10515,6 +10527,9 @@ _TOAST_CATALOGS = {
         "Classic NextSync server not started": "Serveur NextSync classique non démarré",
         "NextSync HTTP bridge started": "Passerelle HTTP NextSync démarrée",
         "NextSync HTTP bridge not started": "Passerelle HTTP NextSync non démarrée",
+        "Legacy NextSync tab still shown": "L'onglet Legacy NextSync reste affiché",
+        "The Classic NextSync server is running: stop it first, then turn this setting off.":
+            "Le serveur NextSync classique est en cours d'exécution : arrêtez-le d'abord, puis désactivez ce réglage.",
         "Remote Explorer NextSync server not started": "Serveur NextSync du Remote Explorer non démarré",
         "Remote Explorer autostart not enabled": "Démarrage automatique du Remote Explorer non activé",
         "Define a sync root folder first, on the NextSync tab's Remote Explorer view.":
@@ -10694,6 +10709,9 @@ _TOAST_CATALOGS = {
         "Classic NextSync server not started": "Servidor NextSync clásico no iniciado",
         "NextSync HTTP bridge started": "Puente HTTP de NextSync iniciado",
         "NextSync HTTP bridge not started": "Puente HTTP de NextSync no iniciado",
+        "Legacy NextSync tab still shown": "La pestaña Legacy NextSync sigue visible",
+        "The Classic NextSync server is running: stop it first, then turn this setting off.":
+            "El servidor NextSync clásico está en ejecución: deténlo primero y después desactiva este ajuste.",
         "Remote Explorer NextSync server not started": "Servidor NextSync del Remote Explorer no iniciado",
         "Remote Explorer autostart not enabled": "Autoarranque del Remote Explorer no activado",
         "Define a sync root folder first, on the NextSync tab's Remote Explorer view.":
@@ -10873,6 +10891,9 @@ _TOAST_CATALOGS = {
         "Classic NextSync server not started": "Servidor NextSync clássico não iniciado",
         "NextSync HTTP bridge started": "Ponte HTTP NextSync iniciada",
         "NextSync HTTP bridge not started": "Ponte HTTP NextSync não iniciada",
+        "Legacy NextSync tab still shown": "O separador Legacy NextSync continua visível",
+        "The Classic NextSync server is running: stop it first, then turn this setting off.":
+            "O servidor NextSync clássico está em execução: pára-o primeiro e depois desativa esta definição.",
         "Remote Explorer NextSync server not started": "Servidor NextSync do Remote Explorer não iniciado",
         "Remote Explorer autostart not enabled": "Arranque automático do Remote Explorer não ativado",
         "Define a sync root folder first, on the NextSync tab's Remote Explorer view.":
@@ -11052,6 +11073,9 @@ _TOAST_CATALOGS = {
         "Classic NextSync server not started": "Klasyczny serwer NextSync nie został uruchomiony",
         "NextSync HTTP bridge started": "Mostek HTTP NextSync uruchomiony",
         "NextSync HTTP bridge not started": "Mostek HTTP NextSync nie został uruchomiony",
+        "Legacy NextSync tab still shown": "Karta Legacy NextSync pozostaje widoczna",
+        "The Classic NextSync server is running: stop it first, then turn this setting off.":
+            "Klasyczny serwer NextSync działa: najpierw go zatrzymaj, a potem wyłącz to ustawienie.",
         "Remote Explorer NextSync server not started": "Serwer NextSync Remote Explorera nie został uruchomiony",
         "Remote Explorer autostart not enabled": "Autostart Remote Explorera nie został włączony",
         "Define a sync root folder first, on the NextSync tab's Remote Explorer view.":
@@ -11231,6 +11255,9 @@ _TOAST_CATALOGS = {
         "Classic NextSync server not started": "Классический сервер NextSync не запущен",
         "NextSync HTTP bridge started": "HTTP-мост NextSync запущен",
         "NextSync HTTP bridge not started": "HTTP-мост NextSync не запущен",
+        "Legacy NextSync tab still shown": "Вкладка Legacy NextSync остаётся видимой",
+        "The Classic NextSync server is running: stop it first, then turn this setting off.":
+            "Классический сервер NextSync работает: сначала остановите его, затем отключите эту настройку.",
         "Remote Explorer NextSync server not started": "Сервер NextSync Remote Explorer не запущен",
         "Remote Explorer autostart not enabled": "Автозапуск Remote Explorer не включён",
         "Define a sync root folder first, on the NextSync tab's Remote Explorer view.":
@@ -11410,6 +11437,9 @@ _TOAST_CATALOGS = {
         "Classic NextSync server not started": "Klasický server NextSync nebyl spuštěn",
         "NextSync HTTP bridge started": "HTTP most NextSync spuštěn",
         "NextSync HTTP bridge not started": "HTTP most NextSync nebyl spuštěn",
+        "Legacy NextSync tab still shown": "Záložka Legacy NextSync zůstává zobrazena",
+        "The Classic NextSync server is running: stop it first, then turn this setting off.":
+            "Klasický server NextSync běží: nejprve jej zastavte, potom toto nastavení vypněte.",
         "Remote Explorer NextSync server not started": "Server NextSync Remote Exploreru nebyl spuštěn",
         "Remote Explorer autostart not enabled": "Automatické spuštění Remote Exploreru nebylo zapnuto",
         "Define a sync root folder first, on the NextSync tab's Remote Explorer view.":

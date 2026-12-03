@@ -1249,6 +1249,12 @@ class WizardManager(QObject):
         for btn_key, target in node["buttons"]:
             if target == "close":
                 buttons.append((self._tr(btn_key), self._dismiss))
+            elif (guide["nodes"][target].get("needs_legacy_tab")
+                  and not self._legacy_subtab_shown()):
+                # The Legacy NextSync branch names controls of a sub-tab
+                # that is hidden by default (9.7.80): offered only while
+                # the user has that tab on screen.
+                continue
             else:
                 buttons.append((self._tr(btn_key),
                                 lambda _=False, g=guide_id, n=target:
@@ -1270,6 +1276,17 @@ class WizardManager(QObject):
     def _subtab_bar(self):
         """The merged Transfer tools tab's sub-tab bar, or None."""
         return getattr(self._host, "nextsync_mode_tabs", None)
+
+    def _legacy_subtab_shown(self):
+        """Is the Legacy NextSync sub-tab on the bar (Settings -> "Enable
+        legacy NextSync tab", off by default since 9.7.80)?"""
+        bar = self._subtab_bar()
+        if bar is None:
+            return False
+        try:
+            return bar.isTabVisible(zxnu_config.TRANSFER_SUBTAB_CLASSIC)
+        except RuntimeError:
+            return False
 
     def _current_subtab(self):
         """Which Transfer tools sub-tab is selected: "sdcard", "remote",
@@ -1307,8 +1324,10 @@ class WizardManager(QObject):
         is a preview, and walking the user past NextSync must not quietly
         rewrite the Remote-Explorer-vs-Classic preference they had set. For
         the same reason "nextsync" leaves an already-chosen experience alone
-        and only falls back to Classic - the view that needs no lazy build -
-        when the SD Card page was the one on screen.
+        and only falls back to the Legacy view - the one that needs no lazy
+        build - when the SD Card page was the one on screen. While the Legacy
+        NextSync sub-tab is hidden (the default since 9.7.80) the Remote
+        Explorer is the only NextSync view there is, and the target.
         """
         bar = self._subtab_bar()
         if bar is None or not want:
@@ -1321,6 +1340,9 @@ class WizardManager(QObject):
             target = zxnu_config.TRANSFER_SUBTAB_BY_TOKEN.get(want)
         if target is None:
             return
+        if (target == zxnu_config.TRANSFER_SUBTAB_CLASSIC
+                and not self._legacy_subtab_shown()):
+            target = zxnu_config.TRANSFER_SUBTAB_REMOTE
         host = self._host
         _prev = getattr(host, "_re_open_restoring", False)
         _prev_sub = getattr(host, "_transfer_subtab_restoring", False)

@@ -112,7 +112,7 @@ SETTINGS_TAB_ROWS = (
     "cspect_params",
     "cspect_mcp",          # checkbox + port: launch CSpect with its own MCP server (9.7.57)
     "cspect_update_check",
-    "cspect_discard_restricted_updates",   # skip beta / patron / builder CSpect builds in that check (9.7.58)
+    "cspect_discard_restricted_updates",   # skip beta / patreon / builder CSpect builds in that check (9.7.58)
     "cspect_rs232_esp",    # the CSpect master checkbox of the same emulation (9.7.58)
     # -- the "RS232 ESP emulation (MAME and CSpect)" group box: ONE worker --
     "rs232_esp_port",
@@ -122,6 +122,7 @@ SETTINGS_TAB_ROWS = (
     "alien_floyd_bg",
     "alien_floyd_tab",
     "nextsync_pygame_anim",
+    "legacy_nextsync_tab",  # show the one-way Legacy NextSync sub-tab (9.7.80) - Advanced, default off
     "itchio_tab",
     "http_bridge",         # master checkbox + port + max connections
     "http_bridge_token",   # the bearer-token row - Advanced only (9.7.63)
@@ -3122,6 +3123,50 @@ def build_settings_pane(
         lambda _s: _settings_alien_tab_changed())
     _place("alien_floyd_tab", host.settings_alien_floyd_tab_checkbox, 0, 1, 2)
 
+    # ── Legacy NextSync sub-tab (9.7.80): hidden unless this is on ────────
+    # The Transfer tools tab's third sub-tab - the one-way PC -> Next push,
+    # "Classic sync" until 9.7.80 - shows only while this is ticked. Default
+    # OFF and a key never saved means OFF (legacy_nextsync_tab_enabled), so
+    # new users and upgraded ones both meet the Remote Explorer alone. An
+    # Advanced row on purpose. The show/hide itself is the NextSync pane's
+    # (host._legacy_nextsync_tab_set_visible), read at click time: it also
+    # leaves the legacy view, and refuses to hide the tab while its server
+    # runs - then the box is ticked again and a toast says why.
+    def _settings_legacy_nextsync_tab_changed():
+        cb = host.settings_legacy_nextsync_tab_checkbox
+        on = cb.isChecked()
+        # Written BEFORE the tab moves: hiding it can select the Remote
+        # Explorer, whose handler saves the whole configuration.
+        configuration_dictionary[SETTING_LEGACY_NEXTSYNC_TAB] = (
+            "true" if on else "false")
+        _set_visible = getattr(host, "_legacy_nextsync_tab_set_visible", None)
+        if _set_visible is not None and not _set_visible(on):
+            configuration_dictionary[SETTING_LEGACY_NEXTSYNC_TAB] = "true"
+            cb.blockSignals(True)
+            cb.setChecked(True)
+            cb.blockSignals(False)
+            host._show_toast(
+                "Legacy NextSync tab still shown",
+                "The Classic NextSync server is running: stop it first, "
+                "then turn this setting off.",
+                variant="yellow", duration_ms=10000)
+            return
+        if not host._initialising:
+            save_configuration_file()
+
+    host.settings_legacy_nextsync_tab_checkbox = QCheckBox(
+        "Enable legacy NextSync tab")
+    host.settings_legacy_nextsync_tab_checkbox.setChecked(False)
+    host.settings_legacy_nextsync_tab_checkbox.setToolTip(
+        "Show the 'Legacy NextSync' sub-tab of Transfer tools: the original\n"
+        "one-way NextSync (PC -> Next only), started on the Next with a plain\n"
+        "'.sync' or '.sync5'. Off by default: the Remote Explorer does the same\n"
+        "job in both directions, with a file explorer on each side.\n"
+        "Saved to the configuration file.")
+    host.settings_legacy_nextsync_tab_checkbox.stateChanged.connect(
+        lambda _s: _settings_legacy_nextsync_tab_changed())
+    _place("legacy_nextsync_tab", host.settings_legacy_nextsync_tab_checkbox, 0, 1, 2)
+
     # ── itch.io: optional online tab (driven by the 'itch-dl' package) ───
     def _itchio_tab_set_visible(on):
         page = getattr(host, "_itchio_tab_widget", None)
@@ -3216,7 +3261,7 @@ def build_settings_pane(
     _place("cspect_update_check", host.settings_cspect_update_check_checkbox, 0, 1, 2)
 
     # ── CSpect: leave the builds most accounts cannot install out of that
-    # check (9.7.58). CSpect's itch.io page also lists Beta, Patrons and
+    # check (9.7.58). CSpect's itch.io page also lists Beta, Patreons and
     # Builders uploads; they are password protected, and the check offered
     # them to everybody. Read by the check itself at startup, so there is
     # nothing to apply here beyond saving the choice.
@@ -3227,16 +3272,16 @@ def build_settings_pane(
         save_configuration_file()
 
     host.settings_cspect_discard_restricted_checkbox = QCheckBox(
-        "CSpect - Discard Beta or Patrons, Builders updates")
+        "CSpect - Discard Beta or Patreons, Builders updates")
     host.settings_cspect_discard_restricted_checkbox.setChecked(
         cspect_discard_restricted_updates(configuration_dictionary))
     host.settings_cspect_discard_restricted_checkbox.setToolTip(
-        "CSpect's itch.io page also lists Beta, Patrons and Builders builds.\n"
+        "CSpect's itch.io page also lists Beta, Patreons and Builders builds.\n"
         "They are password protected - only a few people can install them -\n"
         "yet the startup update check offers them like any other build.\n"
-        "Ticked, an upload whose file name contains 'beta', 'patron' or\n"
-        "'builder' (any capitalisation) is left out of the check: no update\n"
-        "prompt for it, and the newest PUBLIC build is the one compared with\n"
+        "Ticked, an upload whose file name contains 'beta', 'patreon',\n"
+        "'patron' or 'builder' (any capitalisation) is left out of the check:\n"
+        "no update prompt for it, and the newest PUBLIC build is the one compared with\n"
         "the installed CSpect. The log says which build was skipped.\n"
         "Beta builds are never offered, ticked or not.\n"
         "Off by default. Saved to the configuration file; read at the next\n"

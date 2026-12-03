@@ -47,7 +47,7 @@ SUITES = [
     # carried binary is whole, checked in, and built from the source as it
     # stands; deploy, the launch environment, the -com refusal.
     ("test_cspect_esp_plugin.py", 120, None),
-    # "CSpect - Discard Beta or Patrons, Builders updates" (9.7.58): the
+    # "CSpect - Discard Beta or Patreons, Builders updates" (9.7.58): the
     # startup update check leaves the password-protected builds out.
     ("test_cspect_update_filter.py", 120, None),
     # The Settings tab's Basic / Advanced mode and its three group boxes
@@ -55,6 +55,11 @@ SUITES = [
     # collector and the wiring tripwires - headless; the real tab is
     # driven in offscreen phase 7, the MAME RS232 ESP offer in phase 12.
     ("test_settings_basic_advanced.py", 120, None),
+    # The Legacy NextSync sub-tab ("Classic sync" before) is hidden unless
+    # Settings enables it (9.7.80): the decoder (unset = off), the row, the
+    # catalogs and the wiring tripwires - headless; the real tab is driven
+    # in offscreen phases 7 and 18.
+    ("test_legacy_nextsync_tab.py", 120, None),
     ("test_openal_install.py",   120, None),
     ("test_startup_tab_activation.py", 120, None),
     ("test_transfer_tab.py",     120, None),
