@@ -130,9 +130,15 @@ def orchestrate():
     def transfer_subtab(index):
         # Sub-tab FIRST. Selecting the main tab runs the entry work of
         # whichever sub-tab happens to be current, and at the first call that
-        # is still the construction default (Classic sync) - whose prepare
+        # is still the construction default (Legacy NextSync) - whose prepare
         # scan prints the host name and the local IP into the log these
         # frames capture.
+        # The Legacy NextSync sub-tab is hidden by default since 9.7.80
+        # (Settings -> "Enable legacy NextSync tab"), and a hidden tab is not
+        # one to select: show it for this run. Not saved - the capture cfg
+        # keeps the default.
+        if index == TRANSFER_SUBTAB_CLASSIC:
+            win._legacy_nextsync_tab_set_visible(True)
         win.nextsync_mode_tabs.setCurrentIndex(index)
         tab.setCurrentIndex(tab_index(ZX_NEXT_UNITE_TAB_TITLE_TRANSFER))
 

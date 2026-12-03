@@ -1,15 +1,18 @@
 """The CSpect update check leaves password-protected builds out (9.7.58).
 
-CSpect's itch.io page lists more than the public releases: "Beta", "Patrons"
+CSpect's itch.io page lists more than the public releases: "Beta", "Patreons"
 and "Builders" uploads sit beside them, password protected - only a few
 people can install them. The startup update check picked the newest upload
 whatever it was, so everybody was offered ``CSpect4_5_3_0_BuilderPatrons``
 (reported 2026-11-05, with the prompt's screenshot).
 
-Settings -> "CSpect - Discard Beta or Patrons, Builders updates" (off by
+Settings -> "CSpect - Discard Beta or Patreons, Builders updates" (off by
 default, ``cspect_discard_restricted_updates`` in hdfg.cfg) drops every
-upload whose file or version name carries "beta", "patron" or "builder"
-(any capitalisation) BEFORE the newest is picked. Dropped from the list, not
+upload whose file or version name carries "beta", "patron", "patreon" or
+"builder" (any capitalisation) BEFORE the newest is picked. Both spellings
+of the Patreon builds since 9.7.80: the 9.7.58 list had "patron" alone,
+which is not a substring of "Patreons", so ``CSpect4_6_0_0_Patreons`` was
+offered with the box ticked (reported 2026-12-03, with the prompt). Dropped from the list, not
 merely skipped over: the install path downloads ``uploads[0]``, and the
 build left on top is what gets compared - so a newer PUBLIC build hidden
 behind a Patrons one is still offered.
@@ -71,10 +74,20 @@ def with_listing(uploads, call):
 
 def test_words():
     print("--- which builds are restricted")
-    check("the three words", CSPECT_RESTRICTED_BUILD_WORDS == ("beta", "patron", "builder"))
+    check("the words: beta, both spellings of the Patreon builds, builder",
+          CSPECT_RESTRICTED_BUILD_WORDS == ("beta", "patron", "patreon", "builder"))
+    # "patron" is NOT a substring of "patreons": the word the page uses
+    # since 4.6.0.0 needs its own entry (9.7.80).
+    check("premise: 'patron' alone does not catch a Patreons build",
+          "patron" not in "cspect4_6_0_0_patreons"
+          and not cspect_build_is_restricted(
+              "CSpect4_6_0_0_Patreons", words=("beta", "patron", "builder")))
     for name in ("CSpect4_5_3_0_BuilderPatrons", "CSpect4_5_3_0_Patrons",
                  "cspect4_5_3_0_builders", "CSPECT4_5_3_0_BETA", "CSpect_Beta2",
-                 "CSpect4_5_3_0_patron.zip", "Builder"):
+                 "CSpect4_5_3_0_patron.zip", "Builder",
+                 "CSpect4_6_0_0_Patreons", "cspect4_6_0_0_patreons.zip",
+                 "CSPECT4_6_0_0_PATREONS", "CSpect4_6_0_0_PaTrEoN",
+                 "CSpect4_6_0_0_BuilderPatreons"):
         check(f"restricted: {name}", cspect_build_is_restricted(name))
     for name in ("CSpect4_5_1_0", "CSpect4_5_3_0", "CSpect4_5_3_0.zip", "", None,
                  "CSpect_alpha"):
@@ -153,6 +166,29 @@ def test_lookup():
                             discarded=dropped))
     check("only restricted builds listed: nothing to offer",
           info is None and len(dropped) == 2, f"{info} {dropped}")
+    # The reported prompt (2026-12-03): 4.5.1.0 installed, the page's newest
+    # is CSpect4_6_0_0_Patreons, the box ticked - and the update was offered.
+    patreons = upload("CSpect4_6_0_0_Patreons")
+    dropped = []
+    info = with_listing([patreons, public_old], lambda: zxnu_itchio.latest_cspect_upload(
+        "key", discard_words=CSPECT_RESTRICTED_BUILD_WORDS, discarded=dropped))
+    check("a Patreons build is discarded like a Patrons one (the reported prompt)",
+          info and info["version_name"] == "CSpect4_5_1_0"
+          and dropped == ["CSpect4_6_0_0_Patreons"],
+          f"{info and info['version_name']} {dropped}")
+    check("...so an installed CSpect4_5_1_0 is up to date: no prompt",
+          not cspect_version_newer(info["version_name"], "CSpect4_5_1_0"))
+    check("...whatever the capitalisation on the page",
+          all(with_listing([upload(n), public_old],
+                           lambda: zxnu_itchio.latest_cspect_upload(
+                               "key", discard_words=CSPECT_RESTRICTED_BUILD_WORDS)
+                           )["version_name"] == "CSpect4_5_1_0"
+              for n in ("CSpect4_6_0_0_patreons", "CSPECT4_6_0_0_PATREONS",
+                        "CSpect4_6_0_0_PatReons")))
+    check("...and with the setting off it is still the newest, as before",
+          with_listing([patreons, public_old],
+                       lambda: zxnu_itchio.latest_cspect_upload("key")
+                       )["version_name"] == "CSpect4_6_0_0_Patreons")
     check("without the out-list the call still works",
           with_listing(listing, lambda: zxnu_itchio.latest_cspect_upload(
               "key", discard_words=("patron",)))["version_name"] == "CSpect4_5_2_0")
@@ -180,11 +216,13 @@ def test_wiring():
           'if info.get("discarded"):' in chk
           and chk.index('if info.get("discarded"):') < chk.index('if not info.get("newer"):'))
     check("nothing public left: the check says why instead of 'not owned'",
-          "only beta / patron / builder builds" in chk)
+          "only beta / patreon / builder builds" in chk)
     with open(os.path.join(REPO, "zxnu_settings_pane.py"), encoding="utf-8") as fh:
         pane = fh.read()
     check("the Settings checkbox carries the asked label",
-          '"CSpect - Discard Beta or Patrons, Builders updates"' in pane)
+          '"CSpect - Discard Beta or Patreons, Builders updates"' in pane)
+    check("...and the misspelt 9.7.58 label is gone",
+          "Discard Beta or Patrons" not in pane)
     from zxnu_settings_pane import SETTINGS_TAB_ROWS
     rows = list(SETTINGS_TAB_ROWS)
     check("its row sits right under the update check it filters",
@@ -193,7 +231,8 @@ def test_wiring():
     with open(os.path.join(REPO, "zxnu_i18n.py"), encoding="utf-8") as fh:
         i18n = fh.read()
     check("the label is in all six catalogs",
-          i18n.count('"CSpect - Discard Beta or Patrons, Builders updates":') == 6)
+          i18n.count('"CSpect - Discard Beta or Patreons, Builders updates":') == 6
+          and "Discard Beta or Patrons" not in i18n)
 
 
 def main():

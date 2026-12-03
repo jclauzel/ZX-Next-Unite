@@ -855,10 +855,10 @@ def install_via_api(game, api_key, dest_dir, log_cb=None, progress_cb=None,
 def latest_cspect_upload(api_key, game=None, discard_words=(), discarded=None):
     """Look up the newest CSpect build available to this itch.io account.
 
-    *discard_words* (9.7.58, Settings -> "CSpect - Discard Beta or Patrons,
+    *discard_words* (9.7.58, Settings -> "CSpect - Discard Beta or Patreons,
     Builders updates") drops, exactly as the beta rule below does, every
     upload whose file or version name carries one of the words - the
-    password-protected Patrons / Builders builds most accounts cannot
+    password-protected Patreons / Builders builds most accounts cannot
     install. Dropped from the LIST, so the newest build left is what the
     caller compares and what the install downloads. *discarded*, when a
     list, receives the version names dropped for that reason (newest

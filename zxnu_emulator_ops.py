@@ -3596,11 +3596,11 @@ def build_emulator_ops(
             installed_name, installed_exe = find_installed_cspect_version(app_dir)
             if not installed_name:
                 return {"skip": "no itch.io CSpect install was found to update"}
-            # Settings -> "CSpect - Discard Beta or Patrons, Builders
+            # Settings -> "CSpect - Discard Beta or Patreons, Builders
             # updates" (9.7.58): those uploads are password protected, so
             # they are dropped before the newest is picked and the newest
             # PUBLIC build is what gets compared - a newer public build
-            # hidden behind a Patrons one is still offered.
+            # hidden behind a Patreons one is still offered.
             _discard = cspect_discard_restricted_updates(configuration_dictionary)
             _dropped = []
             info = zxnu_itchio.latest_cspect_upload(
@@ -3612,7 +3612,7 @@ def build_emulator_ops(
                         if n and cspect_version_newer(n, installed_name)]
             if not info:
                 if _dropped:
-                    return {"skip": "only beta / patron / builder builds "
+                    return {"skip": "only beta / patreon / builder builds "
                                     "are newer (" + ", ".join(_dropped)
                                     + ") and Settings discards them"}
                 return {"skip": "itch.io lists no CSpect download for this "
@@ -3641,7 +3641,7 @@ def build_emulator_ops(
                     _log_update(ui_tr_now(
                         "CSpect update check: {reason}.").format(
                             reason="skipped " + ", ".join(info["discarded"])
-                            + " - Settings discards beta, patron and "
+                            + " - Settings discards beta, patreon and "
                               "builder builds"))
                 if not info.get("newer"):
                     _log_update(ui_tr_now(

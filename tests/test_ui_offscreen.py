@@ -1,7 +1,7 @@
 """Offscreen end-to-end UI suite for zx-next-unite.
 
 Run everything:   python test_ui_offscreen.py
-Run one phase:    python test_ui_offscreen.py <1..16>
+Run one phase:    python test_ui_offscreen.py <1..18>
 
 Phases:
   1  SD Card tab: explorer path rows (Up / Refresh / labels / editable path
@@ -72,6 +72,14 @@ Phases:
      image-side half must stay disabled, so this pins a targeted fix rather
      than "enable everything".                          (no hdfmonkey needed)
 
+ 17  A run with no sync root saved gets the folder it was started from, on
+     the first-run path (9.7.52); legacy_nextsync_tab=true keeps the legacy
+     view up, the state its checks were written for.     (no hdfmonkey needed)
+ 18  The Legacy NextSync sub-tab on a FIRST run (9.7.80): no saved choice
+     means hidden, with the NextSync page opened on the Remote Explorer and
+     the Settings box unticked. (Phase 7 covers the restore from a cfg and
+     the Settings checkbox itself.)                      (no hdfmonkey needed)
+
 Every phase cfg carries zxnu_update_check=false (except phase 7, which quits
 before the delayed check can fire) so the suite never talks to GitHub.
 
@@ -121,7 +129,7 @@ CLASSIC_FILE_COLOR = "#a1b2c3"
 CLASSIC_FONT_PT = 15        # well clear of any platform's default item font
 
 PHASE = int(sys.argv[1]) if len(sys.argv) > 1 else None
-ALL_PHASES = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17)
+ALL_PHASES = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18)
 
 # Base cfg for the isolated app copy: update checks off (MAME/CSpect AND the
 # app's own GitHub release check) so no phase ever hits the network, and the
@@ -314,7 +322,12 @@ elif PHASE == 4:
                 + "desktop_theme=custom\n"
                 # The Classic tree's Ctrl+wheel font size (9.7.39), restored
                 # at startup like the SD Card pair's.
-                + f"nextsync_tree_font={CLASSIC_FONT_PT}\n")
+                + f"nextsync_tree_font={CLASSIC_FONT_PT}\n"
+                # The Legacy NextSync sub-tab, hidden by default since
+                # 9.7.80: this phase is about its tree, and its premise that
+                # the Remote Explorer is never built needs the legacy view to
+                # be the one the app opens on.
+                + "legacy_nextsync_tab=true\n")
     if os.path.isdir(DROPZONE):
         shutil.rmtree(DROPZONE)
     os.makedirs(os.path.join(DROPZONE, "subdir"))
@@ -386,13 +399,28 @@ elif PHASE == 17:
     # base key is read first, then the ValueError skips the whole restore,
     # exactly as the missing file does. The phase starts from its own fresh
     # folder, captured by zxnu_config at import as ZXNU_START_DIR.
+    #
+    # legacy_nextsync_tab=true (9.7.80): the keys are read before the bad
+    # line, so the first-run branch sees it and keeps the legacy view up -
+    # the state this phase's "Remote Explorer view was never opened" premise
+    # needs. Phase 18 is the same path WITHOUT the key.
     ensure_scratch(fresh=False)
     with open(CFG, "w", encoding="utf-8") as f:
-        f.write(BASE_CFG + "this line carries no equals sign\n")
+        f.write(BASE_CFG + "legacy_nextsync_tab=true\n"
+                + "this line carries no equals sign\n")
     START17 = os.path.join(tempfile.gettempdir(), "zxnu-ui-start17")
     shutil.rmtree(START17, ignore_errors=True)
     os.makedirs(START17)
     os.chdir(START17)
+elif PHASE == 18:
+    # The FIRST-RUN path (see phase 17 for how it is reached) with no
+    # legacy_nextsync_tab key, i.e. what a new user gets (9.7.80): the Legacy
+    # NextSync sub-tab hidden and the NextSync page on the Remote Explorer.
+    # The restore body never runs on this path, so this is the branch a
+    # restore-only implementation would miss.
+    ensure_scratch(fresh=False)
+    with open(CFG, "w", encoding="utf-8") as f:
+        f.write(BASE_CFG + "this line carries no equals sign\n")
 elif PHASE == 10:
     # First-run OS-language adoption: NO ui_language key at all, and the OS
     # locale forced to Spanish via the env override the detection honours
@@ -483,6 +511,9 @@ elif PHASE == 11:
     ensure_scratch(fresh=False)
     with open(CFG, "w") as f:
         f.write(BASE_CFG + "nextsync_remote_explorer=true\n"
+                # The phase also switches to the legacy view and back, so
+                # its sub-tab is enabled (hidden by default since 9.7.80).
+                + "legacy_nextsync_tab=true\n"
                 + "nextsync_re_splitter_sizes=520,680\n"    # a saved local | Next split (9.7.2)
                 + "nextsync_re_log_splitter_sizes=430,250\n"  # explorers | log (9.7.21)
                 # Room for that 520:680 split to be honoured at all. At the
@@ -522,7 +553,7 @@ elif PHASE in (6, 7):
                     # with the MAME one left off: the shared port / verbose
                     # / address widgets must be live for it alone.
                     "cspect_rs232_esp=true\n"
-                    # "CSpect - Discard Beta or Patrons, Builders updates"
+                    # "CSpect - Discard Beta or Patreons, Builders updates"
                     # (9.7.58), default off: saved ON here.
                     "cspect_discard_restricted_updates=true\n"
                     # The Settings tab's Basic / Advanced switch (9.7.63),
@@ -2914,7 +2945,7 @@ def inspect_phase7():
         check("...greyed with the master toggles",
               ipc.isEnabled() == (mame_esp.isChecked()
                                   or bool(cs_esp is not None and cs_esp.isChecked())))
-    # ---- "CSpect - Discard Beta or Patrons, Builders updates" (9.7.58):
+    # ---- "CSpect - Discard Beta or Patreons, Builders updates" (9.7.58):
     # the startup CSpect update check leaves the password-protected builds
     # out. Its own row right under the check it filters; off by default.
     discard = getattr(win, "settings_cspect_discard_restricted_checkbox", None)
@@ -2928,7 +2959,7 @@ def inspect_phase7():
         check("...restored ON from the cfg (off is the default)",
               discard.isChecked())
         check("...labelled as asked",
-              discard.text() == "CSpect - Discard Beta or Patrons, Builders updates",
+              discard.text() == "CSpect - Discard Beta or Patreons, Builders updates",
               discard.text())
         discard.setChecked(False)
         check("...a click is saved",
@@ -3074,6 +3105,123 @@ def inspect_phase7():
     QApplication.processEvents()
     check("...and Advanced back", sw.isChecked()
           and all(not w.isHidden() for w in advanced_only))
+
+    # ---- the Legacy NextSync sub-tab (9.7.80) -----------------------------
+    # This phase's cfg has no legacy_nextsync_tab key - an upgraded user's
+    # cfg - and no key means OFF: the sub-tab ("Classic sync" before) is
+    # hidden and the NextSync page is on the Remote Explorer. The Settings
+    # box, an Advanced row, brings it back.
+    zc = sys.modules["zxnu_config"]
+    _sp = sys.modules["zxnu_settings_pane"]
+    _LEG, _REM, _SD = (zc.TRANSFER_SUBTAB_CLASSIC, zc.TRANSFER_SUBTAB_REMOTE,
+                       zc.TRANSFER_SUBTAB_SDCARD)
+    ltabs = win.nextsync_mode_tabs
+    lcb = win.settings_legacy_nextsync_tab_checkbox
+
+    def _legacy_cfg():
+        return sorted(ln for ln in cfg_lines() if ln.startswith(
+            ("legacy_nextsync_tab=", "transfer_subtab=",
+             "nextsync_remote_explorer=")))
+
+    check("no legacy_nextsync_tab key: 'Enable legacy NextSync tab' is unticked",
+          lcb.text() == "Enable legacy NextSync tab" and not lcb.isChecked(),
+          repr((lcb.text(), lcb.isChecked())))
+    check("...the sub-tab is hidden, at its index, under its new title",
+          ltabs.count() == 3 and not ltabs.isTabVisible(_LEG)
+          and ltabs.tabText(_LEG) == zc.TRANSFER_SUBTAB_LEGACY_TITLE
+          and "Legacy NextSync" in ltabs.tabText(_LEG),
+          repr((ltabs.count(), ltabs.tabText(_LEG))))
+    check("...the other two sub-tabs still show",
+          ltabs.isTabVisible(_SD) and ltabs.isTabVisible(_REM))
+    check("...and the NextSync page opened on the Remote Explorer",
+          ltabs.currentIndex() == _REM
+          and getattr(win, "_re_container", None) is not None
+          and win.nextsync_log_stack.currentWidget() is win._re_container,
+          str(ltabs.currentIndex()))
+    check("the row is an Advanced one, between the starfield and itch.io rows",
+          "legacy_nextsync_tab" not in _sp.SETTINGS_BASIC_ROWS
+          and settings_row("nextsync_pygame_anim") + 1
+          == settings_row("legacy_nextsync_tab")
+          == settings_row("itchio_tab") - 1
+          and spos(lcb) == sref("legacy_nextsync_tab", 0), str(spos(lcb)))
+    check("...so Basic hides it and Advanced (the mode now) shows it",
+          lcb in advanced_only or not lcb.isHidden())
+    lcb.click()                                  # the user enables the tab
+    QApplication.processEvents()
+    check("ticking it shows the sub-tab and persists",
+          ltabs.isTabVisible(_LEG) and "legacy_nextsync_tab=true" in cfg_lines(),
+          str(_legacy_cfg()))
+    check("...without moving the user off the Remote Explorer",
+          ltabs.currentIndex() == _REM)
+    ltabs.setCurrentIndex(_LEG)
+    QApplication.processEvents()
+    check("the legacy view opens from its tab",
+          win.nextsync_log_stack.currentWidget() is win.nextsync_log
+          and "transfer_subtab=classic" in cfg_lines(), str(_legacy_cfg()))
+    lcb.click()                                  # ...and turns it off there
+    QApplication.processEvents()
+    check("unticking it ON the legacy tab hides it and moves to the Remote Explorer",
+          not ltabs.isTabVisible(_LEG) and ltabs.currentIndex() == _REM
+          and win.nextsync_log_stack.currentWidget() is win._re_container)
+    check("...persisting all three choices",
+          _legacy_cfg() == ["legacy_nextsync_tab=false",
+                            "nextsync_remote_explorer=true",
+                            "transfer_subtab=remote"], str(_legacy_cfg()))
+    # From the SD Card page with the legacy view behind it: the page stays,
+    # only the NextSync experience behind it changes.
+    lcb.click()
+    ltabs.setCurrentIndex(_LEG)
+    ltabs.setCurrentIndex(_SD)
+    QApplication.processEvents()
+    check("premise: on the SD Card page, the legacy view behind it",
+          ltabs.currentIndex() == _SD
+          and win.nextsync_log_stack.currentWidget() is win.nextsync_log
+          and "nextsync_remote_explorer=false" in cfg_lines(), str(_legacy_cfg()))
+    lcb.click()
+    QApplication.processEvents()
+    check("unticking it from the SD Card page keeps that page",
+          not ltabs.isTabVisible(_LEG) and ltabs.currentIndex() == _SD
+          and win.transfer_stack.currentIndex() == 0)
+    check("...and switches the NextSync view behind it to the Remote Explorer",
+          win.nextsync_log_stack.currentWidget() is win._re_container
+          and _legacy_cfg() == ["legacy_nextsync_tab=false",
+                                "nextsync_remote_explorer=true",
+                                "transfer_subtab=sdcard"], str(_legacy_cfg()))
+    # While the Classic server runs the tab cannot be hidden: its Stop button
+    # lives there, and the Remote Explorer's server cannot start beside it.
+    lcb.click()
+    QApplication.processEvents()
+
+    class _Alive:
+        def is_alive(self):
+            return True
+    _missing = object()
+    _real_thread = getattr(win, "_nextsync_thread", _missing)
+    _real_toast = win._show_toast
+    _toasts = []
+    win._nextsync_thread = _Alive()
+    win._show_toast = lambda title, message="", **kw: _toasts.append(
+        (title, kw.get("variant")))
+    try:
+        lcb.click()
+        QApplication.processEvents()
+        check("hiding the tab is refused while the Classic server runs",
+              lcb.isChecked() and ltabs.isTabVisible(_LEG)
+              and "legacy_nextsync_tab=true" in cfg_lines(), str(_legacy_cfg()))
+        check("...with a yellow toast saying so",
+              _toasts == [("Legacy NextSync tab still shown", "yellow")],
+              repr(_toasts))
+    finally:
+        win._show_toast = _real_toast
+        if _real_thread is _missing:
+            del win._nextsync_thread
+        else:
+            win._nextsync_thread = _real_thread
+    lcb.click()
+    QApplication.processEvents()
+    check("...and allowed again once it stopped",
+          not lcb.isChecked() and not ltabs.isTabVisible(_LEG)
+          and "legacy_nextsync_tab=false" in cfg_lines())
 
     # The source tripwire: none of the three may sit under an if that tests
     # the detection again, in any if/elif/else shape - an AST walk over the
@@ -3479,8 +3627,14 @@ def inspect_phase11():
     if tabs is None:
         app.quit()
         return
-    check("...carrying SD Card Utility, Remote Explorer and Classic sync",
+    check("...carrying SD Card Utility, Remote Explorer and Legacy NextSync",
           tabs.count() == 3, str(tabs.count()))
+    check("...the third one renamed (9.7.80) and shown, as the cfg asks",
+          "Legacy NextSync" in tabs.tabText(TRANSFER_SUBTAB_CLASSIC)
+          and "Classic" not in tabs.tabText(TRANSFER_SUBTAB_CLASSIC)
+          and tabs.isTabVisible(TRANSFER_SUBTAB_CLASSIC)
+          and win.settings_legacy_nextsync_tab_checkbox.isChecked(),
+          repr(tabs.tabText(TRANSFER_SUBTAB_CLASSIC)))
     # The cfg pre-selected the Remote Explorer, but drive it explicitly so the
     # phase does not depend on the restore having happened yet.
     tabs.setCurrentIndex(TRANSFER_SUBTAB_REMOTE)
@@ -5957,12 +6111,66 @@ def inspect_phase17():
     app.quit()
 
 
+def inspect_phase18():
+    """A first run hides the Legacy NextSync sub-tab (9.7.80)."""
+    app = QApplication.instance()
+    win = find_win()
+    check("MainWindow found", win is not None)
+    if win is None:
+        app.quit()
+        return
+    zc = sys.modules["zxnu_config"]
+    cfgd = win._wizard._cfg          # MainWindow's configuration_dictionary
+    tabs = win.nextsync_mode_tabs
+    check("premise: the first-run path - the restore body never ran",
+          not any("Loaded configuration file" in win.listWidgetLog.item(i).text()
+                  for i in range(win.listWidgetLog.count())))
+    check("premise: no legacy_nextsync_tab choice was saved",
+          not str(cfgd.get(zc.SETTING_LEGACY_NEXTSYNC_TAB) or "").strip(),
+          repr(cfgd.get(zc.SETTING_LEGACY_NEXTSYNC_TAB)))
+    check("the Legacy NextSync sub-tab is hidden on a first run",
+          tabs.count() == 3 and not tabs.isTabVisible(zc.TRANSFER_SUBTAB_CLASSIC),
+          str(tabs.count()))
+    check("...SD Card Utility and Remote Explorer are the two that show",
+          tabs.isTabVisible(zc.TRANSFER_SUBTAB_SDCARD)
+          and tabs.isTabVisible(zc.TRANSFER_SUBTAB_REMOTE))
+    check("...its Settings box is unticked",
+          not win.settings_legacy_nextsync_tab_checkbox.isChecked())
+    check("the NextSync page opened on the Remote Explorer",
+          tabs.currentIndex() == zc.TRANSFER_SUBTAB_REMOTE
+          and getattr(win, "_re_widget", None) is not None
+          and win.nextsync_log_stack.currentWidget() is win._re_container,
+          str(tabs.currentIndex()))
+    check("...with the Remote Explorer's controls, not the legacy ones",
+          not win.nextsync_re_start_button.isHidden()
+          and win.nextsync_prepare_server.isHidden()
+          and win.nextsync_fileexplorer_and_buttons_container.isHidden())
+    check("...the stack page on screen matching the bar",
+          win.transfer_stack.currentIndex() == 1)
+    check("...on the default sync root (the Remote Explorer was built after it)",
+          bool(win._re_widget.sync_root())
+          and bool(cfgd.get(zc.SETTING_NEXTSYNC_EXPLORERPATH)),
+          repr(win._re_widget.sync_root()))
+    check("the listener may restart itself from the SD Card page",
+          zc.transfer_relisten_allowed(
+              zc.TRANSFER_SUBTAB_SDCARD,
+              getattr(win, "_nextsync_last_experience", "remote")))
+    # The user can still bring the tab back, and the choice is saved.
+    win.settings_legacy_nextsync_tab_checkbox.click()
+    QCoreApplication.processEvents()
+    check("ticking the Settings box shows it and saves the choice",
+          tabs.isTabVisible(zc.TRANSFER_SUBTAB_CLASSIC)
+          and "legacy_nextsync_tab=true" in cfg_lines(),
+          str([ln for ln in cfg_lines() if ln.startswith("legacy_")]))
+    app.quit()
+
+
 INSPECTORS = {1: inspect_phase1, 2: inspect_phase2, 3: inspect_phase3,
               4: inspect_phase4, 5: inspect_phase5, 6: inspect_phase6,
               7: inspect_phase7, 8: inspect_phase8, 9: inspect_phase9,
               10: inspect_phase10, 11: inspect_phase11, 12: inspect_phase12,
               13: inspect_phase13, 14: inspect_phase14, 15: inspect_phase15,
-              16: inspect_phase16, 17: inspect_phase17}
+              16: inspect_phase16, 17: inspect_phase17, 18: inspect_phase18}
 
 _orig_exec = QApplication.exec
 def _run_inspector():

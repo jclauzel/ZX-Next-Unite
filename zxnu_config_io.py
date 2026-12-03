@@ -188,6 +188,38 @@ def build_config_io(
         # new sync root folder" button visibility with it.
         _nextsync_update_set_syncroot_button()
 
+    def _legacy_nextsync_tab_on():
+        """Is the Legacy NextSync sub-tab enabled (9.7.80)? Default OFF, and
+        while it is off the saved NextSync choices are read as the Remote
+        Explorer's: a cfg written before 9.7.80 (or by a user who has since
+        turned the tab off) can still say "classic", and restoring that view
+        would open a page whose tab is hidden. Rewritten in the dictionary,
+        not just skipped, so the two restore blocks below read ONE answer and
+        the next save carries it."""
+        on = legacy_nextsync_tab_enabled(configuration_dictionary)
+        if not on:
+            configuration_dictionary[SETTING_NEXTSYNC_REMOTE_EXPLORER] = "true"
+            _sub = str(configuration_dictionary.get(SETTING_TRANSFER_SUBTAB) or "")
+            if _sub.strip().lower() == TRANSFER_SUBTAB_TOKENS[TRANSFER_SUBTAB_CLASSIC]:
+                configuration_dictionary[SETTING_TRANSFER_SUBTAB] = (
+                    TRANSFER_SUBTAB_TOKENS[TRANSFER_SUBTAB_REMOTE])
+        return on
+
+    def _apply_legacy_nextsync_tab(on):
+        """Tick the Settings checkbox (silently - its handler saves) and show
+        or hide the sub-tab. Hiding it leaves the legacy view for the Remote
+        Explorer (see _legacy_nextsync_tab_set_visible). Called by the
+        restore AND by the first-run branch, whose restore never runs: a new
+        user must not meet the tab either."""
+        _cb = getattr(host, "settings_legacy_nextsync_tab_checkbox", None)
+        if _cb is not None:
+            _cb.blockSignals(True)
+            _cb.setChecked(on)
+            _cb.blockSignals(False)
+        _fn = getattr(host, "_legacy_nextsync_tab_set_visible", None)
+        if _fn is not None:
+            _fn(on)
+
     def _start_re_view_and_listener():
         """Open the Remote Explorer view for this run and start its
         '.sync5 -listen' server once the event loop is up - the
@@ -715,7 +747,7 @@ def build_config_io(
                 host.settings_cspect_update_check_checkbox.blockSignals(True)
                 host.settings_cspect_update_check_checkbox.setChecked(_cspect_upd_on)
                 host.settings_cspect_update_check_checkbox.blockSignals(False)
-            # ...and its filter (9.7.58): leave beta / patron / builder
+            # ...and its filter (9.7.58): leave beta / patreon / builder
             # builds out of that check. Default off.
             if hasattr(host, "settings_cspect_discard_restricted_checkbox"):
                 host.settings_cspect_discard_restricted_checkbox.blockSignals(True)
@@ -960,6 +992,11 @@ def build_config_io(
                 finally:
                     host._nextsync_pygame_restoring = False
 
+            # The Legacy NextSync sub-tab (9.7.80), hidden unless enabled.
+            # Read FIRST: while it is hidden the two restores below must
+            # land on the Remote Explorer, never on the legacy view.
+            _legacy_tab_on = _legacy_nextsync_tab_on()
+
             # Restore the Remote Explorer view if it was open last session by
             # selecting its sub-tab, which drives all the show/hide +
             # widget-build side effects (the listen server itself is NOT
@@ -1009,6 +1046,10 @@ def build_config_io(
                 finally:
                     host._re_open_restoring = False
                     host._transfer_subtab_restoring = False
+            # Both restores have settled: tick the checkbox and show or hide
+            # the Legacy NextSync sub-tab. With it off the bar is already
+            # off that tab, so this only hides it.
+            _apply_legacy_nextsync_tab(_legacy_tab_on)
             # The stack is assembled after this pane is built, and a
             # setCurrentIndex that changed nothing emits no signal, so sync
             # the page to the bar by hand rather than trusting the handler.
@@ -1416,6 +1457,16 @@ def build_config_io(
             try:
                 if _fill_default_nextsync_root():
                     _restore_nextsync_root_ui()
+                # A first run has no saved choice, which means the Legacy
+                # NextSync sub-tab is OFF (9.7.80): hide it and open the
+                # NextSync page on the Remote Explorer. After the sync root,
+                # which the Remote Explorer reads when it is built. (A cfg
+                # that failed part-way reaches this too; it is idempotent.)
+                if hasattr(host, "nextsync_mode_tabs"):
+                    _apply_legacy_nextsync_tab(_legacy_nextsync_tab_on())
+                    _sync_stack = getattr(host, "_transfer_sync_stack", None)
+                    if _sync_stack is not None:
+                        _sync_stack()
                 # The switch asked for the server this run; with no cfg the
                 # autostart CHECKBOX cannot be set, so the switch alone.
                 if _zxnu_start_re_listener() and hasattr(host, "nextsync_mode_tabs"):

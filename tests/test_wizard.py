@@ -103,7 +103,7 @@ from PySide6.QtWidgets import QTabBar as _QTabBar
 host.nextsync_mode_tabs = _QTabBar(host)
 host.nextsync_mode_tabs.addTab("SD Card Utility")   # TRANSFER_SUBTAB_SDCARD
 host.nextsync_mode_tabs.addTab("Remote Explorer")   # TRANSFER_SUBTAB_REMOTE
-host.nextsync_mode_tabs.addTab("Classic sync")      # TRANSFER_SUBTAB_CLASSIC
+host.nextsync_mode_tabs.addTab("Legacy NextSync")   # TRANSFER_SUBTAB_CLASSIC
 host.nextsync_mode_tabs.setCurrentIndex(_zcfg.TRANSFER_SUBTAB_CLASSIC)
 TAB_TRANSFER, TAB_GETIT, TAB_SETTINGS, TAB_HELP = 0, 1, 2, 3
 saved = {"n": 0}
@@ -409,13 +409,51 @@ check("remote capabilities teach -send and both graceful exits",
       and "Stop Remote Explorer NextSync server" in _re_caps)
 wiz.start_guide("nextsync")
 wiz.bubble._actions[0][1]()
-wiz.bubble._actions[2][1]()  # Classic Sync branch
+wiz.bubble._actions[2][1]()  # Legacy NextSync branch
 check("classic branch starts on ns.classic",
       wiz.bubble._pages[0].startswith(wc.wizard_tr("ns.classic", "en")[:40]))
 wiz.bubble._actions[0][1]()  # Next -> ns.root
 wiz.bubble._actions[0][1]()  # Next -> ns.server
 wiz.bubble._actions[0][1]()  # Close
 check("classic branch closes cleanly", not wiz.bubble.isVisible())
+# 9.7.80: the Legacy NextSync sub-tab is HIDDEN unless Settings enables it,
+# and Wizzy must neither offer the branch whose steps name its controls nor
+# walk a tour onto a tab that is not on the bar. Signals blocked: this only
+# moves the bar, it is not a visit (a visit can raise a guide offer).
+_bar = host.nextsync_mode_tabs
+_bar.blockSignals(True)
+try:
+    _bar.setCurrentIndex(_zcfg.TRANSFER_SUBTAB_REMOTE)
+    _bar.setTabVisible(_zcfg.TRANSFER_SUBTAB_CLASSIC, False)
+    wiz.start_guide("nextsync")
+    wiz.bubble._actions[0][1]()  # Next -> the branch
+    check("with the Legacy tab hidden ns.compat offers two branches only",
+          [a[0] for a in wiz.bubble._actions] ==
+          [wc.wizard_tr(k, "en") for k in ("btn.setup", "btn.remotexp")],
+          str([a[0] for a in wiz.bubble._actions]))
+    check("...and its text says where the hidden tab is switched on",
+          "Enable legacy NextSync tab" in " ".join(wiz.bubble._pages))
+    wiz._dismiss()
+    _bar.setCurrentIndex(_zcfg.TRANSFER_SUBTAB_SDCARD)
+    wiz._goto_subtab("nextsync")
+    check("a 'nextsync' stop from the SD Card page lands on the Remote "
+          "Explorer, never on the hidden tab",
+          _bar.currentIndex() == _zcfg.TRANSFER_SUBTAB_REMOTE,
+          str(_bar.currentIndex()))
+    _bar.setTabVisible(_zcfg.TRANSFER_SUBTAB_CLASSIC, True)
+    _bar.setCurrentIndex(_zcfg.TRANSFER_SUBTAB_SDCARD)
+    wiz._goto_subtab("nextsync")
+    check("shown again, it falls back to the legacy view (no lazy build)",
+          _bar.currentIndex() == _zcfg.TRANSFER_SUBTAB_CLASSIC,
+          str(_bar.currentIndex()))
+    wiz.start_guide("nextsync")
+    wiz.bubble._actions[0][1]()
+    check("...and the third branch is offered again",
+          len(wiz.bubble._actions) == 3
+          and wiz.bubble._actions[2][0] == wc.wizard_tr("btn.classic", "en"))
+    wiz._dismiss()
+finally:
+    _bar.blockSignals(False)
 tabs.setCurrentIndex(TAB_GETIT)          # GetIt: a tour-step tab
 check("manual switch to a tour tab offers quick help",
       wiz.bubble.isVisible()

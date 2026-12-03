@@ -555,8 +555,10 @@ def build_nextsync_pane(
     #   TRANSFER_SUBTAB_REMOTE  "Remote Explorer" - flips the log window into
     #       a dual-pane local <-> Next file explorer driven by
     #       ".sync5 -listen" (built lazily the first time it is shown).
-    #   TRANSFER_SUBTAB_CLASSIC "Classic" - the traditional one-way NextSync
-    #       push (PC -> Next).
+    #   TRANSFER_SUBTAB_CLASSIC "Legacy NextSync" - the traditional one-way
+    #       NextSync push (PC -> Next). Titled "Classic sync" until 9.7.80,
+    #       which also HIDES it unless Settings -> "Enable legacy NextSync
+    #       tab" is on (_legacy_nextsync_tab_set_visible, further down).
     # Two settings are persisted, and they mean different things ON PURPOSE:
     # SETTING_TRANSFER_SUBTAB is which of the three is open, while
     # SETTING_NEXTSYNC_REMOTE_EXPLORER stays exactly what it always was -
@@ -573,18 +575,22 @@ def build_nextsync_pane(
     host.nextsync_mode_tabs.setExpanding(False)
     host.nextsync_mode_tabs.addTab("💾 SD Card Utility")  # ..._SDCARD
     host.nextsync_mode_tabs.addTab("🗂 Remote Explorer")  # ..._REMOTE
-    host.nextsync_mode_tabs.addTab("🔄 Classic sync")     # ..._CLASSIC
+    host.nextsync_mode_tabs.addTab(TRANSFER_SUBTAB_LEGACY_TITLE)  # ..._CLASSIC
     host.nextsync_mode_tabs.setToolTip(
         "SD Card Utility: mount an HDF/IMG disk image and move files in and out of it.\n"
         "Remote Explorer: a dual-pane file explorer (local <-> Next).\n"
         "Run '.sync5 -L' (-l or -listen) on your Next, then transfer files with ->: / :<-,\n"
         "drag & drop, or the right-click menu (New Folder / Rename / Delete).\n"
-        "Classic: the traditional one-way NextSync push (PC -> Next).")
-    # Default to the Classic tab (matches the historical default and the
-    # controls built below); the saved preference restores the SD Card page
-    # or Remote Explorer at startup. Set before currentChanged is connected
-    # so it does not fire the handler while the mode widgets are still being
-    # constructed.
+        "Legacy NextSync: the traditional one-way NextSync push (PC -> Next),\n"
+        "shown only while Settings -> 'Enable legacy NextSync tab' is on.")
+    # Built on the Legacy tab (the historical default, and the state the
+    # controls below are built in); load_configuration_file then restores the
+    # SD Card page or the Remote Explorer - and, since 9.7.80, hides this tab
+    # and moves to the Remote Explorer unless the legacy setting is on, on a
+    # first run included. Set before currentChanged is connected so it does
+    # not fire the handler while the mode widgets are still being
+    # constructed. The tab is NOT hidden here: hiding the current tab makes
+    # Qt pick another one on the spot, before the views it would show exist.
     host.nextsync_mode_tabs.setCurrentIndex(TRANSFER_SUBTAB_CLASSIC)
     # Placed at the very top of the Transfer tools tab page (added to
     # grid_tab_transfer in zxnu_main), so it sits right under the main tab
@@ -2605,6 +2611,39 @@ def build_nextsync_pane(
             except Exception:
                 logging.exception("transfer sub-tab activation failed")
     host.nextsync_mode_tabs.currentChanged.connect(_nextsync_on_mode_tab_changed)
+
+    def _legacy_nextsync_tab_set_visible(on):
+        """Show or hide the Legacy NextSync sub-tab (9.7.80).
+
+        The tab is hidden unless Settings -> "Enable legacy NextSync tab" is
+        on: the one-way push stays available, but the Remote Explorer is the
+        NextSync a new user should meet. Hiding it also LEAVES that view,
+        because a NextSync page still in its legacy state with no tab leading
+        to it cannot be left again: from the tab itself the bar moves to the
+        Remote Explorer (the handler persists both choices, as for a click),
+        and from the SD Card page only the experience behind it is switched.
+
+        Returns False - and changes nothing - when asked to hide the tab
+        while its server runs: the Stop button lives on that tab, and the
+        Remote Explorer's server cannot start beside it (both bind 2048).
+        The index stays TRANSFER_SUBTAB_CLASSIC either way; setTabVisible
+        moves no index.
+        """
+        tabs = host.nextsync_mode_tabs
+        on = bool(on)
+        if not on:
+            t = getattr(host, "_nextsync_thread", None)
+            if t is not None and t.is_alive():
+                return False
+            if tabs.currentIndex() == TRANSFER_SUBTAB_CLASSIC:
+                tabs.setCurrentIndex(TRANSFER_SUBTAB_REMOTE)
+            elif (host._re_container is None
+                    or host.nextsync_log_stack.currentWidget()
+                    is not host._re_container):
+                _nextsync_toggle_remote_explorer(True)
+        tabs.setTabVisible(TRANSFER_SUBTAB_CLASSIC, on)
+        return True
+    host._legacy_nextsync_tab_set_visible = _legacy_nextsync_tab_set_visible
 
     def _nextsync_build_retro_log():
         if host._nextsync_retro_log is not None:

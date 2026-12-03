@@ -132,7 +132,9 @@ double quotes does not terminate the tail, and the quotes are stripped before
 `main()` sees them, so the dot receives a clean path. (This example used to read
 `c:/foo` unquoted, which cannot have worked from the prompt.)
 
-`-send` is served by the **Classic sync** server only: `run_classic_sync_server`
+`-send` is served by the **Legacy NextSync** server only (the "Classic sync"
+tab before Unite 9.7.80; hidden until Settings → Advanced → "Enable legacy
+NextSync tab" is ticked): `run_classic_sync_server`
 answers the `Sync4` handshake and acks `Send`; the Remote Explorer's listener
 does not. Commit a sync root first ("Set current folder as new sync root
 folder") — the upload lands under it, falling back to Unite's working directory

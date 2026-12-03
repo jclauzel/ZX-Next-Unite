@@ -28,7 +28,7 @@ from PySide6.QtGui import QColor
 from zxnu_mcp import MCP_DEFAULT_PORT  # noqa: F401  (re-exported by the star import)
 
 
-ZX_NEXT_UNITE_VERSION = "9.7.79"
+ZX_NEXT_UNITE_VERSION = "9.7.80"
 # Version of the bundled NextSync .sync5 dotN command (nextsync/sync/server/
 # dot/syncdev, also attached to GitHub releases as the "sync5" asset). MUST be
 # kept in sync with the banner in nextsync/sync/z88dk/nextsync.c ("NextSync
@@ -193,6 +193,13 @@ TRANSFER_SUBTAB_TOKENS = {
     TRANSFER_SUBTAB_CLASSIC: "classic",
 }
 TRANSFER_SUBTAB_BY_TOKEN = {v: k for k, v in TRANSFER_SUBTAB_TOKENS.items()}
+# The third sub-tab's title. It read "Classic sync" until 9.7.80, which
+# renamed it and HID it by default (SETTING_LEGACY_NEXTSYNC_TAB): the one-way
+# NextSync push is the legacy road, and a tab called "Classic" beside the
+# Remote Explorer read as an equal choice. The index, the "classic" token and
+# every TRANSFER_SUBTAB_CLASSIC name keep their spelling - saved cfgs carry
+# the token.
+TRANSFER_SUBTAB_LEGACY_TITLE = "🔄 Legacy NextSync"
 
 
 def transfer_relisten_allowed(subtab_index, last_experience="remote"):
@@ -473,6 +480,7 @@ SETTING_CONTENT_DISCLAIMER_AGREED = "content_disclaimer_agreed"
 # shown), whether the first-run introduction has already been played, and
 # the speech-bubble font size in px ("" => the built-in default).
 SETTING_WIZARD_ENABLED     = "wizard_enabled"
+SETTING_LEGACY_NEXTSYNC_TAB = "legacy_nextsync_tab"  # "true" => the Transfer tools tab shows its third sub-tab, Legacy NextSync (the one-way push, "Classic sync" until 9.7.80); default off = hidden, unset means off (legacy_nextsync_tab_enabled; 9.7.80)
 SETTING_SETTINGS_ADVANCED  = "settings_advanced"  # "true" => the Settings tab shows EVERY row; default off = Basic, the rows most people need (SETTINGS_BASIC_ROWS in zxnu_settings_pane; 9.7.63)
 SETTING_WIZARD_INTRO_SHOWN = "wizard_intro_shown"
 SETTING_WIZARD_FONT_SIZE   = "wizard_font_size"
@@ -559,18 +567,24 @@ def cspect_mcp_enabled(cfg):
 
 # ── CSpect updates the account cannot install (9.7.58) ──────────────────
 # CSpect's itch.io page also lists builds for a few people only - "Beta",
-# "Patrons" and "Builders" uploads are password protected - and the startup
+# "Patreons" and "Builders" uploads are password protected - and the startup
 # update check offered them to everybody (reported with
 # CSpect4_5_3_0_BuilderPatrons). Settings -> "CSpect - Discard Beta or
-# Patrons, Builders updates" drops every upload whose file or version name
+# Patreons, Builders updates" drops every upload whose file or version name
 # carries one of these words (case-insensitive) before the newest is picked,
 # so the newest PUBLIC build is what gets compared and offered.
+#
+# BOTH spellings of the Patreon builds, on purpose (9.7.80): the page wrote
+# "BuilderPatrons" for 4.5.3.0 and "Patreons" for 4.6.0.0, and "patron" is
+# not a substring of "patreons" - so with only "patron" listed (9.7.58) the
+# setting let CSpect4_6_0_0_Patreons through and the update prompt came up
+# with the box ticked.
 SETTING_CSPECT_DISCARD_RESTRICTED_UPDATES = "cspect_discard_restricted_updates"   # "true"/"false" (default false)
-CSPECT_RESTRICTED_BUILD_WORDS = ("beta", "patron", "builder")
+CSPECT_RESTRICTED_BUILD_WORDS = ("beta", "patron", "patreon", "builder")
 
 
 def cspect_discard_restricted_updates(cfg):
-    """Settings 'CSpect - Discard Beta or Patrons, Builders updates',
+    """Settings 'CSpect - Discard Beta or Patreons, Builders updates',
     default OFF."""
     v = cfg.get(SETTING_CSPECT_DISCARD_RESTRICTED_UPDATES, "") if cfg else ""
     return str(v or "").strip().lower() in ("true", "1", "yes", "on")
@@ -579,7 +593,7 @@ def cspect_discard_restricted_updates(cfg):
 def cspect_build_is_restricted(*names, words=CSPECT_RESTRICTED_BUILD_WORDS):
     """True when any of *names* (an upload's file name, its version name)
     carries one of *words*, case-insensitively and anywhere in it - a
-    substring on purpose: the page writes "BuilderPatrons", "Patron",
+    substring on purpose: the page writes "BuilderPatrons", "Patreons",
     "builders", "BETA2" as it pleases."""
     for name in names:
         low = str(name or "").lower()
@@ -606,6 +620,15 @@ def settings_advanced_enabled(cfg):
     """Settings tab Basic / Advanced switch (9.7.63), default OFF = Basic:
     only an explicit true shows every row."""
     v = cfg.get(SETTING_SETTINGS_ADVANCED, "") if cfg else ""
+    return str(v or "").strip().lower() in ("true", "1", "yes", "on")
+
+
+def legacy_nextsync_tab_enabled(cfg):
+    """Settings 'Enable legacy NextSync tab' (9.7.80), default OFF: the
+    one-way Legacy NextSync sub-tab (the former "Classic sync") shows only on
+    an explicit true. A key never saved - a new user, or a cfg written before
+    9.7.80 - means OFF, on purpose: the Remote Explorer is the way in."""
+    v = cfg.get(SETTING_LEGACY_NEXTSYNC_TAB, "") if cfg else ""
     return str(v or "").strip().lower() in ("true", "1", "yes", "on")
 
 
@@ -713,7 +736,7 @@ SETTING_ZXART_ITEM_RETRO       = "zxart_item_retro"
 SETTING_ITCHIO_ITEM_RETRO      = "itchio_item_retro"
 SETTING_FAVORITES_ITEM_RETRO   = "favorites_item_retro"
 SETTING_NEXTSYNC_PYGAME_ANIM   = "nextsync_pygame_anim"    # "false" => freeze the starfield in the NextSync retro log (default on)
-SETTING_NEXTSYNC_REMOTE_EXPLORER = "nextsync_remote_explorer"  # "true" => reopen the NextSync tab in Remote Explorer view (default off = classic sync)
+SETTING_NEXTSYNC_REMOTE_EXPLORER = "nextsync_remote_explorer"  # "true" => reopen the NextSync tab in Remote Explorer view (unset/false = the Legacy NextSync view, which only still applies while SETTING_LEGACY_NEXTSYNC_TAB shows that tab - 9.7.80)
 SETTING_NEXTSYNC_RE_AUTOSTART  = "nextsync_re_autostart"   # "true" => start the Remote Explorer '.sync5 -listen' server on startup (default off; needs a sync root)
 SETTING_NEXTSYNC_VERIFY_CRC    = "nextsync_verify_crc"     # "false" => skip the post-upload CRC-32 read-back (+ delete-on-mismatch) of Remote Explorer '-listen' puts (default on, 9.7.3)
 SETTING_NEXTSYNC_SESSIONS      = "nextsync_sessions"       # "false" => the Remote Explorer '-listen' server seats ONE Next: a newcomer is the same machine dialing back in and replaces the held link (default on = up to RE_MAX_PEERS seats, 9.7.20)
@@ -1595,7 +1618,7 @@ INIT_HELP = ((f"Welcome to zx-next-unite {ZX_NEXT_UNITE_VERSION} help"),
              (""),
              ("You may follow the same instructions as provided in the readme.txt of that release."),
              ("On your Spectrum Next, clone or image copy the SYNC command that is located in the above release zip file into your Next dot folder."),
-             ("Navigate to the NextSync tab, select the root folder to sync on the left."),
+             ("In Settings (Advanced mode) tick 'Enable legacy NextSync tab', then open Transfer tools → Legacy NextSync and select the root folder to sync on the left."),
              ("Once you have selected the folder hit the 'Prepare Classic NextSync server' button, check the NextSync log window on the right."),
              ("The first time you run .sync on your Next you will be prompted to select the <server> IP address, this machine running NextSync."),
              ("From the log window pick the IP address from this machine you want to use and type it on your Next."),
@@ -1685,7 +1708,7 @@ SETTING_DISABLE_NO_EMULATOR_TOAST, SETTING_MAME_ROM_CHOICE, SETTING_MAME_UPDATE_
 SETTING_NEXTSYNC_SEND_CONFLICT, SETTING_NEXTSYNC_PYGAME_MODE, SETTING_NEXTSYNC_PYGAME_ANIM, SETTING_NEXTSYNC_REMOTE_EXPLORER, SETTING_NEXTSYNC_RE_AUTOSTART, SETTING_NEXTSYNC_VERIFY_CRC, SETTING_NEXTSYNC_SESSIONS, SETTING_NEXTSYNC_DROP_SILENT_NEXT, SETTING_NEXTSYNC_REMOTE_CWD, SETTING_NEXTSYNC_RE_LOCAL_DIR, SETTING_NEXTSYNC_RE_LOCAL_SORT, SETTING_NEXTSYNC_RE_NEXT_SORT, SETTING_NEXTSYNC_EXTRA_DRIVES, SETTING_NEXTSYNC_HTTP_BRIDGE, SETTING_NEXTSYNC_HTTP_PORT, SETTING_NEXTSYNC_HTTP_CONNECTION_LIMIT, SETTING_NEXTSYNC_HTTP_VERBOSE, SETTING_NEXTSYNC_HTTP_TOKEN_ENABLED, SETTING_NEXTSYNC_HTTP_TOKEN, SETTING_MCP_SERVER, SETTING_MCP_PORT, SETTING_MCP_TOKEN_ENABLED, SETTING_MCP_TOKEN, SETTING_SDCARD_PYGAME_LOG, SETTING_SDCARD_SPLITTER, SETTING_GETIT_SPLITTER, SETTING_SDCARD_HSPLITTER, SETTING_NEXTSYNC_RE_SPLITTER, SETTING_NEXTSYNC_RE_LOG_SPLITTER, SETTING_HELP_PYGAME_LOG, SETTING_RETRO_LOG_FONT_SIZE, SETTING_GENERAL_FONT_SIZE, SETTING_RE_UPDATE_PROMPT, SETTING_SYNC5_IMG_AUTODEPLOY,
 SETTING_ITCHIO_API_KEY, SETTING_SHOW_ITCHIO_TAB, SETTING_ITCHIO_VIEW_MODE, SETTING_CSPECT_UPDATE_CHECK, SETTING_CSPECT_DISCARD_RESTRICTED_UPDATES, SETTING_CSPECT_MCP, SETTING_CSPECT_MCP_PORT, SETTING_ZXNEXTREMOTE_UPDATE_CHECK, SETTING_ZXNU_UPDATE_CHECK, SETTING_DOTN_LAST_VERSION, SETTING_ZXNR_UPDATE_PATH, SETTING_DELETE_TO_RECYCLE_BIN, SETTING_QLNEXTREMOTE_UPDATE_CHECK, SETTING_QLNR_UPDATE_PATH,
 SETTING_GETIT_ITEM_RETRO, SETTING_ZXDB_ITEM_RETRO, SETTING_ZXART_ITEM_RETRO, SETTING_ITCHIO_ITEM_RETRO, SETTING_FAVORITES_ITEM_RETRO, SETTING_UI_LANGUAGE,
-SETTING_WIZARD_ENABLED, SETTING_WIZARD_INTRO_SHOWN, SETTING_WIZARD_FONT_SIZE, SETTING_WIZARD_SP_OFFERED, SETTING_SETTINGS_ADVANCED,
+SETTING_WIZARD_ENABLED, SETTING_WIZARD_INTRO_SHOWN, SETTING_WIZARD_FONT_SIZE, SETTING_WIZARD_SP_OFFERED, SETTING_SETTINGS_ADVANCED, SETTING_LEGACY_NEXTSYNC_TAB,
 SETTING_WINDOW_SCREEN, SETTING_WINDOW_SIZE, SETTING_SDCARD_TREE_COLS, SETTING_IMAGE_TREE_COLS, SETTING_RE_LOCAL_COLS, SETTING_RE_NEXT_COLS, SETTING_RE_REMOTE_CWDS, SETTING_RE_MACHINE_NAMES, SETTING_RE_MACHINE_COLORS,
 SETTING_SDCARD_TREE_FONT, SETTING_IMAGE_TREE_FONT, SETTING_RE_LOCAL_FONT, SETTING_RE_NEXT_FONT, SETTING_NEXTSYNC_TREE_FONT,
 SETTING_EMULATOR_COLORS)
