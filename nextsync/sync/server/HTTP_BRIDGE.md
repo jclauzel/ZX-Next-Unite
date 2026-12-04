@@ -662,9 +662,11 @@ These routes are for **ZX Next Remote's Unite! browser**: a Next asks this PC
 what the app's Unite! tab lists (GetIt, ZXDB and zxArt) and shows it on its
 own screen. They are of another kind than every route above:
 
-* they are **read-only** and act on **the PC's catalogues**, never on a Next's
-  card, and they **need no Next connected** (a session selector's value is
-  not looked at);
+* they act on **the PC's catalogues**, never on a Next's card, and they
+  **need no Next connected** (a session selector's value is not looked at).
+  They change nothing, with one exception: `/u/files` makes this PC
+  download an entry into the app's own downloads folder, as the app's own
+  download does;
 * they are all `GET`, and the bearer token applies to them as to any route;
 * they **do not queue behind the connection limit**: a search can hold its
   answer for seconds, and must not stall a `.http` user of the same bridge;
@@ -672,8 +674,8 @@ own screen. They are of another kind than every route above:
   catalogue service (`nextsync5.py -http`) answers each of them
   `501 ERR this bridge has no catalogue service`.
 
-`/u/hello`, `/u/list`, `/u/sheet`, `/u/item` and `/u/pic` are here today.
-`/u/files` and `/u/file` (downloads) are to come.
+`/u/hello`, `/u/list`, `/u/sheet`, `/u/item`, `/u/pic`, `/u/files` and
+`/u/file` are here today. itch.io is not among the sources yet.
 
 ### `GET /u/hello` — is the catalogue service there?
 
@@ -1061,9 +1063,153 @@ a `k` the entry does not have (`ERR bad k (the entry has 3 picture(s))`).
 **The JSON form** (`&json=1`) gives the state, the record's flags and
 length, the length of the compact body and, for a flagged record, why.
 
-Covered by `tests/test_browse_routes.py` (fake catalogues, details and
-pictures, no network) and `tests/test_nextpic.py` (the palette, the fit and
-the coding).
+### `GET /u/files?t=4660&i=0` — download an entry to this PC, and list its files
+
+```
+curl "http://localhost/u/files?t=4660&i=0&json=1"
+curl "http://localhost/u/files?t=4660&i=0&from=6&n=6&w=0" --output files.bin
+```
+
+The files a download of entry `i` is made of. **The first request starts
+the work on this PC**: the app fetches the entry from its source into its
+own downloads folder, as its own download does, unpacks a zip (the Next
+cannot), and lists what there is. Until that is done the answer says
+*preparing*; then it is the *manifest*, kept for as long as the result
+lives.
+
+| Parameter | Meaning |
+|---|---|
+| `t`, `i` | the entry, as for `/u/item`. Required |
+| `from` | the first file wanted, 0 to 65535 (0 the default) |
+| `n` | how many records at most, 1 to 12 (12 the default; the Next's browser asks 6) |
+| `w` | the longest wait, 0 to 6 seconds; left out, 6 |
+
+**Which entries can be downloaded is the app's decision**, the one its own
+tabs follow and the one the download flag of `/u/list` and `/u/item` shows.
+An entry whose download is not offered is a
+`403 ERR no download is offered for this entry (...)`, here and on
+`/u/file`, whatever else is asked; nothing is fetched for it.
+
+**What is downloaded, and where.** Into a folder of the entry's own, named
+after its title, under the app's downloads folder (`downloads` beside the
+app's data): for a GetIt entry, its file, in `downloads/<title>`. Where a
+source lists several files for an entry and the app offers its downloads,
+each is fetched into the one folder, and a file that fails is left out.
+
+A zip is unpacked beside itself and removed; one that is password
+protected, or would unpack to more than 512 MB or 5000 files, is left as it
+is and listed as a file. The download and its folder are named in the app's
+console when it ends. A download that fails is tried again by a request
+made 5 seconds later or more.
+
+**Statuses.** As `/u/item`, and `403` as above.
+
+**The body** is `application/octet-stream` with a `Content-Length`. Numbers
+of more than one byte have the low byte first.
+
+Header, 16 bytes:
+
+| Bytes | Content |
+|---|---|
+| 0..1 | `0x55 0x46` ("UF") |
+| 2 | format version: 1 |
+| 3 | state: 0 ready (records follow), 1 preparing (nothing follows, ask again), 2 failed (a reason follows) |
+| 4 | preparing: how far, 0 to 100, or 255 when not known (the source gave no length). 100 when ready |
+| 5 | the records that follow |
+| 6 | the length of a record: 136 |
+| 7 | zero |
+| 8..9 | the files in the whole manifest |
+| 10..11 | `t` |
+| 12..15 | the bytes in the whole manifest |
+
+**Failed** is followed by 64 bytes: the reason as a line of text ready to
+print, NUL-ended: `The source did not answer`, `Nothing to download`, `The
+download failed`, `The download took too long` (ten minutes).
+
+**Ready** is followed by one record of 136 bytes for each file from `from`
+on, `n` at most, in the manifest's order, which never changes (the order
+of the files' places in the download's folder). A `from` past the last
+file answers the header alone.
+
+| Bytes | Content |
+|---|---|
+| 0..3 | the file's length |
+| 4..11 | its CRC-32 as eight hexadecimal digits, capitals, no NUL |
+| 12..135 | its path, NUL-ended: 123 characters at most |
+
+* **A path is relative, with `/` between its parts, and its first part is
+  the entry's own folder**: its title, folded, 40 characters at most. So a
+  Next writes each file at its games folder + the path, and makes the
+  folders on the way.
+* **Every part is folded to what FAT and the ROM font take**: the
+  characters 32 to 126 (accents dropped, the copyright sign as `(c)`),
+  none of `\ / : * ? " < > |` (each becomes `_`, and so does a character
+  the font does not have), no dot and no space at either end, never empty.
+  `.` and `..` are never sent as a part.
+* **Two paths that are the same after folding are made distinct**, with
+  `~2`, `~3` before the extension. FAT takes `A` and `a` for one name, so
+  two that differ by their case only are made distinct too, and so is a
+  file named as a folder beside it.
+* **A path longer than 123 characters has its file's name cut**, the
+  extension kept. When its folders alone leave no room for a name, the
+  file goes straight into the entry's own folder. No file is left out for
+  its path.
+* There is no record for a folder, and an empty folder is not made. A link
+  found in a download is neither followed nor listed.
+* A file longer than 8 MB is listed like any other (the Next's browser
+  does not take it, and names it). A file of 4 GB or more is not listed:
+  the record has no length for it.
+
+**The JSON form** (`&json=1`):
+
+```
+{"ok": true, "t": 4660, "i": 0, "state": "ready", "percent": 100,
+ "files": 8, "bytes": 8391670, "from": 0, "reason": "",
+ "records": [
+  {"f": 0, "path": "Santa & The Magic Wagon/santa.nex", "length": 372736,
+   "crc": "7ED5BB32"},
+  ...]}
+```
+`state` is `preparing`, `ready` or `failed`; `f` is the file's number, for
+`/u/file`.
+
+### `GET /u/file?t=4660&i=0&f=0` — one file of a download
+
+```
+curl "http://localhost/u/file?t=4660&i=0&f=0" --output santa.nex
+curl "http://localhost/u/file?t=4660&i=0&f=0&s=3" --output slice3.bin
+```
+
+The bytes of file `f` of that manifest (from 0), whole, as
+`application/octet-stream` with its `Content-Length`; it is read from the
+disk as it is sent, so its size does not matter. With `s`, slice `s` of the
+file instead: the 1024 bytes from `s` x 1024, fewer in the last slice.
+
+| Parameter | Meaning |
+|---|---|
+| `t`, `i` | the entry, as for `/u/files`. Required |
+| `f` | the file's number in the manifest, 0 to 65535. Required |
+| `s` | a slice, 0 to 65535; left out, the whole file |
+
+**No path ever travels in a request.** The route opens the file the
+manifest holds under that number and nothing else, and only if, every link
+followed, it is still inside the download's folder and still the length
+that was listed; otherwise it answers `502` and the file is named in the
+app's console.
+
+**Statuses.** As `/u/files` (the `403` included), and: `409` when no
+manifest is ready for the entry (ask `/u/files` first, until it says
+ready); `400` for an `f` the manifest does not have and for a slice past
+the file's end (an empty file has one slice, slice 0, of no byte).
+
+A Next takes each file whole, compares the CRC-32 of what it wrote with the
+manifest's, and on a mismatch takes the file again slice by slice. In the
+app's console only the first and the last slice of a file have their line.
+
+Covered by `tests/test_browse_routes.py` (fake catalogues, details,
+pictures and downloads, no network; a download lands in a temporary
+folder) and `tests/test_nextpic.py` (the palette, the fit and the
+coding).
 
 ---
 

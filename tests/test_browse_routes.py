@@ -1,21 +1,27 @@
 """The catalogue routes of the NextSync HTTP bridge (/u/hello, /u/list,
-/u/sheet) and the service behind them (zxnu_browse.BrowseService), for ZX Next
-Remote's Unite! browser.
+/u/sheet, /u/item, /u/pic, /u/files, /u/file) and the service behind them
+(zxnu_browse.BrowseService), for ZX Next Remote's Unite! browser.
 
 The bridge runs in this process on ports of its own (18200 and up) over a fake
 adapter; the catalogues are fake sources with controllable delays and
-failures, and so is the fetcher of their pictures. No network, no Next, no
-application object.
+failures, and so are the fetchers of their pictures, details and downloads. No
+network, no Next, no application object. A download lands in a temporary
+folder made here and removed at the end, never in the app's own.
 
 Run with: python test_browse_routes.py
 """
+import atexit
+import io
 import json
 import os
+import shutil
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
+import zipfile
 import zlib
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -39,7 +45,9 @@ ok = True
 
 def check(name, cond, detail=""):
     global ok
-    print(("PASS " if cond else "FAIL ") + name + ("  " + str(detail) if detail else ""))
+    # The detail in ASCII: a console of another code page must not stop a run.
+    shown = str(detail).encode("ascii", "backslashreplace").decode() if detail else ""
+    print(("PASS " if cond else "FAIL ") + name + ("  " + shown if shown else ""))
     if not cond:
         ok = False
 
@@ -224,6 +232,75 @@ DEFAULT_DETAILS = FakeDetails()
 zxnu_browse.fetch_picture = DEFAULT_PICTURES
 zxnu_browse.fetch_detail = DEFAULT_DETAILS
 
+# ---- downloads: a temporary folder, never the app's own ---------------------
+TMP = tempfile.mkdtemp(prefix="zxnu-bt-")
+atexit.register(shutil.rmtree, TMP, True)
+_roots = [0]
+
+
+def new_root():
+    """A fresh downloads folder under the temporary one (short: Windows paths)."""
+    _roots[0] += 1
+    root = os.path.join(TMP, f"r{_roots[0]}")
+    os.makedirs(root)
+    return root
+
+
+class FakeDownloads:
+    """The downloads, as a callable (entry, root, progress) like
+    zxnu_browse.fetch_download: it writes what `table` holds for the entry's
+    id ({relative path: bytes}; a path ending with '/' is an empty folder),
+    else one small file, into <root>/<id>, and returns that folder. An id in
+    `fail` raises as a source that does not answer, one in `nothing` has
+    nothing to download, one in `stray` returns the folder given in its
+    place; one in `slow` says it is `percent` of the way and waits for
+    `gate`. `calls` lists the ids asked for."""
+
+    def __init__(self, table=None, fail=(), nothing=(), stray=None, slow=(), gate=None, percent=40):
+        self.table, self.fail, self.nothing = table or {}, fail, nothing
+        self.stray, self.slow, self.gate, self.percent = stray or {}, slow, gate, percent
+        self.calls = []
+
+    def __call__(self, entry, root, progress):
+        self.calls.append(entry["id"])
+        if entry["id"] in self.slow:
+            if self.percent is not None:
+                progress(self.percent, 100)
+            self.gate.wait(30)
+        if entry["id"] in self.fail:
+            raise urllib.error.URLError("timed out")
+        if entry["id"] in self.nothing:
+            raise zxnu_browse.DownloadError("Nothing to download")
+        if entry["id"] in self.stray:
+            return self.stray[entry["id"]]
+        folder = os.path.join(root, entry["id"])
+        for rel, data in self.table.get(entry["id"], {"file.bin": b"one small file"}).items():
+            path = os.path.join(folder, *rel.strip("/").split("/"))
+            if rel.endswith("/"):
+                os.makedirs(path, exist_ok=True)
+                continue
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(data)
+        os.makedirs(folder, exist_ok=True)
+        return folder
+
+
+def no_network(*_args, **_kw):
+    raise AssertionError("a test reached for the network")
+
+
+# No service of this file downloads anything for real, and none can write in
+# the app's own downloads folder: one made without a fetcher and a folder of
+# its own gets these. The real fetch_download is kept for the phases that run
+# it with zxnu_api faked.
+REAL_FETCH_DOWNLOAD = zxnu_browse.fetch_download
+REAL_DOWNLOADS_ROOT = zxnu_browse.default_downloads_root()       # looked at, never written to
+DEFAULT_DOWNLOADS = FakeDownloads()
+zxnu_browse.fetch_download = DEFAULT_DOWNLOADS
+zxnu_browse.default_downloads_root = lambda: os.path.join(TMP, "default")
+zxnu_browse.stream_bytes = no_network
+
 
 # ---- the known catalogue: 13 GetIt + 8 ZXDB + 6 zxArt = 27 entries ----------
 E_ACUTE, E_DIAERESIS = chr(0xE9), chr(0xEB)
@@ -275,6 +352,8 @@ def make_service(**kw):
            "zxart": FakeSource(zxart_entries())}
     kw.setdefault("pictures", FakePictures())
     kw.setdefault("details", FakeDetails())
+    kw.setdefault("downloads", FakeDownloads())
+    kw.setdefault("downloads_root", new_root())
     return BrowseService(sources=src, first_token=kw.pop("first_token", 0x1234), **kw), src
 
 
@@ -353,7 +432,7 @@ def phase_hello_and_no_service():
         st, body, _ = http(P_MAIN, "/help")
         check("the help text names the routes",
               all(route in body for route in (b"/u/hello", b"/u/list", b"/u/sheet", b"/u/item",
-                                              b"/u/pic")))
+                                              b"/u/pic", b"/u/files", b"/u/file?")))
         st, body, _ = http(P_MAIN, "/u/nothing")
         check("an unknown /u/ path is a plain 404", st == 404, st)
     finally:
@@ -362,7 +441,8 @@ def phase_hello_and_no_service():
     bridge = start(P_NOSVC, None)
     try:
         for path in ("/u/hello", "/u/list?mode=latest", "/u/list", "/u/sheet?t=1", "/u/sheet",
-                     "/u/item?t=1&i=0", "/u/item", "/u/pic?t=1&i=0", "/u/pic"):
+                     "/u/item?t=1&i=0", "/u/item", "/u/pic?t=1&i=0", "/u/pic",
+                     "/u/files?t=1&i=0", "/u/files", "/u/file?t=1&i=0&f=0", "/u/file"):
             st, body, _ = http(P_NOSVC, path)
             check(f"no service: {path} -> 501",
                   st == 501 and body == b"ERR this bridge has no catalogue service\n", (st, body))
@@ -1221,6 +1301,8 @@ def phase_sheet_service():
         check("and /u/sheet is a 501", st == 501, (st, body))
         check("and so are /u/item and /u/pic", http(P_MAIN, "/u/item?t=4660&i=0")[0] == 501
               and http(P_MAIN, "/u/pic?t=4660&i=0")[0] == 501)
+        check("and /u/files and /u/file", http(P_MAIN, "/u/files?t=4660&i=0")[0] == 501
+              and http(P_MAIN, "/u/file?t=4660&i=0&f=0")[0] == 501)
     finally:
         bridge.stop()
 
@@ -1703,6 +1785,650 @@ def phase_pic():
     check("a file a quarter of the cap is not kept", (98, 0) not in result.files)
 
 
+TOP = "Santa & The Magic Wagon"                        # entry 0's folder on the Next
+LONG_NAME = "L" * 100 + ".txt"
+CYRILLIC = "".join(chr(c) for c in (0x418, 0x433, 0x440, 0x430)) + ".tap"
+
+
+def crc_of(data):
+    return f"{zlib.crc32(data) & 0xFFFFFFFF:08X}"
+
+
+def santa_files():
+    """What entry 0's archive holds: {name in the zip: bytes}."""
+    blob = bytes((k * 7 + k // 3) & 255 for k in range(3000))
+    return {"santa.nex": blob,
+            "docs/Read Me.txt": b"Read me first.\r\n",
+            f"docs/Caf{E_ACUTE} No{E_DIAERESIS}l.txt": b"with accents",
+            "docs/Cafe Noel.txt": b"without",
+            f"levels/deep/{LONG_NAME}": b"a long name",
+            "empty.dat": b"",
+            CYRILLIC: b"a Cyrillic name",
+            "big.bin": bytes(8 * 1024 * 1024 + 1)}
+
+
+def zip_of(files, folders=()):
+    held = io.BytesIO()
+    with zipfile.ZipFile(held, "w", zipfile.ZIP_DEFLATED) as z:
+        for name in folders:
+            z.writestr(name.rstrip("/") + "/", b"")
+        for name, data in files.items():
+            z.writestr(name, data)
+    return held.getvalue()
+
+
+# The manifest of that archive: (path on the Next, the name in the zip), in
+# the order of the files' places on the PC.
+SANTA_MANIFEST = [
+    (f"{TOP}/big.bin", "big.bin"),
+    (f"{TOP}/docs/Cafe Noel.txt", "docs/Cafe Noel.txt"),
+    (f"{TOP}/docs/Cafe Noel~2.txt", f"docs/Caf{E_ACUTE} No{E_DIAERESIS}l.txt"),
+    (f"{TOP}/docs/Read Me.txt", "docs/Read Me.txt"),
+    (f"{TOP}/empty.dat", "empty.dat"),
+    (f"{TOP}/levels/deep/{'L' * 83}.txt", f"levels/deep/{LONG_NAME}"),
+    (f"{TOP}/santa.nex", "santa.nex"),
+    (f"{TOP}/____.tap", CYRILLIC),
+]
+
+
+def file_records(body):
+    """[(length, CRC, path)] of a /u/files body."""
+    out = []
+    for k in range((len(body) - 16) // 136):
+        rec = body[16 + 136 * k:16 + 136 * (k + 1)]
+        out.append((int.from_bytes(rec[:4], "little"), rec[4:12].decode("ascii"),
+                    rec[12:].rstrip(b"\x00").decode("ascii")))
+    return out
+
+
+class FakeGetIt:
+    """zxnu_api's GetIt requests, and zxnu_browse's own streamed one, faked:
+    `archives` maps an entry's id to (title, the file's name, its bytes)."""
+
+    def __init__(self, archives):
+        self.archives, self.asked = archives, []
+        self.gate, self.broken_stream, self.disposition = None, False, None
+
+    def detail(self, path, timeout=10):
+        self.asked.append(("detail", path))
+        title, link, _data = self.archives[path.split("/")[2]]
+        return f"^IDID^x^TITL^{title}^LINK^{link}^FSIZ^1KB^AUTH^A^DESC^D^"
+
+    def _body(self, url):
+        _title, link, data = self.archives[url.rstrip("/").rsplit("/", 1)[1]]
+        cd = self.disposition if self.disposition is not None else f'attachment; filename="{link}"'
+        return cd, data
+
+    def stream(self, url, headers=None, timeout=60, progress=None):
+        self.asked.append(("stream", url, (headers or {}).get("User-Agent")))
+        if self.broken_stream:
+            raise OSError("connection reset")
+        cd, data = self._body(url)
+        progress(len(data) * 3 // 10, len(data))
+        if self.gate is not None:
+            self.gate.wait(30)
+        progress(len(data), len(data))
+        return cd, data
+
+    def retry(self, url, headers=None, timeout=60, **_kw):
+        self.asked.append(("retry", url, (headers or {}).get("User-Agent")))
+        return self._body(url)
+
+    def install(self):
+        saved = (zxnu_api.getit_fetch, zxnu_api._http_fetch_with_cd_retry, zxnu_browse.stream_bytes)
+        zxnu_api.getit_fetch, zxnu_api._http_fetch_with_cd_retry = self.detail, self.retry
+        zxnu_browse.stream_bytes = self.stream
+        return saved
+
+    @staticmethod
+    def restore(saved):
+        zxnu_api.getit_fetch, zxnu_api._http_fetch_with_cd_retry, zxnu_browse.stream_bytes = saved
+
+
+def phase_paths():
+    print("=== a manifest's paths: folded for FAT and the ROM font, distinct, 123 characters ===")
+    name, paths = zxnu_browse.fold_name, zxnu_browse.manifest_paths
+    check("a plain name is untouched", name("Read Me (v1.2).txt") == "Read Me (v1.2).txt")
+    check("accents are dropped, the copyright sign is (c), what the font has not is _",
+          name(f"Caf{E_ACUTE} {chr(0xA9)} {chr(0x416)}.tap") == "Cafe (c) _.tap",
+          name(f"Caf{E_ACUTE} {chr(0xA9)} {chr(0x416)}.tap"))
+    check("none of \\ / : * ? \" < > | comes through",
+          name('a\\b/c:d*e?f"g<h>i|j') == "a_b_c_d_e_f_g_h_i_j", name('a\\b/c:d*e?f"g<h>i|j'))
+    check("no dot and no space at either end", name("  .hidden.  ") == "hidden" and name("name. .") == "name")
+    check("never empty, never . or ..", [name(x) for x in ("", ".", "..", " . ", None, "...")] == ["_"] * 6,
+          [name(x) for x in ("", ".", "..", " . ", None, "...")])
+    check("control characters and a real character 127 are _", name("a\x01b\x7fc\td") == "a_b_c d",
+          repr(name("a\x01b\x7fc\td")))
+
+    got = paths("Santa & The Magic Wagon", [("santa.nex",), ("docs", "Read Me.txt")])
+    check("the first part is the entry's own folder, / between the parts",
+          got == ["Santa & The Magic Wagon/santa.nex", "Santa & The Magic Wagon/docs/Read Me.txt"], got)
+    check("the entry's folder is its title folded, 40 characters at most, nothing left at its end",
+          paths("AC/DC: Live?", [("a",)]) == ["AC_DC_ Live_/a"]
+          and paths("x" * 39 + " yz", [("a",)]) == ["x" * 39 + "/a"]
+          and paths("...", [("a",)]) == ["_/a"] and paths("", [("a",)]) == ["_/a"],
+          (paths("AC/DC: Live?", [("a",)]), paths("x" * 39 + " yz", [("a",)])))
+    check("a part that would be .. on the Next is not: no path climbs out of the entry's folder",
+          paths("T", [("..", "..", "evil.txt"), (".", "x")]) == ["T/_/_/evil.txt", "T/_/x"],
+          paths("T", [("..", "..", "evil.txt"), (".", "x")]))
+    got = paths("T", [("README.TXT",), ("readme.txt",), (f"r{E_ACUTE}adme.txt",), ("ReadMe",), ("README",)])
+    check("paths alike after folding, or but for their case, are made distinct before the extension",
+          got == ["T/README.TXT", "T/readme~2.txt", "T/readme~3.txt", "T/ReadMe", "T/README~2"], got)
+    got = paths("T", [("docs",), ("docs", "a.txt"), ("DOCS", "A.TXT")])
+    check("a file named as a folder beside it is renamed; two folders alike are one on the Next",
+          got == ["T/docs~2", "T/docs/a.txt", "T/DOCS/A~2.TXT"], got)
+    longest = "n" * 116 + ".bin"                          # T/ + 120 = 122
+    got = paths("T", [(longest,), ("n" * 117 + ".bin",), ("n" * 200 + ".tap",), ("d" * 30, "x" * 200)])
+    check("a path of 123 characters or less is whole; a longer one has its name cut, the extension kept",
+          got[0] == "T/" + longest and got[1] == "T/" + "n" * 117 + ".bin" and len(got[1]) == 123
+          and got[2] == "T/" + "n" * 117 + ".tap" and got[3] == "T/" + "d" * 30 + "/" + "x" * 90,
+          [len(g) for g in got])
+    deep = ("a" * 60, "b" * 60)
+    got = paths("Title", [deep + ("game.nex",), deep + ("game.nex",), deep + ("g" * 200 + ".tap",),
+                          ("game.nex",)])
+    check("folders that leave no room for a name: the file goes into the entry's own folder, and no "
+          "file is left out",
+          got == ["Title/game.nex", "Title/game~2.nex", "Title/" + "g" * 113 + ".tap", "Title/game~3.nex"],
+          got)
+    many = paths("T" * 60, [("d" * k, f"f{chr(0xE9)}:{k}" * (k % 9 + 1) + ".x") for k in range(1, 120)]
+                 + [("same.txt",)] * 30)
+    bad = set('\\:*?"<>|')
+    check("whatever comes in: 123 at most, the font's characters, no forbidden one, no empty or dotted "
+          "part, all distinct",
+          len(many) == 149 and len({m.lower() for m in many}) == 149
+          and all(len(m) <= 123 and not bad & set(m) and all(32 <= ord(c) <= 126 for c in m)
+                  and all(p and p not in (".", "..") and p == p.strip(". ") for p in m.split("/"))
+                  for m in many), max(len(m) for m in many))
+    check("the same files give the same paths again",
+          paths("T", [("b",), ("a",), ("B",)]) == paths("T", [("b",), ("a",), ("B",)]) == ["T/b", "T/a", "T/B~2"])
+
+
+def phase_files():
+    print("=== /u/files and /u/file: a real download of a zip (zxnu_api faked), the manifest, the bytes ===")
+    files = santa_files()
+    getit = FakeGetIt({"022dd3": ("Santa & The Magic Wagon", "santa.zip", zip_of(files, ("extras",))),
+                       "aa0001": ("Second", "second.tap", b"a tape"),
+                       "aa0002": ("..", "evil.zip", zip_of({"inside.txt": b"in"}))})
+    getit.gate = threading.Event()
+    root = new_root()
+    service, _src = make_service(downloads=REAL_FETCH_DOWNLOAD, downloads_root=root)
+    logs = []
+    saved = getit.install()
+    bridge = start(P_MAIN, service, log=logs.append)
+    try:
+        st, body, _ = http(P_MAIN, "/u/files?t=4660&i=0")
+        check("the files of a result nobody made: 410", st == 410 and body == b"ERR result expired\n")
+        lst = http(P_MAIN, "/u/list?mode=latest")[1]
+        t = int.from_bytes(lst[10:12], "little")
+        check("listing a result downloads nothing", getit.asked == [] and os.listdir(root) == [])
+        st, body, _ = http(P_MAIN, f"/u/file?t={t}&i=0&f=0")
+        check("a file asked before its manifest: 409, and that starts no download",
+              st == 409 and body == b"ERR the manifest is not ready: ask /u/files for this entry first\n"
+              and getit.asked == [], (st, body))
+
+        # ---- preparing, then ready ----
+        st, pend, hd = http(P_MAIN, f"/u/files?t={t}&i=0&w=0")
+        # UF, version 1, preparing, percent not known, no record, records of 136, zero, 0 files,
+        # t, 0 bytes.
+        check("the first ask starts the download and, with w=0, says preparing at once: 16 bytes",
+              st == 200 and pend[:4] == bytes((0x55, 0x46, 1, 1)) and pend[5:] == bytes(
+                  (0, 136, 0, 0, 0, 0x34, 0x12, 0, 0, 0, 0)) and hd.get("Content-Length") == "16",
+              (st, pend.hex()))
+        size = len(getit.archives["022dd3"][2])
+        want = (size * 3 // 10) * 100 // size
+        check("the source gave a length: the percentage is in byte 4",
+              wait_until(lambda: http(P_MAIN, f"/u/files?t={t}&i=0&w=0")[1][4] == want),
+              (http(P_MAIN, f"/u/files?t={t}&i=0&w=0")[1][4], want))
+        j = json.loads(http(P_MAIN, f"/u/files?t={t}&i=0&w=0&json=1")[1])
+        check("preparing, the JSON twin", j == {"ok": True, "t": t, "i": 0, "state": "preparing",
+                                                "percent": want, "files": 0, "bytes": 0, "from": 0,
+                                                "reason": "", "records": []}, j)
+        check("a file asked while it is preparing: 409", http(P_MAIN, f"/u/file?t={t}&i=0&f=0")[0] == 409)
+        t0 = time.monotonic()
+        st, again, _ = http(P_MAIN, f"/u/files?t={t}&i=0&w=1")
+        took = time.monotonic() - t0
+        check("w=1 waits a second for it, no more", st == 200 and again[3] == 1 and 0.8 <= took <= 2.0,
+              round(took, 2))
+        threading.Timer(0.3, getit.gate.set).start()
+        t0 = time.monotonic()
+        st, body, hd = http(P_MAIN, f"/u/files?t={t}&i=0")
+        took = time.monotonic() - t0
+        total = sum(len(d) for d in files.values())
+        # UF, version 1, ready, 100, 8 records of 136, zero, 8 files, t, the bytes of them all.
+        check("without w the request waits, and answers as soon as the manifest is made: the header",
+              st == 200 and took < 5.0 and body[:16] == bytes((0x55, 0x46, 1, 0, 100, 8, 136, 0, 8, 0,
+                                                               0x34, 0x12)) + total.to_bytes(4, "little"),
+              (st, round(took, 2), body[:16].hex()))
+        check("16 + 8 x 136 bytes, application/octet-stream, a Content-Length",
+              len(body) == 16 + 8 * 136 and hd.get("Content-Type") == "application/octet-stream"
+              and hd.get("Content-Length") == str(len(body)), len(body))
+        recs = file_records(body)
+        check("the paths: the entry's folder first, accents folded, the two alike made distinct, the "
+              "long one cut to 123 with its extension, what the font has not as _",
+              [r[2] for r in recs] == [p for p, _z in SANTA_MANIFEST], [r[2] for r in recs])
+        check("the longest path is 123 characters and its field still ends with a NUL",
+              max(len(r[2]) for r in recs) == 123
+              and all(body[16 + 136 * k + 135] == 0 for k in range(8)))
+        check("each length is the file's, low byte first",
+              [r[0] for r in recs] == [len(files[z]) for _p, z in SANTA_MANIFEST], [r[0] for r in recs])
+        check("each CRC is zlib.crc32 of the file, eight capital digits",
+              [r[1] for r in recs] == [crc_of(files[z]) for _p, z in SANTA_MANIFEST]
+              and recs[4][1] == "00000000", [r[1] for r in recs])
+        check("the file over 8 MB is listed like any other", recs[0][0] == 8 * 1024 * 1024 + 1)
+        check("a folder has no record: the archive's empty one is not listed",
+              not any("extras" in r[2] for r in recs))
+
+        # ---- where it went on this PC, and what was asked ----
+        folder = os.path.join(root, "Santa & The Magic Wagon")
+        check("the download is in a folder of the entry's own under the downloads folder given, the "
+              "archive unpacked and removed",
+              os.listdir(root) == ["Santa & The Magic Wagon"]
+              and sorted(os.listdir(folder)) == sorted(["big.bin", "docs", "empty.dat", "levels",
+                                                        "santa.nex", CYRILLIC]),
+              (os.listdir(root), os.listdir(folder)))
+        check("GetIt was asked what the app asks: the entry's record, then its file, with the app's "
+              "User-Agent, once",
+              getit.asked == [("detail", "/nx/022dd3/f/"),
+                              ("stream", f"{zxnu_config.GETIT_BASE_URL}/nx/022dd3/",
+                               zxnu_config.GETIT_USER_AGENT)], getit.asked)
+        st, again, _ = http(P_MAIN, f"/u/files?t={t}&i=0&w=0")
+        check("asked again: the same manifest, and nothing is downloaded twice",
+              again == body and len(getit.asked) == 2)
+        told = [ln for ln in logs if "downloaded to" in ln]
+        check("the bridge's log says once what was downloaded, and where",
+              told == [f"HTTP bridge: /u/files: t={t} entry 0: getit 022dd3 downloaded to {folder} "
+                       f"(8 file(s), {total:,} bytes)"], told)
+        j = json.loads(http(P_MAIN, f"/u/files?t={t}&i=0&json=1&from=6")[1])
+        check("ready, the JSON twin: state, percent, files, bytes, each path, length and CRC",
+              j == {"ok": True, "t": t, "i": 0, "state": "ready", "percent": 100, "files": 8,
+                    "bytes": total, "from": 6, "reason": "", "records": [
+                        {"f": 6, "path": f"{TOP}/santa.nex", "length": 3000,
+                         "crc": crc_of(files["santa.nex"])},
+                        {"f": 7, "path": f"{TOP}/____.tap", "length": 15,
+                         "crc": crc_of(files[CYRILLIC])}]}, j)
+
+        # ---- from and n ----
+        st, part, _ = http(P_MAIN, f"/u/files?t={t}&i=0&from=2&n=3&w=0")
+        check("from=2&n=3: three records, files 2 to 4, the whole manifest's counts in the header",
+              st == 200 and part[:16] == bytes((0x55, 0x46, 1, 0, 100, 3, 136, 0, 8, 0, 0x34, 0x12))
+              + total.to_bytes(4, "little") and file_records(part) == recs[2:5], part[:16].hex())
+        st, part, _ = http(P_MAIN, f"/u/files?t={t}&i=0&from=7&n=6&w=0")
+        check("from=7&n=6: the last file alone", st == 200 and part[5] == 1 and file_records(part) == recs[7:])
+        st, part, _ = http(P_MAIN, f"/u/files?t={t}&i=0&from=8&w=0")
+        check("from past the last file: the header and no record, not an error",
+              st == 200 and len(part) == 16 and part[5] == 0 and part[8] == 8)
+        pages = b"".join(http(P_MAIN, f"/u/files?t={t}&i=0&from={k}&n=1&w=0")[1][16:] for k in range(8))
+        check("eight asks of one record add up to the manifest", pages == body[16:])
+
+        # ---- the files ----
+        for f, (path, z) in enumerate(SANTA_MANIFEST):
+            st, data, hd = http(P_MAIN, f"/u/file?t={t}&i=0&f={f}")
+            check(f"file {f} ({path[len(TOP) + 1:][:28]}): its bytes, whole, with its Content-Length",
+                  st == 200 and data == files[z] and hd.get("Content-Length") == str(len(files[z]))
+                  and hd.get("Content-Type") == "application/octet-stream" and crc_of(data) == recs[f][1],
+                  (st, len(data)))
+        slices = [http(P_MAIN, f"/u/file?t={t}&i=0&f=6&s={s}") for s in range(3)]
+        check("slices of 1024: 1024, 1024 and what is left, each with its Content-Length",
+              [(st, len(d), h.get("Content-Length")) for st, d, h in slices]
+              == [(200, 1024, "1024"), (200, 1024, "1024"), (200, 952, "952")],
+              [(st, len(d)) for st, d, _h in slices])
+        check("the slices add up to the file", b"".join(d for _st, d, _h in slices) == files["santa.nex"])
+        st, data, _ = http(P_MAIN, f"/u/file?t={t}&i=0&f=6&s=3")
+        check("a slice past the end: 400", st == 400 and data == b"ERR bad s (file 6 has 3 slice(s))\n",
+              (st, data))
+        st, data, _ = http(P_MAIN, f"/u/file?t={t}&i=0&f=0&s=8192")
+        check("the last slice of the file over 8 MB is its one last byte",
+              st == 200 and data == b"\x00" and http(P_MAIN, f"/u/file?t={t}&i=0&f=0&s=8193")[0] == 400)
+        check("an empty file: nothing, whole or as slice 0; it has no slice 1",
+              http(P_MAIN, f"/u/file?t={t}&i=0&f=4")[1] == b""
+              and http(P_MAIN, f"/u/file?t={t}&i=0&f=4&s=0")[:2] == (200, b"")
+              and http(P_MAIN, f"/u/file?t={t}&i=0&f=4&s=1")[0] == 400)
+        check("only the first and the last slice of a file are logged",
+              len([ln for ln in logs if "200 GET /u/file (" in ln]) == 8 + 2 + 1 + 2,
+              [ln for ln in logs if "GET /u/file (" in ln])
+
+        # ---- 400 ----
+        for path, word in (("/u/files", "missing ?t="), (f"/u/files?t={t}", "missing ?i="),
+                           (f"/u/files?t={t}&i=27", "the result has 27 entries"),
+                           (f"/u/files?t={t}&i=0&from=65536", "bad from"),
+                           (f"/u/files?t={t}&i=0&from=x", "bad from"), (f"/u/files?t={t}&i=0&n=0", "bad n"),
+                           (f"/u/files?t={t}&i=0&n=13", "bad n"), (f"/u/files?t={t}&i=0&w=7", "bad w"),
+                           ("/u/file", "missing ?t="), (f"/u/file?t={t}&f=0", "missing ?i="),
+                           (f"/u/file?t={t}&i=0", "missing ?f="), (f"/u/file?t={t}&i=0&f=x", "bad f"),
+                           (f"/u/file?t={t}&i=0&f=65536", "bad f"),
+                           (f"/u/file?t={t}&i=0&f=8", "the manifest has 8 file(s)"),
+                           (f"/u/file?t={t}&i=0&f=65535", "the manifest has 8 file(s)"),
+                           (f"/u/file?t={t}&i=0&f=0&s=x", "bad s"), (f"/u/file?t={t}&i=0&f=0&s=65536", "bad s"),
+                           (f"/u/file?t={t}&i=27&f=0", "the result has 27 entries")):
+            st, data, _ = http(P_MAIN, path)
+            check(f"400: {path[:40]}", st == 400 and data.startswith(b"ERR ") and word.encode() in data,
+                  (st, data))
+        check("an unknown t is a 410 on both routes, a bad number before it a 400",
+              http(P_MAIN, "/u/files?t=999&i=0")[0] == 410 and http(P_MAIN, "/u/file?t=999&i=0&f=0")[0] == 410
+              and http(P_MAIN, "/u/files?t=999&i=0&n=99")[0] == 400)
+        check("no parameter is a path: one sent all the same changes nothing",
+              http(P_MAIN, f"/u/file?t={t}&i=0&f=6&path=../../secret&name=..%2Fx")[1] == files["santa.nex"])
+
+        # ---- only what the manifest holds, only inside the download's folder ----
+        outside = os.path.join(root, "outside.bin")
+        with open(outside, "wb") as f:
+            f.write(b"x" * 3000)                          # the length of santa.nex, on purpose
+        job = service._results[t].downloads[0]
+        kept = job.files[6]
+        job.files[6] = (os.path.join(folder, "..", "outside.bin"),) + kept[1:]
+        st, data, _ = http(P_MAIN, f"/u/file?t={t}&i=0&f=6")
+        check("a manifest entry made to point out of the folder with .. is refused, whole and in slices",
+              st == 502 and data == b"ERR file 6 of this download is no longer in its folder\n"
+              and http(P_MAIN, f"/u/file?t={t}&i=0&f=6&s=0")[0] == 502, (st, data))
+        job.files[6] = (outside,) + kept[1:]
+        check("and so is one given a path outside it", http(P_MAIN, f"/u/file?t={t}&i=0&f=6")[0] == 502)
+        job.files[6] = kept
+        real = kept[0]
+        os.replace(real, real + ".kept")
+        linked = True
+        try:
+            os.symlink(outside, real)
+        except (OSError, NotImplementedError, AttributeError):
+            linked = False
+        if linked:
+            st, data, _ = http(P_MAIN, f"/u/file?t={t}&i=0&f=6")
+            check("the listed file replaced by a link to a file outside: refused, the link not followed",
+                  st == 502 and b"x" * 10 not in data, (st, data[:60]))
+            other = os.path.join(root, "probe")
+            os.makedirs(other)
+            os.symlink(outside, os.path.join(other, "link.bin"))
+            with open(os.path.join(other, "real.bin"), "wb") as f:
+                f.write(b"real")
+            listed = zxnu_browse.build_manifest(other, "Probe")
+            check("a link found in a download is not listed", [m[1] for m in listed] == ["Probe/real.bin"],
+                  [m[1] for m in listed])
+            os.remove(real)
+        else:
+            check("(this PC lets no link be made here: the .. and the outside path above are the "
+                  "check)", True)
+        st, data, _ = http(P_MAIN, f"/u/file?t={t}&i=0&f=6")
+        check("a listed file that is gone: 502, never a short body",
+              st == 502 and b"is no longer in its folder" in data, (st, data))
+        with open(real, "wb") as f:
+            f.write(b"shorter")
+        st, data, _ = http(P_MAIN, f"/u/file?t={t}&i=0&f=6")
+        check("a listed file whose length changed: 502",
+              st == 502 and data == b"ERR file 6 of this download has changed since it was listed\n",
+              (st, data))
+        os.replace(real + ".kept", real)
+        check("put back, it is served again", http(P_MAIN, f"/u/file?t={t}&i=0&f=6")[1] == files["santa.nex"])
+        check("the bridge's log names each refusal with the file on this PC",
+              len([ln for ln in logs if "/u/file: " in ln and "of this download" in ln]) >= 4)
+
+        # ---- the plain request failing: the app's own, which tries again ----
+        getit.broken_stream = True
+        del getit.asked[:]
+        st, body, _ = http(P_MAIN, f"/u/files?t={t}&i=1")
+        check("when the streamed request fails, the app's own request is made: the file comes all the same",
+              st == 200 and body[3] == 0 and file_records(body) == [(6, crc_of(b"a tape"), "Cafe _Noel_ - (c) 2026 ... _x/second.tap")]
+              and [a[0] for a in getit.asked] == ["detail", "stream", "retry"], (file_records(body), getit.asked))
+        check("a file that is no archive is the download as it is",
+              http(P_MAIN, f"/u/file?t={t}&i=1&f=0")[1] == b"a tape"
+              and os.listdir(os.path.join(root, "Second")) == ["second.tap"])
+        getit.broken_stream, getit.disposition = False, 'attachment; filename="..\\..\\evil.zip"'
+        getit.gate = None
+        st, body, _ = http(P_MAIN, f"/u/files?t={t}&i=2")
+        check("a title of '..' and a file named to climb out: the folder is the entry's id, the name "
+              "its base name, and nothing is written outside",
+              st == 200 and body[3] == 0 and [r[2] for r in file_records(body)] == [SIXTY[:40] + "/inside.txt"]
+              and os.listdir(os.path.join(root, "aa0002")) == ["inside.txt"]
+              and sorted(os.listdir(root)) == ["Santa & The Magic Wagon", "Second", "aa0002", "outside.bin",
+                                               "probe"][:None if linked else 4]
+              and not os.path.exists(os.path.join(TMP, "evil.zip")),
+              (file_records(body), sorted(os.listdir(root))))
+    finally:
+        FakeGetIt.restore(saved)
+        getit.gate and getit.gate.set()
+        bridge.stop()
+
+
+def phase_files_failures():
+    print("=== a download that fails says why; a source's files are a folder of the entry's own ===")
+    gate = threading.Event()
+    root = new_root()
+    downs = FakeDownloads(
+        table={"022dd3": {"game/a.nex": b"aaaa", "game/data/b.bin": b"bb", "game/empty/": b"",
+                          "readme.txt": b"r"},
+               "g00006": {"only/": b""}},
+        fail=("aa0001",), nothing=("aa0002",), slow=("g00003", "g00007"), gate=gate,
+        stray={"g00004": root, "g00005": TMP})
+    service, _src = make_service(downloads=downs, downloads_root=root)
+    logs = []
+    bridge = start(P_MAIN, service, log=logs.append)
+    try:
+        t = int.from_bytes(http(P_MAIN, "/u/list?mode=latest")[1][10:12], "little")
+        st, body, _ = http(P_MAIN, f"/u/files?t={t}&i=0")
+        check("nested folders: files only, an empty folder is not listed",
+              st == 200 and file_records(body) == [
+                  (4, crc_of(b"aaaa"), f"{TOP}/game/a.nex"), (2, crc_of(b"bb"), f"{TOP}/game/data/b.bin"),
+                  (1, crc_of(b"r"), f"{TOP}/readme.txt")], file_records(body))
+        st, body, hd = http(P_MAIN, f"/u/files?t={t}&i=1")
+        # UF, version 1, failed, percent not known, no record, 136, zero, no file, t, no byte.
+        check("the source did not answer: state 2 and a reason of 64 bytes, NUL-ended",
+              st == 200 and len(body) == 80 and body[:16] == bytes((0x55, 0x46, 1, 2, 255, 0, 136, 0, 0, 0,
+                                                                    0x34, 0x12, 0, 0, 0, 0))
+              and body[16:] == field(b"The source did not answer", 64), (st, body.hex()))
+        j = json.loads(http(P_MAIN, f"/u/files?t={t}&i=1&json=1")[1])
+        check("failed, the JSON twin", j["state"] == "failed" and j["reason"] == "The source did not answer"
+              and j["records"] == [] and j["files"] == 0, j)
+        check("a file of a failed download: 409", http(P_MAIN, f"/u/file?t={t}&i=1&f=0")[0] == 409)
+        told = [ln for ln in logs if "failed" in ln and "/u/files" in ln]
+        check("the bridge's log names the failure, once, and the source is not asked again at once",
+              told == [f"HTTP bridge: /u/files: t={t} entry 1: the download of getit aa0001 failed "
+                       "(URLError: <urlopen error timed out>)"] and downs.calls.count("aa0001") == 1, told)
+        service.DOWNLOAD_RETRY = 0.0
+        downs.fail = ()
+        st, body, _ = http(P_MAIN, f"/u/files?t={t}&i=1")
+        check("asked again later, the download is tried again; this time it is there",
+              st == 200 and body[3] == 0 and body[8] == 1 and downs.calls.count("aa0001") == 2, body[:16].hex())
+        service.DOWNLOAD_RETRY = 30.0
+        st, body, _ = http(P_MAIN, f"/u/files?t={t}&i=2")
+        check("nothing to download: state 2, the reason as the Next prints it",
+              st == 200 and body[3] == 2 and body[16:] == field(b"Nothing to download", 64), body[16:40])
+        st, body, _ = http(P_MAIN, f"/u/files?t={t}&i=6")
+        check("a download that holds no file (an empty folder): nothing to download either",
+              st == 200 and body[3] == 2 and body[16:] == field(b"Nothing to download", 64))
+        for i, what in ((4, "the downloads folder itself"), (5, "a folder outside it")):
+            st, body, _ = http(P_MAIN, f"/u/files?t={t}&i={i}")
+            check(f"a fetcher that gives back {what}: refused, never listed",
+                  st == 200 and body[3] == 2 and body[16:] == field(b"The download failed", 64)
+                  and body[8:10] == bytes(2), body[:40])
+
+        # ---- preparing with a percentage; one that takes too long ----
+        st, body, _ = http(P_MAIN, f"/u/files?t={t}&i=3&w=0")
+        check("preparing, percentage not known yet", st == 200 and body[3] == 1 and body[4] in (255, 40))
+        check("then the percentage the download gives",
+              wait_until(lambda: http(P_MAIN, f"/u/files?t={t}&i=3&w=0")[1][3:5] == bytes((1, 40))))
+        downs.percent = None
+        st, body, _ = http(P_MAIN, f"/u/files?t={t}&i=7&w=0")
+        time.sleep(0.2)
+        check("a download that gives no length stays at 255",
+              http(P_MAIN, f"/u/files?t={t}&i=7&w=0")[1][3:5] == bytes((1, 255)))
+        service.DOWNLOAD_TIMEOUT = 0.4
+        t0 = time.monotonic()
+        st, body, _ = http(P_MAIN, f"/u/files?t={t}&i=3")
+        took = time.monotonic() - t0
+        check("a download that takes too long has failed: a reason, not a wait without end",
+              st == 200 and body[3] == 2 and body[16:] == field(b"The download took too long", 64)
+              and took < 3.0, (body[:40], round(took, 2)))
+        gate.set()
+        time.sleep(0.3)
+        check("its end, when it comes at last, is not taken",
+              http(P_MAIN, f"/u/files?t={t}&i=3&w=0")[1][3] == 2)
+    finally:
+        gate.set()
+        bridge.stop()
+
+    # The service's own files() and file().
+    clock = Clock()
+    service, _src = make_service(clock=clock)
+    t = service.query("latest")["t"]
+    got = service.files(t, 0)
+    check("files() returns the facts and the body",
+          got["state"] == "ready" and got["files"] == 1 and got["bytes"] == 14 and got["percent"] == 100
+          and got["records"] == [{"f": 0, "path": f"{TOP}/file.bin", "length": 14,
+                                  "crc": crc_of(b"one small file")}] and len(got["body"]) == 152, got)
+    one = service.file(t, 0, 0)
+    check("file() returns the length and an iterator of the bytes",
+          one["length"] == 14 and one["of"] == 14 and one["last"] and one["s"] is None
+          and one["path"] == f"{TOP}/file.bin" and b"".join(one["chunks"]) == b"one small file")
+    here = service._results[t].downloads[0].files[0][0]
+    os.replace(here, here + ".moved")
+    os.replace(here + ".moved", here)
+    check("once the bytes are read the file is closed (it can be renamed)", os.path.isfile(here))
+    for call, args, word in ((service.files, (t, 0, -1), "bad from"), (service.files, (t, 0, 0, 0), "bad n"),
+                             (service.files, (t, 0, 0, 13), "bad n"), (service.files, (t, 27), "27 entries"),
+                             (service.files, (t, 0, "x"), "whole"), (service.file, (t, 0, 1), "1 file(s)"),
+                             (service.file, (t, 0, -1), "bad f"), (service.file, (t, 0, 0, 1), "1 slice(s)"),
+                             (service.file, (t, 0, 0, -1), "bad s"), (service.file, (t, 0, "x"), "whole")):
+        try:
+            call(*args)
+            check(f"{call.__name__}{args[1:]} is refused", False)
+        except BrowseError as ex:
+            check(f"{call.__name__}{args[1:]} is refused with 400", ex.http_status == 400 and word in str(ex), ex)
+    try:
+        service.file(t, 1, 0)
+        check("file() of an entry with no manifest: 409", False)
+    except BrowseError as ex:
+        check("file() of an entry with no manifest: 409", ex.http_status == 409)
+    clock.t += 599
+    service.file(t, 0, 0)
+    clock.t += 599
+    check("taking a file is a use of the result", service.files(t, 0, hold=0)["state"] == "ready")
+    clock.t += 601
+    for call, args in ((service.files, (t, 0)), (service.file, (t, 0, 0))):
+        try:
+            call(*args)
+            check(f"601 s after its last use: {call.__name__}() is a 410", False)
+        except BrowseError as ex:
+            check(f"601 s after its last use: {call.__name__}() is a 410", ex.http_status == 410)
+    check("a service given no folder uses the app's own downloads folder (here, this file's)",
+          BrowseService(sources={})._downloads_root is None
+          and zxnu_browse.default_downloads_root() == os.path.join(TMP, "default")
+          and os.path.basename(REAL_DOWNLOADS_ROOT) == zxnu_config.DOWNLOADS_ROOT_DIRNAME
+          and os.path.dirname(REAL_DOWNLOADS_ROOT) == zxnu_config.ZXNU_DATA_ROOT, REAL_DOWNLOADS_ROOT)
+
+
+def phase_download_rule():
+    print("=== which entries may be downloaded is the app's rule: off, a 403 on both routes; on, a manifest ===")
+    asked = []
+    saved_api = (zxnu_api.zxdb_fetch_json, zxnu_api.zxdb_fetch_bytes, zxnu_api.zxart_fetch_json,
+                 zxnu_api.zxart_fetch_bytes, zxnu_api.getit_fetch)
+    saved = (zxnu_config.ZX_NEXT_UNITE_ZXDB_ENABLE_DOWNLOAD_BUTTONS,
+             zxnu_config.ZX_NEXT_UNITE_ZXART_ENABLE_DOWNLOAD_BUTTONS)
+
+    def zxdb_fetch_json(path, **_kw):
+        asked.append(("zxdb", path))
+        return {"_id": "0046485", "_source": {"title": "Atlantis: The Game", "releases": [{"files": [
+            {"path": "/pub/sinclair/games/a/Atlantis.tap.zip", "format": "Tape image"},
+            {"path": "/pub/sinclair/games/a/Atlantis.z80", "format": "Snapshot"},
+            {"path": "/pub/sinclair/games/a/Broken.tzx", "format": "Tape image"}]}]}}
+
+    def zxdb_fetch_bytes(url, timeout=30):
+        asked.append(("zxdb-file", url))
+        if url.endswith("Broken.tzx"):
+            raise OSError("HTTP Error 404: Not Found")
+        return zip_of({"Atlantis.tap": b"the tape"}) if url.endswith(".zip") else b"the snapshot"
+
+    def zxart_fetch_json(path, **_kw):
+        asked.append(("zxart", path))
+        return {"responseData": {"zxRelease": [
+            {"file": "https://zxart.ee/file/id:1/filename:Go9x9.zip", "fileName": "Go 9x9.zip"},
+            {"file": "https://zxart.ee/file/id:2/filename:go.tap", "fileName": "..\\..\\go.tap"},
+            {"file": "https://zxart.ee/file/id:3/", "fileName": "page"}, {"file": ""}, "junk"]}}
+
+    def zxart_fetch_bytes(url, timeout=30):
+        asked.append(("zxart-file", url))
+        return zip_of({"go9x9.nex": b"the game", "docs/manual.txt": b"how"}) if "Go9x9" in url else b"tape"
+
+    root = new_root()
+    service, _src = make_service(downloads=REAL_FETCH_DOWNLOAD, downloads_root=root)
+    bridge = start(P_MAIN, service)
+    try:
+        (zxnu_api.zxdb_fetch_json, zxnu_api.zxdb_fetch_bytes, zxnu_api.zxart_fetch_json,
+         zxnu_api.zxart_fetch_bytes, zxnu_api.getit_fetch) = (
+             zxdb_fetch_json, zxdb_fetch_bytes, zxart_fetch_json, zxart_fetch_bytes, no_network)
+        zxnu_browse._ZXDB_ENTRIES.clear()
+        t = int.from_bytes(http(P_MAIN, "/u/list?mode=latest")[1][10:12], "little")
+        for name, i, label in (("ZXDB", 13, b"ZXDB"), ("zxArt", 21, b"zxArt")):
+            zxnu_config.ZX_NEXT_UNITE_ZXDB_ENABLE_DOWNLOAD_BUTTONS = False
+            zxnu_config.ZX_NEXT_UNITE_ZXART_ENABLE_DOWNLOAD_BUTTONS = False
+            before, there = len(asked), sorted(os.listdir(root))
+            rec = records_of(http(P_MAIN, f"/u/list?t={t}&page={i // 12 + 1}&w=0")[1])[i % 12]
+            check(f"{name}, switch off: the list's download flag is 0, and the item's",
+                  rec[0] & 0x02 == 0 and http(P_MAIN, f"/u/item?t={t}&i={i}")[1][4] & 0x02 == 0, rec[0])
+            st, body, _ = http(P_MAIN, f"/u/files?t={t}&i={i}")
+            check(f"{name}, switch off: /u/files is a 403",
+                  st == 403 and body == b"ERR no download is offered for this entry (" + label + b")\n",
+                  (st, body))
+            st, body, _ = http(P_MAIN, f"/u/file?t={t}&i={i}&f=0")
+            check(f"{name}, switch off: /u/file is a 403 (not a 409: the rule comes first)",
+                  st == 403 and body.startswith(b"ERR no download is offered"), (st, body))
+            st, body, _ = http(P_MAIN, f"/u/files?t={t}&i={i}&json=1&w=0&from=0&n=12")
+            check(f"{name}, switch off: whatever is asked, 403, in the JSON shape too",
+                  st == 403 and json.loads(body)["status"] == 403, (st, body))
+            check(f"{name}, switch off: the source was asked nothing, and nothing was written",
+                  len(asked) == before and sorted(os.listdir(root)) == there
+                  and (name != "ZXDB" or there == []), (asked[before:], os.listdir(root)))
+            if name == "ZXDB":
+                zxnu_config.ZX_NEXT_UNITE_ZXDB_ENABLE_DOWNLOAD_BUTTONS = True
+            else:
+                zxnu_config.ZX_NEXT_UNITE_ZXART_ENABLE_DOWNLOAD_BUTTONS = True
+            rec = records_of(http(P_MAIN, f"/u/list?t={t}&page={i // 12 + 1}&w=0")[1])[i % 12]
+            check(f"{name}, switch on: the flag is 1", rec[0] & 0x02 == 0x02
+                  and http(P_MAIN, f"/u/item?t={t}&i={i}")[1][4] & 0x02 == 0x02, rec[0])
+            st, body, _ = http(P_MAIN, f"/u/files?t={t}&i={i}")
+            recs = file_records(body)
+            if name == "ZXDB":
+                check("ZXDB, switch on: a manifest of every file the entry lists that came, its zip "
+                      "unpacked, the one that failed left out",
+                      st == 200 and body[3] == 0 and recs == [
+                          (8, crc_of(b"the tape"), "Atlantis/Atlantis.tap"),
+                          (12, crc_of(b"the snapshot"), "Atlantis/Atlantis.z80")], (st, recs))
+                check("ZXDB: asked as the app asks, into the folder its tab would use",
+                      [a[0] for a in asked if a[0].startswith("zxdb")] == ["zxdb", "zxdb-file", "zxdb-file",
+                                                                           "zxdb-file"]
+                      and sorted(os.listdir(os.path.join(root, "atlantis the game")))
+                      == ["Atlantis.tap", "Atlantis.z80"], (asked, os.listdir(root)))
+            else:
+                check("zxArt, switch on: the file of each release, the zip unpacked; a name that "
+                      "climbs is its base name",
+                      st == 200 and body[3] == 0 and recs == [
+                          (3, crc_of(b"how"), "Go 9x9 for ZX Spectrum Next/docs/manual.txt"),
+                          (4, crc_of(b"tape"), "Go 9x9 for ZX Spectrum Next/go.tap"),
+                          (8, crc_of(b"the game"), "Go 9x9 for ZX Spectrum Next/go9x9.nex")], (st, recs))
+                check("zxArt: its releases asked, into the folder its tab would use, nothing outside",
+                      ("zxart", "/action:filter/export:zxRelease/filter:zxProdId=606941") in asked
+                      and sorted(os.listdir(root)) == ["atlantis the game", "go 9x9 for zx spectrum next"],
+                      (asked, os.listdir(root)))
+            st, data, _ = http(P_MAIN, f"/u/file?t={t}&i={i}&f=0")
+            check(f"{name}, switch on: its first file", st == 200 and crc_of(data) == recs[0][1], (st, data))
+            zxnu_config.ZX_NEXT_UNITE_ZXDB_ENABLE_DOWNLOAD_BUTTONS = False
+            zxnu_config.ZX_NEXT_UNITE_ZXART_ENABLE_DOWNLOAD_BUTTONS = False
+            check(f"{name}, switched off again: 403 on both, even with the manifest made",
+                  http(P_MAIN, f"/u/files?t={t}&i={i}&w=0")[0] == 403
+                  and http(P_MAIN, f"/u/file?t={t}&i={i}&f=0")[0] == 403
+                  and http(P_MAIN, f"/u/file?t={t}&i={i}&f=0&s=0")[0] == 403)
+        check("GetIt is always offered", http(P_MAIN, f"/u/files?t={t}&i=3&w=0")[0] == 200)
+        try:
+            REAL_FETCH_DOWNLOAD({"source": "itchio", "id": "1", "title": "x"}, root)
+            check("a source with no download of its own has nothing to download", False)
+        except zxnu_browse.DownloadError:
+            check("a source with no download of its own has nothing to download", True)
+    finally:
+        (zxnu_config.ZX_NEXT_UNITE_ZXDB_ENABLE_DOWNLOAD_BUTTONS,
+         zxnu_config.ZX_NEXT_UNITE_ZXART_ENABLE_DOWNLOAD_BUTTONS) = saved
+        (zxnu_api.zxdb_fetch_json, zxnu_api.zxdb_fetch_bytes, zxnu_api.zxart_fetch_json,
+         zxnu_api.zxart_fetch_bytes, zxnu_api.getit_fetch) = saved_api
+        zxnu_browse._ZXDB_ENTRIES.clear()
+        bridge.stop()
+
+
 def phase_token_guard():
     print("=== the bearer token guards /u/ routes like the others ===")
     service, _src = make_service()
@@ -1710,7 +2436,7 @@ def phase_token_guard():
     try:
         want = f"ERR missing or invalid {BRIDGE_TOKEN_HEADER}\n".encode()
         for path in ("/u/hello", "/u/list?mode=latest", "/u/sheet?t=4660", "/u/item?t=4660&i=0",
-                     "/u/pic?t=4660&i=0"):
+                     "/u/pic?t=4660&i=0", "/u/files?t=4660&i=0", "/u/file?t=4660&i=0&f=0"):
             st, body, _ = http(P_TOKEN, path)
             check(f"no token: {path} -> 401, the bridge's own body", st == 401 and body == want,
                   (st, body))
@@ -1735,6 +2461,14 @@ def phase_token_guard():
         st, body, _ = http(P_TOKEN, "/u/pic?t=4660&i=0", {BRIDGE_TOKEN_HEADER: "S3cret-token"})
         check("the right token: its picture", st == 200 and body[:4] == b"US\x01\x00" and body[4] == 1,
               (st, body[:16].hex()))
+        check("a refused request downloaded nothing", service._downloads.calls == [])
+        st, body, _ = http(P_TOKEN, "/u/files?t=4660&i=0", {BRIDGE_TOKEN_HEADER: "S3cret-token"})
+        check("the right token: its files", st == 200 and body[:4] == b"UF\x01\x00" and body[5] == 1,
+              (st, body[:16].hex()))
+        st, body, _ = http(P_TOKEN, "/u/file?t=4660&i=0&f=0", {BRIDGE_TOKEN_HEADER: "S3cret-token"})
+        check("the right token: a file", st == 200 and body == b"one small file", (st, body))
+        check("without it, a file is a 401 even with its manifest made",
+              http(P_TOKEN, "/u/file?t=4660&i=0&f=0")[0] == 401)
     finally:
         bridge.stop()
 
@@ -2102,6 +2836,10 @@ def main():
     phase_wrapping()
     phase_item()
     phase_pic()
+    phase_paths()
+    phase_files()
+    phase_files_failures()
+    phase_download_rule()
     phase_token_guard()
     phase_connection_limit()
     phase_trace()

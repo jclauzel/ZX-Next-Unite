@@ -17,6 +17,8 @@ nextsync/sync/server/HTTP_BRIDGE.md.
     got = service.sheet(snap["t"], page=1)           # {'state', 'body', ...}
     one = service.item(snap["t"], 0)                 # entry 0: its detail
     pic = service.picture(snap["t"], 0, k=0, pw=160, ph=120)
+    lot = service.files(snap["t"], 0)                # its download: the files
+    one = service.file(snap["t"], 0, f=0)            # {'length', 'chunks', ...}
 
 A source that fails is flagged failed, never shown as an empty answer. The
 service starts no thread until it is asked something, logs nothing and holds
@@ -32,18 +34,29 @@ alone: a description, a version, its pictures) is asked for in the background
 too, when the entry is first opened, and so is each of its pictures at the
 size the detail view wants.
 
-What is NOT here yet (the plan's later stages): downloads and itch.io. In the
-LIST, zxArt's author names stay empty (it carries ids; resolving them costs
-about 1.3 s); the detail of an entry has them.
+A download is the app's own, made on this PC when a Next asks for an entry's
+files: fetched into the app's downloads folder, unpacked, then listed (the
+"manifest") and handed out file by file. WHICH entries may be downloaded is
+download_offered's rule, the one the app's tabs follow; it is asked again at
+every request.
+
+What is NOT here yet: itch.io. In the LIST, zxArt's author names stay empty
+(it carries ids; resolving them costs about 1.3 s); the detail of an entry
+has them.
 """
 import collections
 import html
+import http.client
+import os
 import random
 import re
 import threading
 import time
 import unicodedata
+import urllib.error
 import urllib.parse
+import urllib.request
+import zlib
 
 import zxnu_api as api
 import zxnu_config as cfg
@@ -89,6 +102,22 @@ MAX_LINES = 10
 FLAG_CUT = 0x08               # the description was longer than its lines
 PIC_PW, PIC_PH = 160, 120     # the picture the Next's detail view shows
 DETAIL_REQUEST_TIMEOUT = 10   # seconds each request of a detail may take
+
+# ---- a download: its manifest, and its files one by one --------------------
+FILES_MAGIC = b"UF"
+FILES_VERSION = 1
+FILES_HEADER_LEN = 16
+FILE_RECORD_LEN = 136         # length 4, CRC-32 as 8 digits, path 124
+FILE_PATH_LEN = 124           # a path: 123 characters at most and a NUL
+REASON_LEN = 64               # why a download failed: a line and a NUL
+STATE_READY, STATE_PREPARING, STATE_FAILED = 0, 1, 2
+PERCENT_UNKNOWN = 255
+SLICE_LEN = 1024              # a slice of /u/file
+FOLDER_NAME_MAX = 40          # the entry's own folder on the Next
+DOWNLOAD_REQUEST_TIMEOUT = 60  # seconds each request of a download may take
+#: What a path's part may not hold on FAT. fold_text has already left only
+#: the ROM font's characters, where '?' stands for what it does not have.
+FAT_REFUSES = '\\/:*?"<>|'
 
 
 class BrowseError(Exception):
@@ -522,6 +551,276 @@ def fetch_picture(entry, url=None, timeout=PICTURE_REQUEST_TIMEOUT):
 
 
 # ---------------------------------------------------------------------------
+# A download: the files on this PC, and their paths on the Next
+# ---------------------------------------------------------------------------
+
+class DownloadError(Exception):
+    """A download that cannot be made, for a reason the Next prints as it
+    is: a line of 63 characters at most ("Nothing to download")."""
+
+
+def default_downloads_root():
+    """The app's own downloads folder, where its tabs and its MCP server
+    put what they fetch."""
+    return os.path.join(cfg.ZXNU_DATA_ROOT, cfg.DOWNLOADS_ROOT_DIRNAME)
+
+
+def _inside(folder, path):
+    """Whether `path` is under `folder` once every link of both is
+    followed; the folder itself is not."""
+    try:
+        root = os.path.normcase(os.path.realpath(folder))
+        real = os.path.normcase(os.path.realpath(path))
+        return real != root and os.path.commonpath([root, real]) == root
+    except (OSError, ValueError):       # another drive, a name no OS takes
+        return False
+
+
+def fold_name(name):
+    """One part of a path as FAT and the Next's ROM font take it: folded
+    like any text (32 to 126; the copyright sign as "(c)"), the characters
+    FAT refuses and those the font does not have as '_', no dot and no
+    space at either end, never empty. So never '.' or '..'."""
+    text = fold_text(str("" if name is None else name).replace(COPYRIGHT,
+                                                               "(c)"))
+    text = "".join("_" if ch in FAT_REFUSES or not 32 <= ord(ch) <= 126
+                   else ch for ch in text)
+    return text.strip(". ") or "_"
+
+
+def _short_name(name, room, tag=""):
+    """A file's name in `room` characters at most, `tag` put before its
+    extension ('~2'): the extension is kept, the rest is cut."""
+    if not tag and len(name) <= room:
+        return name
+    stem, dot, ext = name.rpartition(".")
+    if not dot or not stem or len(ext) > 8:
+        stem, ext = name, ""
+    else:
+        ext = "." + ext
+    stem = stem[:max(1, room - len(ext) - len(tag))].rstrip(". ") or "_"
+    return stem + tag + ext
+
+
+def manifest_paths(title, files):
+    """The path the Next is to write each file of a download at. `files`
+    holds, in the manifest's order, the parts of each file's path under the
+    download's folder on this PC; `title` names the entry.
+
+    A path is relative, '/' between its parts; the first part is the
+    entry's own folder (its title through fold_name, FOLDER_NAME_MAX
+    characters at most) and every other part is the PC's, through
+    fold_name. Two files whose paths are the same after that - FAT takes
+    'A' and 'a' for one name - are made distinct with '~2', '~3' before
+    the extension, and so is a file named as a folder beside it. A path is
+    123 characters at most: one that is longer has its file's name cut
+    (extension kept), and when its folders alone leave no room for a name
+    the file goes straight into the entry's own folder. No file is ever
+    left out."""
+    top = fold_name(title)[:FOLDER_NAME_MAX].rstrip(". ") or "_"
+    folded = [[top] + [fold_name(part) for part in parts] for parts in files]
+    folders = {"/".join(parts[:depth]).lower()
+               for parts in folded for depth in range(1, len(parts))}
+    taken, out = set(), []
+    for parts in folded:
+        room = FILE_PATH_LEN - 2 - len("/".join(parts[:-1]))
+        if room < 16:
+            parts = [top, parts[-1]]
+            room = FILE_PATH_LEN - 2 - len(top)
+        name, n = _short_name(parts[-1], room), 1
+        while True:
+            path = "/".join(parts[:-1] + [name])
+            if path.lower() not in taken and path.lower() not in folders:
+                break
+            n += 1
+            name = _short_name(parts[-1], room, f"~{n}")
+        taken.add(path.lower())
+        out.append(path)
+    return out
+
+
+def _crc32_of(path):
+    crc = 0
+    with open(path, "rb") as handle:
+        while True:
+            piece = handle.read(1 << 20)
+            if not piece:
+                return f"{crc & 0xFFFFFFFF:08X}"
+            crc = zlib.crc32(piece, crc)
+
+
+def build_manifest(folder, title):
+    """Every file under `folder` (a download, on this PC) as the Next is to
+    take it: [(the file here, its path there, its length, its CRC-32 as
+    eight capital digits)], in the order of their places under the folder,
+    which is the manifest's and never changes. A folder is not listed, so
+    an empty one is not made on the Next. A link is neither followed nor
+    listed: nothing outside the folder is read. A file of 4 GB or more has
+    no length the record can hold, and is left out."""
+    root = os.path.realpath(folder)
+    found = []
+    for where, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(where, d))]
+        for name in names:
+            path = os.path.join(where, name)
+            if (os.path.islink(path) or not os.path.isfile(path)
+                    or not _inside(root, path)):
+                continue
+            length = os.path.getsize(path)
+            if length <= 0xFFFFFFFF:
+                parts = tuple(os.path.relpath(path, root).split(os.sep))
+                found.append((parts, path, length))
+    found.sort(key=lambda f: ([part.lower() for part in f[0]], f[0]))
+    if len(found) > 0xFFFF:
+        raise DownloadError("Too many files to list")
+    paths = manifest_paths(title, [f[0] for f in found])
+    return [(path, there, length, _crc32_of(path))
+            for (_parts, path, length), there in zip(found, paths)]
+
+
+def stream_bytes(url, headers=None, timeout=DOWNLOAD_REQUEST_TIMEOUT,
+                 progress=None):
+    """(Content-Disposition, body) of one GET, read piece by piece:
+    `progress(done, total)` is called as it comes, total 0 when the server
+    gives no length. No retry: see _fetch_telling."""
+    request = urllib.request.Request(url, headers=headers or {})
+    with urllib.request.urlopen(request, timeout=timeout) as answer:
+        try:
+            total = int(answer.headers.get("Content-Length") or 0)
+        except ValueError:
+            total = 0
+        pieces, done = [], 0
+        while True:
+            piece = answer.read(65536)
+            if not piece:
+                break
+            pieces.append(piece)
+            done += len(piece)
+            if progress is not None:
+                progress(done, total)
+        return (answer.headers.get("Content-Disposition") or "",
+                b"".join(pieces))
+
+
+def _fetch_telling(progress):
+    """What getit_download_entry takes as `fetch`: the request read piece
+    by piece, so that the download says how far it is; when that fails,
+    the app's own request, which tries again as the tabs' downloads do."""
+    def fetch(url, headers=None, timeout=DOWNLOAD_REQUEST_TIMEOUT):
+        try:
+            return stream_bytes(url, headers, timeout, progress)
+        except (OSError, http.client.HTTPException):
+            progress(0, 0)
+            return api._http_fetch_with_cd_retry(url, headers=headers,
+                                                 timeout=timeout)
+    return fetch
+
+
+def _own_folder(root, name, entry_id):
+    """The folder a download is put in, under `root`: the name its tab
+    gives it, or one made of the entry's id when that name would not stay
+    under `root` ('..')."""
+    folder = os.path.join(root, name) if name not in ("", ".", "..") else root
+    if not _inside(root, folder):
+        folder = os.path.join(
+            root, re.sub(r"[^A-Za-z0-9_-]", "_", entry_id) or "download")
+    os.makedirs(folder, exist_ok=True)
+    return folder
+
+
+def _tab_folder_name(title):
+    """The folder the ZXDB and zxArt tabs put an entry in (their
+    zxdb_sanitize_folder and zxart_sanitize_folder: one rule)."""
+    name = (title or "").strip().lower()
+    for ch in '<>:"/\\|?*':
+        name = name.replace(ch, "")
+    return " ".join(name.split()) or "untitled"
+
+
+def fetch_download(entry, root, progress=None,
+                   timeout=DOWNLOAD_REQUEST_TIMEOUT):
+    """Do for an entry what the app's own download does for its source, with
+    no widget: fetch its file(s) into a folder of the entry's own under
+    `root` (the app's downloads folder), unpack a zip (the Next cannot),
+    and return that folder. `progress(done, total)` is told how far it is:
+    bytes of the file when there is one and its length is known (total 0
+    when it is not), files when there are several.
+
+    * GetIt: the entry's record for its title and its file's name, then
+      getit_download_entry into <root>/<title> - what "Send using NextSync"
+      and the MCP server's catalog_download do.
+    * ZXDB: every file the entry lists (its tapes, snapshots, disks and
+      additions), each fetched into <root>/<title in lower case> as
+      _zxdb_send_to_path does. A file that fails is left out; when all
+      fail, the download has.
+    * zxArt: the file of every release of the production, the same way
+      (_zxart_send_to_path).
+
+    WHETHER an entry may be downloaded is not decided here: the service
+    asks download_offered before it calls this. Raises DownloadError when
+    there is nothing to fetch, else what the request raises."""
+    progress = progress or (lambda done, total: None)
+    source, entry_id = entry.get("source"), str(entry.get("id") or "")
+    if source == "getit":
+        detail = api.getit_parse_detail(api.getit_fetch(
+            f"/nx/{urllib.parse.quote(entry_id)}/f/"))
+        title, link = detail.get("TITL", ""), detail.get("LINK", "")
+        if not (title or link):
+            raise DownloadError("Nothing to download")
+        folder = _own_folder(
+            root, api.getit_safe_folder_name(title or link, entry_id), entry_id)
+        files = [api.getit_download_entry(
+            entry_id, folder, os.path.basename(link) if link else "",
+            timeout=timeout, fetch=_fetch_telling(progress))]
+    elif source in ("zxdb", "zxart"):
+        if source == "zxdb":
+            detail = _zxdb_entry(entry_id, DETAIL_REQUEST_TIMEOUT)
+            wanted, get = detail.get("downloads") or [], api.zxdb_fetch_bytes
+            title = detail.get("title") or entry.get("title")
+        else:
+            releases = (api.zxart_fetch_json(
+                "/action:filter/export:zxRelease/filter:zxProdId="
+                + urllib.parse.quote(entry_id)).get("responseData")
+                or {}).get("zxRelease") or []
+            wanted = [{"url": r.get("file"), "filename": r.get("fileName")}
+                      for r in releases if isinstance(r, dict)]
+            title, get = entry.get("title"), api.zxart_fetch_bytes
+        wanted = api._filter_download_urls(
+            [w for w in wanted if isinstance(w, dict) and w.get("url")])
+        if not wanted:
+            raise DownloadError("Nothing to download")
+        folder = _own_folder(root, _tab_folder_name(title), entry_id)
+        files, failed = [], None
+        for done, item in enumerate(wanted):
+            progress(done, len(wanted))
+            # Only the base name: what a source says must not choose the
+            # folder.
+            name = os.path.basename(str(
+                item.get("filename")
+                or urllib.parse.urlparse(item["url"]).path
+            ).replace("\\", "/"))
+            if name in ("", ".", ".."):
+                name = "file.bin"
+            try:
+                data = get(item["url"], timeout=timeout)
+            except Exception as exc:    # noqa: BLE001 - the others go on
+                failed = exc
+                continue
+            path = os.path.join(folder, name)
+            with open(path, "wb") as handle:
+                handle.write(data)
+            files.append(path)
+        if not files:
+            raise failed
+    else:
+        raise DownloadError("Nothing to download")
+    progress(1, 1)
+    from zxnu_mcp import unpack_downloaded_archives     # stdlib only
+    unpack_downloaded_archives(folder, files)
+    return folder
+
+
+# ---------------------------------------------------------------------------
 # The service
 # ---------------------------------------------------------------------------
 
@@ -546,6 +845,7 @@ class _Result:
         self.pics = {}             # (entry number, k, pw, ph) -> _Sheet
         self.files = collections.OrderedDict()   # (number, k) -> file bytes
         self.files_bytes = 0
+        self.downloads = {}        # entry number -> _Download
 
     @property
     def complete(self):
@@ -600,6 +900,24 @@ class _Item:
         self.told = False          # its failure was handed out
 
 
+class _Download:
+    """The download of one entry: 'preparing' while it is fetched, unpacked
+    and listed, then 'ready' (`files` holds the manifest, see
+    build_manifest) or 'failed' (`reason` for the Next, `why` for the
+    console)."""
+
+    def __init__(self, entry, now):
+        self.entry = entry
+        self.state, self.percent = "preparing", PERCENT_UNKNOWN
+        self.folder, self.files, self.total = "", [], 0
+        self.reason = self.why = ""
+        self.started = self.ended = now
+        self.told = False          # its end was handed out
+
+    def fail(self, reason, why, now):
+        self.state, self.reason, self.why, self.ended = "failed", reason, why, now
+
+
 class BrowseService:
     """Latest, Random and Search over the catalogues, for the bridge's /u/
     routes. `sources` maps a name of SOURCE_CODES to an object with
@@ -609,7 +927,11 @@ class BrowseService:
     for another picture than its main one the picture's address too, and
     returning the bytes of the picture file, or None when there is none;
     the default is fetch_picture. `details` is a callable taking an entry
-    and returning its detail (see fetch_detail, the default)."""
+    and returning its detail (see fetch_detail, the default). `downloads`
+    is a callable taking an entry, a folder and a progress callback, which
+    fetches the entry into a folder of its own under that folder and
+    returns it (see fetch_download, the default); `downloads_root` is that
+    folder, the app's own downloads folder when not given."""
 
     MAX_RESULTS = 8            # results held; the least recently used goes
     RESULT_TTL = 600.0         # seconds a result outlives its last use
@@ -626,9 +948,12 @@ class BrowseService:
     FILES_BYTES = 4 << 20      # picture files kept for one result, so that a
     #                            picture asked at another size is not fetched
     #                            again (the thumbnail, then the detail view's)
+    DOWNLOAD_TIMEOUT = 600.0   # a download this long has failed
+    DOWNLOAD_RETRY = 5.0       # a failed download is tried again after this
 
     def __init__(self, sources=None, clock=time.monotonic, first_token=None,
-                 pictures=None, details=None):
+                 pictures=None, details=None, downloads=None,
+                 downloads_root=None):
         sources = default_sources() if sources is None else dict(sources)
         unknown = sorted(set(sources) - set(SOURCE_CODES))
         if unknown:
@@ -641,6 +966,8 @@ class BrowseService:
                        else random.randrange(0xFFFF))
         self._pictures = pictures
         self._details = details
+        self._downloads = downloads
+        self._downloads_root = downloads_root
         self._queue = collections.deque()      # _Picture waiting for a worker
         self._fetching = []                    # _Picture being fetched
 
@@ -1404,3 +1731,234 @@ class BrowseService:
                             and not got["flags"] & nextpic.FLAG_NO_PICTURE),
                 "coded": bool(got["flags"] & nextpic.FLAG_CODED),
                 "why": got["why"]}
+
+    # ---- a download: its manifest, and its files one by one -----------
+    @staticmethod
+    def _offered(entry):
+        """Refuse (403) an entry whose download the app's own tab does not
+        offer. Asked at every call, of the manifest and of each file, so
+        that nothing a caller sends gets round it."""
+        if not download_offered(entry["source"]):
+            raise BrowseError(403, "no download is offered for this entry "
+                              f"({SOURCE_LABELS[entry['source']]})")
+
+    def _download_for(self, result, i):
+        """The download of entry `i` of `result`, started when it was not
+        yet, or when it failed DOWNLOAD_RETRY seconds ago or more. Call
+        with the lock held, the entry's download known to be offered."""
+        now = time.monotonic()
+        job = result.downloads.get(i)
+        if (job is not None and job.state == "preparing"
+                and now - job.started >= self.DOWNLOAD_TIMEOUT):
+            job.fail("The download took too long",
+                     f"not done after {self.DOWNLOAD_TIMEOUT:g} s", now)
+        if job is None or (job.state == "failed"
+                           and now - job.ended >= self.DOWNLOAD_RETRY):
+            job = result.downloads[i] = _Download(result.entries[i], now)
+            threading.Thread(target=self._download_work, args=(job,),
+                             daemon=True, name="zxnu-browse-download").start()
+        return job
+
+    def _download_work(self, job):
+        root = self._downloads_root or default_downloads_root()
+
+        def progress(done, total):
+            job.percent = (max(0, min(100, done * 100 // total))
+                           if total and total > 0 else PERCENT_UNKNOWN)
+
+        folder, files, reason, why = "", [], "", ""
+        try:
+            os.makedirs(root, exist_ok=True)
+            folder = (self._downloads or fetch_download)(
+                dict(job.entry), root, progress)
+            # The manifest lists a folder whole: it must be the entry's
+            # own, never the downloads folder itself or one outside it.
+            if not folder or not os.path.isdir(folder) or not _inside(
+                    root, folder):
+                raise RuntimeError("the download is not a folder of its "
+                                   f"own under {root}")
+            files = build_manifest(
+                folder, job.entry["title"] or job.entry["id"])
+            if not files:
+                raise DownloadError("Nothing to download")
+        except DownloadError as exc:
+            reason = why = str(exc)
+        except Exception as exc:        # noqa: BLE001 - said to the Next
+            reason = ("The source did not answer" if isinstance(exc, (
+                urllib.error.URLError, TimeoutError, ConnectionError,
+                http.client.HTTPException)) else "The download failed")
+            why = f"{type(exc).__name__}: {exc}"
+        with self._cond:
+            if job.state == "preparing":        # else it was given up on
+                now = time.monotonic()
+                if reason:
+                    job.fail(reason, why, now)
+                else:
+                    job.folder, job.files = folder, files
+                    job.total = sum(f[2] for f in files)
+                    job.state, job.percent, job.ended = "ready", 100, now
+            self._cond.notify_all()
+
+    def files(self, t, i, first=0, n=MAX_PAGE_ENTRIES, hold=None):
+        """The files a download of entry `i` of the result `t` is made of.
+        The first call starts the download on this PC, in the background
+        (see fetch_download), into the app's downloads folder.
+
+        Returns {'t', 'i', 'state' ('preparing', 'ready' or 'failed'),
+        'percent' (how far it is, 0 to 100, or 255 when that is not
+        known), 'files' and 'bytes' (of the whole manifest), 'from',
+        'reason' (a failure, as a line for the Next), 'records' [{'f',
+        'path', 'length', 'crc'}], 'news' and 'body', the bytes /u/files
+        answers}. Ready, the records are the files from `first` on, `n` at
+        the most; `f` is a file's number, for file(); `path` is where the
+        Next writes it (see manifest_paths). `news` is a line for the
+        console the first time the download's end is handed out.
+
+        The manifest is kept while the result lives. A download that
+        failed is tried again by a call made DOWNLOAD_RETRY seconds later
+        or more. The call waits HOLD_FIRST seconds at most; `hold` lowers
+        that, 0 never waits. Raises BrowseError: 400, 403 (the app does
+        not offer this entry's download), 410."""
+        try:
+            first, n = int(first), int(n)
+        except (TypeError, ValueError):
+            raise BrowseError(400, "a manifest's numbers must be whole") from None
+        if not 0 <= first <= 0xFFFF:
+            raise BrowseError(400, "bad from (want 0..65535)")
+        if not 1 <= n <= MAX_PAGE_ENTRIES:
+            raise BrowseError(400, f"bad n (want 1..{MAX_PAGE_ENTRIES})")
+        with self._cond:
+            result, limit = self._held(t, hold)
+            i = self._index(result, i)
+            entry = result.entries[i]
+            self._offered(entry)
+            while True:
+                job = self._download_for(result, i)
+                now = self._clock()
+                if job.state != "preparing" or now >= limit:
+                    break
+                self._cond.wait(max(0.01, min(0.5, limit - now)))
+            result.last_used = self._clock()
+            out = {"t": result.token, "i": i, "state": job.state,
+                   "percent": job.percent, "files": len(job.files),
+                   "bytes": job.total, "from": first, "reason": job.reason,
+                   "records": [], "news": []}
+            if job.state == "ready":
+                out["records"] = [
+                    {"f": f, "path": there, "length": length, "crc": crc}
+                    for f, (_here, there, length, crc)
+                    in enumerate(job.files) if first <= f < first + n]
+            if job.state != "preparing" and not job.told:
+                job.told = True
+                who = f"{entry['source']} {entry['id']}"
+                out["news"] = [
+                    f"t={result.token} entry {i}: {who} downloaded to "
+                    f"{job.folder} ({len(job.files)} file(s), {job.total:,} "
+                    "bytes)" if job.state == "ready" else
+                    f"t={result.token} entry {i}: the download of {who} "
+                    f"failed ({job.why[:200]})"]
+            out["body"] = self._files_bytes(out)
+            return out
+
+    @staticmethod
+    def _files_bytes(out):
+        """The compact body: a 16-byte header, then the reason (64 bytes)
+        of a failure, or a 136-byte record for each file."""
+        state = {"ready": STATE_READY, "preparing": STATE_PREPARING,
+                 "failed": STATE_FAILED}[out["state"]]
+        body = bytearray(FILES_MAGIC)
+        body += bytes((FILES_VERSION, state, out["percent"],
+                       len(out["records"]), FILE_RECORD_LEN, 0))
+        body += min(out["files"], 0xFFFF).to_bytes(2, "little")
+        body += out["t"].to_bytes(2, "little")
+        body += min(out["bytes"], 0xFFFFFFFF).to_bytes(4, "little")
+        if state == STATE_FAILED:
+            body += _field(out["reason"], REASON_LEN)
+        for record in out["records"]:
+            path = record["path"].encode("ascii")
+            body += record["length"].to_bytes(4, "little")
+            body += record["crc"].encode("ascii")
+            body += path + bytes(FILE_PATH_LEN - len(path))
+        return bytes(body)
+
+    @staticmethod
+    def files_json(got):
+        """What files() returned as the dict the route sends with &json=1."""
+        out = {"ok": True}
+        out.update((k, v) for k, v in got.items() if k not in ("body", "news"))
+        return out
+
+    def file(self, t, i, f, s=None):
+        """The bytes of file `f` of the manifest of entry `i` (see files()),
+        whole, or with `s` its slice `s`: the SLICE_LEN bytes from
+        s * SLICE_LEN, fewer in the last one.
+
+        Returns {'t', 'i', 'f', 's', 'path', 'crc', 'length' (of what is
+        given), 'of' (the whole file's), 'last' (the whole file, or its
+        last slice) and 'chunks', an iterator of the bytes, read from the
+        disk as it is consumed}.
+
+        No path comes in: the file is the one the manifest holds under that
+        number, and it is opened only if, every link followed, it is still
+        inside the download's folder and still the length that was listed.
+        Raises BrowseError: 400 (an `f` or a slice that is not there), 403
+        (see files()), 409 (no manifest is ready for this entry: ask
+        files() first), 410, 502 (the file is not what was listed)."""
+        try:
+            f, s = int(f), None if s is None else int(s)
+        except (TypeError, ValueError):
+            raise BrowseError(400, "a file's numbers must be whole") from None
+        if not 0 <= f <= 0xFFFF:
+            raise BrowseError(400, "bad f (want 0..65535)")
+        if s is not None and not 0 <= s <= 0xFFFF:
+            raise BrowseError(400, "bad s (want 0..65535)")
+        with self._cond:
+            result, _limit = self._held(t, 0)
+            i = self._index(result, i)
+            self._offered(result.entries[i])
+            job = result.downloads.get(i)
+            if job is None or job.state != "ready":
+                raise BrowseError(409, "the manifest is not ready: ask "
+                                  "/u/files for this entry first")
+            if f >= len(job.files):
+                raise BrowseError(
+                    400, f"bad f (the manifest has {len(job.files)} file(s))")
+            here, there, length, crc = job.files[f]
+            folder, token = job.folder, result.token
+        slices = max(1, -(-length // SLICE_LEN))
+        if s is not None and s >= slices:
+            raise BrowseError(400, f"bad s (file {f} has {slices} slice(s))")
+
+        def gone(what):
+            text = f"file {f} of this download {what}"
+            return BrowseError(502, text, f"t={token} entry {i}: {text} "
+                                          f"({here})")
+
+        if not _inside(folder, here) or not os.path.isfile(here):
+            raise gone("is no longer in its folder")
+        try:
+            handle = open(here, "rb")
+        except OSError as exc:
+            raise gone(f"cannot be read ({exc.strerror or exc})") from None
+        if os.fstat(handle.fileno()).st_size != length:
+            handle.close()
+            raise gone("has changed since it was listed")
+        start = 0 if s is None else s * SLICE_LEN
+        size = length if s is None else min(SLICE_LEN, length - start)
+        return {"t": token, "i": i, "f": f, "s": s, "path": there,
+                "crc": crc, "length": size, "of": length,
+                "last": s is None or s == slices - 1,
+                "chunks": self._read(handle, start, size)}
+
+    @staticmethod
+    def _read(handle, start, size):
+        try:
+            handle.seek(start)
+            while size > 0:
+                piece = handle.read(min(65536, size))
+                if not piece:
+                    break
+                size -= len(piece)
+                yield piece
+        finally:
+            handle.close()

@@ -392,6 +392,9 @@ class _ConnectionLimitMiddleware:
     #: the PC and never touch the '-listen' session the limit protects. A
     #: search that holds its answer for seconds must not stall a '.http'
     #: user of the same bridge, least of all at the default limit of 1.
+    #: With no slot to give back there is nothing to buffer either: their
+    #: response goes to the server as it is, so that a downloaded file of
+    #: any size (/u/file) is read from the disk as it is written out.
     UNLIMITED_PREFIX = "/u/"
 
     def __init__(self, wsgi_app, limit):
@@ -410,7 +413,7 @@ class _ConnectionLimitMiddleware:
     def __call__(self, environ, start_response):
         if str(environ.get("PATH_INFO") or "").startswith(
                 self.UNLIMITED_PREFIX):
-            return self._serve(environ, start_response)
+            return self._wsgi_app(environ, start_response)
         self._sem.acquire()
         try:
             return self._serve(environ, start_response)
@@ -526,7 +529,13 @@ class NextSyncHttpBridge:
         "       &json=1 for JSON. Pending while its source is asked\n"
         "  GET  /u/pic?t=<token>&i=<n>&k=0  picture k of that entry, with a\n"
         "       palette of its own (&pw=160, &ph=120, up to 256 by 192),\n"
-        "       in the sheet's format\n")
+        "       in the sheet's format\n"
+        "  GET  /u/files?t=<token>&i=<n>    download entry n to this PC, as\n"
+        "       the app does, then list its files (&from=0, &n=12): where\n"
+        "       the Next writes each, its length, its CRC-32; &json=1 for\n"
+        "       JSON. 403 = the app offers no download for this entry\n"
+        "  GET  /u/file?t=<token>&i=<n>&f=0 file f of that list, whole;\n"
+        "       &s=<k> for its 1024-byte slice k. 409 = ask /u/files first\n")
 
     def __init__(self, host_adapter, listen_host="0.0.0.0", port=DEFAULT_PORT,
                  log=None, verbose=False, connection_limit=1, auth_token=None,
@@ -535,7 +544,8 @@ class NextSyncHttpBridge:
         # The catalogue service behind the /u/ routes (zxnu_browse's
         # BrowseService, or anything with its hello / query / page_json /
         # page_bytes; sheet / sheet_json / prefetch for the pictures; item
-        # / item_json / picture / picture_json for one entry).
+        # / item_json / picture / picture_json for one entry; files /
+        # files_json / file for its download).
         # Handed in, never imported: this module stays stdlib-only.
         # None = every /u/ route answers 501.
         self._browse = browse_service
@@ -1631,22 +1641,25 @@ class NextSyncHttpBridge:
 
         def u_refused(ex):
             """The service names its refusals: 400 (a bad mode, a search
-            too short), 410 (a result that is gone) and 502 (a source that
-            did not answer for an entry: the service's own line, logged the
-            first time it is said). Anything else is the service failing,
-            not the caller."""
+            too short), 403 (an entry whose download the app does not
+            offer), 409 (a file asked before its manifest is ready), 410 (a
+            result that is gone) and 502 (a source that did not answer for
+            an entry: the service's own line, logged the first time it is
+            said). Anything else is the service failing, not the caller."""
             status = getattr(ex, "http_status", None)
             if status is not None and getattr(ex, "log", ""):
                 self._log(f"HTTP bridge: {request.path}: {ex.log}")
-            if status in (400, 410, 502):
+            if status in (400, 403, 409, 410, 502):
                 return u_fail(str(ex), status)
             return u_fail(f"the catalogue service failed "
                           f"({type(ex).__name__}: {ex})", 502)
 
         def u_told(got):
             """Log what the service says for the first time with this
-            answer: a picture that could not be fetched, once."""
-            for line in got.get("new_errors") or ():
+            answer: a picture that could not be fetched, a download that
+            ended (and where it was put), once."""
+            for line in list(got.get("new_errors") or ()) + list(
+                    got.get("news") or ()):
                 self._log(f"HTTP bridge: {request.path}: {line}")
 
         def u_entry():
@@ -1817,3 +1830,63 @@ class NextSyncHttpBridge:
                                 mimetype="application/octet-stream")
             except Exception as ex:                  # noqa: BLE001
                 return u_refused(ex)
+
+        # The two download routes. WHICH entries may be downloaded is the
+        # service's to say (the rule the app's own tabs follow): it answers
+        # 403 for the others, here and for each file, whatever is asked.
+        @app.route("/u/files")
+        def _u_files():
+            svc = self._browse
+            if svc is None or getattr(svc, "files", None) is None:
+                return u_fail("this bridge has no catalogue service", 501)
+            t, i, hold = u_entry()
+            if not isinstance(t, int):
+                return t
+            first = u_number("from", 0, 0, 65535)
+            if first is None:
+                return u_fail("bad from (want 0..65535)", 400)
+            n = u_number("n", 12, 1, 12)
+            if n is None:
+                return u_fail("bad n (want 1..12)", 400)
+            try:
+                got = svc.files(t, i, first, n, hold=hold)
+                u_told(got)
+                if wants_json():
+                    return Response(json.dumps(svc.files_json(got)) + "\n",
+                                    mimetype="application/json")
+                return Response(got["body"],
+                                mimetype="application/octet-stream")
+            except Exception as ex:                  # noqa: BLE001
+                return u_refused(ex)
+
+        @app.route("/u/file")
+        def _u_file():
+            svc = self._browse
+            if svc is None or getattr(svc, "file", None) is None:
+                return u_fail("this bridge has no catalogue service", 501)
+            t, i, _hold = u_entry()
+            if not isinstance(t, int):
+                return t
+            f = u_number("f", -1, 0, 65535)
+            if f is None:
+                return u_fail("bad f (want 0..65535)", 400)
+            if f < 0:
+                return u_fail("missing ?f= (the file's number in the "
+                              "manifest, from 0)", 400)
+            s = u_number("s", -1, 0, 65535)
+            if s is None:
+                return u_fail("bad s (want 0..65535)", 400)
+            try:
+                # No path is taken from the request: the service opens the
+                # file its manifest holds under that number, and nothing
+                # else. The body is read from the disk as it goes out.
+                got = svc.file(t, i, f, None if s < 0 else s)
+            except Exception as ex:                  # noqa: BLE001
+                return u_refused(ex)
+            if s > 0 and not got["last"] and not self._verbose:
+                # A file taken slice by slice would bury the console: the
+                # first and the last slice keep their line, as /get's do.
+                request.environ["zxnu.trace_quiet"] = True
+            return Response(got["chunks"], mimetype="application/octet-stream",
+                            headers={"Content-Length": str(got["length"])},
+                            direct_passthrough=True)

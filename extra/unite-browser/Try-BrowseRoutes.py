@@ -10,20 +10,26 @@ browser would ask and prints the size, the state and the time of each answer:
     /u/sheet?t=&page=1&w=0             (the pictures of that page, asked again until they are there)
     /u/list?t=&page=2, then its sheet  (the compact list starts the pictures: how long is left?)
     /u/item?t=&i=, then /u/pic         (the detail view of one entry of each source)
+    /u/files?t=&i=, then /u/file       (the download of the smallest GetIt entry of the page)
     /u/list?mode=search&q=santa        (compact, asked again with its t until it is complete)
 
     python -B extra/unite-browser/Try-BrowseRoutes.py [--port 18299] [--search santa]
 
 Needs Flask (the bridge does) and the network: about 35 small read-only requests to zxnext.uk,
-api.zxinfo.dk and zxart.ee, and the pictures of three pages and three entries (about 40 downloads,
-and a request more for each ZXDB entry): the ones the app's own tabs make. It does not touch a
-running app, its bridge or its settings. Nothing here is part of the app.
+api.zxinfo.dk and zxart.ee, the pictures of three pages and three entries (about 40 downloads,
+and a request more for each ZXDB entry) and one GetIt download: the ones the app's own tabs make.
+That download goes into a TEMPORARY folder, removed at the end, not into the app's downloads
+folder. It does not touch a running app, its bridge or its settings. Nothing here is part of the
+app.
 """
 import argparse
 import json
 import os
+import shutil
 import sys
+import tempfile
 import time
+import zlib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -157,6 +163,57 @@ def show_entry(port, t, total):
                       f"{'no picture' if not rec['picture'] else 'coded' if rec['coded'] else 'raw'}")
 
 
+def kilobytes(text):
+    """'364KB' as a number, for choosing a small download; a size it cannot read is huge."""
+    try:
+        return float(text.upper().replace("KB", "").strip())
+    except ValueError:
+        return 1e9
+
+
+def show_download(port, t, entries):
+    """The download of the smallest GetIt entry listed: /u/files until it is no longer preparing,
+    the manifest, then every file of 8 MB or less whole (its CRC-32 against the manifest's) and the
+    first one again in slices of 1024."""
+    offered = [e for e in entries if e["source"] == "getit" and e["download"]]
+    if not offered:
+        print("  no GetIt entry on this page: no download tried")
+        return
+    e = min(offered, key=lambda e: kilobytes(e["size"]))
+    path = f"/u/files?t={t}&i={e['i']}"
+    t0 = time.perf_counter()
+    asks, seen = 0, []
+    while True:
+        status, body, _took = get(port, path + "&w=0")
+        asks += 1
+        if status != 200 or body[:2] != b"UF" or body[3] != 1 or asks >= 480:
+            break
+        if not seen or seen[-1] != body[4]:
+            seen.append(body[4])
+        time.sleep(0.25)
+    whole = time.perf_counter() - t0
+    if status != 200 or body[3] != 0:
+        print(f"  {path} ({e['title'][:30]}, {e['size']}): HTTP {status} after {asks} requests and "
+              f"{whole:.2f} s: {body[:16].hex()} {body[16:80].rstrip(bytes(1))!r}")
+        return
+    j = json.loads(get(port, path + "&json=1&n=12")[1])
+    print(f"  {path} ({e['title'][:30]}, {e['size']}): ready after {asks} requests and {whole:.2f} s "
+          f"(percentages seen: {seen}): {j['files']} files, {j['bytes']} bytes")
+    for r in j["records"]:
+        line = f"      {r['f']:3} {r['length']:9} {r['crc']} {r['path']}"
+        if r["length"] <= 8 * 1024 * 1024:
+            status, data, took = get(port, f"/u/file?t={t}&i={e['i']}&f={r['f']}")
+            good = status == 200 and f"{zlib.crc32(data) & 0xFFFFFFFF:08X}" == r["crc"]
+            line += f"  whole in {took:.2f} s, CRC {'OK' if good else 'WRONG (HTTP %d)' % status}"
+        print(line)
+    if j["records"]:
+        r, parts = j["records"][0], []
+        for s in range(max(1, -(-r["length"] // 1024))):
+            parts.append(get(port, f"/u/file?t={t}&i={e['i']}&f={r['f']}&s={s}")[1])
+        good = f"{zlib.crc32(b''.join(parts)) & 0xFFFFFFFF:08X}" == r["crc"]
+        print(f"      file {r['f']} again in {len(parts)} slices of 1024: CRC {'OK' if good else 'WRONG'}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--port", type=int, default=18299)
@@ -165,10 +222,12 @@ def main():
     if not flask_available():
         sys.exit("Flask is not installed in this Python: the bridge cannot start here")
     log = []
+    downloads = tempfile.mkdtemp(prefix="zxnu-try-")       # never the app's own downloads folder
     bridge = NextSyncHttpBridge(NoNext(), listen_host="127.0.0.1", port=args.port, log=log.append,
-                                browse_service=BrowseService())
+                                browse_service=BrowseService(downloads_root=downloads))
     started, err = bridge.start()
     if not started:
+        shutil.rmtree(downloads, ignore_errors=True)
         sys.exit(f"the bridge did not start: {err}")
     try:
         status, body, took = get(args.port, "/u/hello")
@@ -190,6 +249,7 @@ def main():
         # The compact list started page 2's pictures; the Next asks for the sheet a moment later.
         show_sheet(args.port, j.get("t"), 2)
         show_entry(args.port, j.get("t"), j.get("total") or 0)
+        show_download(args.port, j.get("t"), j.get("entries", []))
 
         path = "/u/list?mode=search&q=" + urllib.parse.quote(args.search)
         t0 = time.perf_counter()
@@ -212,6 +272,7 @@ def main():
         print(f"  a t nobody holds: HTTP {status} in {took:.3f} s: {body.decode().strip()}")
     finally:
         bridge.stop()
+        shutil.rmtree(downloads, ignore_errors=True)
     print("the bridge's own log:")
     for line in log:
         print("    " + str(line))
