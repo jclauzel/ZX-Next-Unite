@@ -851,6 +851,19 @@ def build_nextsync_pane(
                 "true", "1", "yes", "on")
         _token = (configuration_dictionary.get(
             SETTING_NEXTSYNC_HTTP_TOKEN) or "").strip()
+        # The catalogue service behind the bridge's /u/ routes (ZX Next
+        # Remote's Unite! browser). One for the app's run, so a result a Next
+        # holds outlives a bridge restart. Built here, on first start, and
+        # never a reason for the bridge not to start: without it the /u/
+        # routes answer 501.
+        if getattr(host, "_browse_service", None) is None:
+            try:
+                from zxnu_browse import BrowseService
+                host._browse_service = BrowseService()
+            except Exception:                        # noqa: BLE001
+                logging.exception("the catalogue service (zxnu_browse) "
+                                  "could not be built; /u/ routes answer 501")
+                host._browse_service = None
         host._re_bridge = NextSyncHttpBridge(
             QueueBridgeHost(_re_bridge_enqueue, _re_bridge_make_cmd,
                             _re_bridge_session_state,
@@ -861,7 +874,8 @@ def build_nextsync_pane(
             verbose=(configuration_dictionary.get(
                 SETTING_NEXTSYNC_HTTP_VERBOSE, "").strip().lower()
                 in ("true", "1", "yes", "on")),
-            log=lambda s: add_nextsync_log_window(str(s)))
+            log=lambda s: add_nextsync_log_window(str(s)),
+            browse_service=host._browse_service)
         ok, err = host._re_bridge.start()
         if ok:
             add_nextsync_log_window(

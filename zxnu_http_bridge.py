@@ -388,20 +388,32 @@ class _ConnectionLimitMiddleware:
     Buffering is free here — every bridge response is small text or file
     bytes already fully in memory."""
 
+    #: Paths under this prefix take no slot: the catalogue routes answer from
+    #: the PC and never touch the '-listen' session the limit protects. A
+    #: search that holds its answer for seconds must not stall a '.http'
+    #: user of the same bridge, least of all at the default limit of 1.
+    UNLIMITED_PREFIX = "/u/"
+
     def __init__(self, wsgi_app, limit):
         self._wsgi_app = wsgi_app
         self._sem = threading.BoundedSemaphore(max(1, int(limit)))
 
+    def _serve(self, environ, start_response):
+        rv = self._wsgi_app(environ, start_response)
+        try:
+            return list(rv)
+        finally:
+            close = getattr(rv, "close", None)
+            if close is not None:
+                close()
+
     def __call__(self, environ, start_response):
+        if str(environ.get("PATH_INFO") or "").startswith(
+                self.UNLIMITED_PREFIX):
+            return self._serve(environ, start_response)
         self._sem.acquire()
         try:
-            rv = self._wsgi_app(environ, start_response)
-            try:
-                return list(rv)
-            finally:
-                close = getattr(rv, "close", None)
-                if close is not None:
-                    close()
+            return self._serve(environ, start_response)
         finally:
             self._sem.release()
 
@@ -495,11 +507,25 @@ class NextSyncHttpBridge:
         "  GET  /crc?path=/f                CRC-32 of one file, computed ON the\n"
         "       Next (8 hex digits; &bare=1: just the digits).\n"
         "       501 = this listener has no crc op; 502 = this file failed\n"
-        "  GET  /forceexit                  make the Next leave -listen and exit\n")
+        "  GET  /forceexit                  make the Next leave -listen and exit\n"
+        "Catalogue routes (ZX Next Remote's Unite! browser; read-only, they\n"
+        "answer from this PC and need no Next connected):\n"
+        "  GET  /u/hello                    OK unite-browser <protocol> <version>\n"
+        "  GET  /u/list?mode=latest         a page of Latest | random | search\n"
+        "       (&q=<text> for search, &page=1, &n=12, &t=<result token>):\n"
+        "       compact records by default, &json=1 for JSON.\n"
+        "       410 = that result is gone, ask again without &t;\n"
+        "       501 = this bridge has no catalogue service\n")
 
     def __init__(self, host_adapter, listen_host="0.0.0.0", port=DEFAULT_PORT,
-                 log=None, verbose=False, connection_limit=1, auth_token=None):
+                 log=None, verbose=False, connection_limit=1, auth_token=None,
+                 browse_service=None):
         self._adapter = host_adapter
+        # The catalogue service behind the /u/ routes (zxnu_browse's
+        # BrowseService, or anything with its hello / query / page_json /
+        # page_bytes). Handed in, never imported: this module stays
+        # stdlib-only. None = every /u/ route answers 501.
+        self._browse = browse_service
         self._listen_host = listen_host
         self._port = int(port)
         # Optional shared secret. When set, every request must carry the
@@ -1569,3 +1595,74 @@ class NextSyncHttpBridge:
                 return fail(res, "forceexit")
             return answer({"ok": True},
                           ["OK forceexit - the Next is disconnecting"])
+
+        # ---- /u/: the catalogue routes --------------------------------
+        # For ZX Next Remote's Unite! browser. They answer from this PC's
+        # catalogue service, need no seated Next and take no slot of the
+        # connection limit (_ConnectionLimitMiddleware.UNLIMITED_PREFIX).
+        # The token guard and the session hook above apply as to any route.
+        def u_fail(msg, status):
+            return answer({"ok": False, "error": msg, "status": status},
+                          [f"ERR {msg}"], status)
+
+        def u_number(name, default, low, high):
+            """An optional whole number of the query, or None when it is
+            not one or is out of range."""
+            v = (request.args.get(name) or "").strip()
+            if not v:
+                return default
+            if (not (v.isascii() and v.isdigit()) or len(v) > 6
+                    or not low <= int(v) <= high):
+                return None
+            return int(v)
+
+        @app.route("/u/hello")
+        def _u_hello():
+            svc = self._browse
+            if svc is None:
+                return u_fail("this bridge has no catalogue service", 501)
+            h = svc.hello()
+            return answer(
+                {"ok": True, "service": h["service"],
+                 "protocol": h["protocol"], "version": h["version"]},
+                [f"OK {h['service']} {h['protocol']} {h['version']}"])
+
+        @app.route("/u/list")
+        def _u_list():
+            svc = self._browse
+            if svc is None:
+                return u_fail("this bridge has no catalogue service", 501)
+            n = u_number("n", 12, 1, 12)
+            if n is None:
+                return u_fail("bad n (want 1..12)", 400)
+            page = u_number("page", 1, 1, 999999)
+            if page is None:
+                return u_fail("bad page (want 1 or more)", 400)
+            t = u_number("t", 0, 1, 65535)
+            if t is None:
+                return u_fail("bad t (want 1..65535)", 400)
+            mode = (request.args.get("mode") or "").strip()
+            if not mode and not t:
+                return u_fail("missing ?mode= (latest, random or search)",
+                              400)
+            try:
+                snap = svc.query(mode, request.args.get("q") or "",
+                                 t=t or None)
+                for name, why in sorted(snap.get("new_errors", {}).items()):
+                    self._log(f"HTTP bridge: /u/list: {name} did not "
+                              f"answer ({why})")
+                if wants_json():
+                    return Response(
+                        json.dumps(svc.page_json(snap, page, n)) + "\n",
+                        mimetype="application/json")
+                return Response(svc.page_bytes(snap, page, n),
+                                mimetype="application/octet-stream")
+            except Exception as ex:                  # noqa: BLE001
+                # The service names its refusals: 400 (a bad mode, a search
+                # too short) and 410 (a result that is gone). Anything else
+                # is the service failing, not the caller.
+                status = getattr(ex, "http_status", None)
+                if status in (400, 410):
+                    return u_fail(str(ex), status)
+                return u_fail(f"the catalogue service failed "
+                              f"({type(ex).__name__}: {ex})", 502)

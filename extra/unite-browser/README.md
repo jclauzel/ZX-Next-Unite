@@ -9,6 +9,12 @@ they are not packaged, and they change no setting.
 |---|---|
 | `Probe-Catalogue.py` | 0d: can Latest, Random and Search be made from `zxnu_api` alone, with no tab? How long? |
 | `Make-NextPics.py` | 0c: can `QImage` alone (no Pillow) make the Next's pictures? Bytes, PSNR, time, mocks |
+| `Try-BrowseRoutes.py` | Stage 1, a live check: the bridge's `/u/hello` and `/u/list` on the real catalogues |
+
+`Try-BrowseRoutes.py` starts a bridge of its own on 127.0.0.1:18299 with the app's catalogue service
+(`zxnu_browse.BrowseService`, which IS part of the app) and no Next, asks Latest and a search the way ZX
+Next Remote will, and prints the size, state and time of each answer. It needs Flask, so run it with a
+Python that has it (`python -B extra\unite-browser\Try-BrowseRoutes.py`); it does not touch a running app.
 
 ## Running them
 

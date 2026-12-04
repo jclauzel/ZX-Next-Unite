@@ -656,6 +656,149 @@ Prints the reference above in one screen — handy straight on a Next:
 
 ---
 
+## The catalogue routes (`/u/...`)
+
+These routes are for **ZX Next Remote's Unite! browser**: a Next asks this PC
+what the app's Unite! tab lists (GetIt, ZXDB and zxArt) and shows it on its
+own screen. They are of another kind than every route above:
+
+* they are **read-only** and act on **the PC's catalogues**, never on a Next's
+  card, and they **need no Next connected** (a session selector's value is
+  not looked at);
+* they are all `GET`, and the bearer token applies to them as to any route;
+* they **do not queue behind the connection limit**: a search can hold its
+  answer for seconds, and must not stall a `.http` user of the same bridge;
+* they exist only inside ZX-Next-Unite. A bridge started without the
+  catalogue service (`nextsync5.py -http`) answers each of them
+  `501 ERR this bridge has no catalogue service`.
+
+`/u/hello` and `/u/list` are here today. `/u/sheet`, `/u/item`, `/u/pic`,
+`/u/files` and `/u/file` (pictures, the detail of an entry, downloads) are to
+come.
+
+### `GET /u/hello` — is the catalogue service there?
+
+```
+curl "http://localhost/u/hello"
+OK unite-browser 1 9.7.80
+```
+`unite-browser`, the protocol number (1), the app's version. With `&json=1`:
+`{"ok": true, "service": "unite-browser", "protocol": 1, "version": "9.7.80"}`.
+A `404` means a ZX-Next-Unite older than these routes; a `501`, a bridge with
+no catalogue service.
+
+### `GET /u/list?mode=latest` — a page of Latest, Random or Search
+
+```
+curl "http://localhost/u/list?mode=latest&json=1"
+curl "http://localhost/u/list?mode=search&q=santa&page=2" --output page2.bin
+```
+
+| Parameter | Meaning |
+|---|---|
+| `mode` | `latest`, `random` or `search`. May be left out when `t` is given |
+| `q` | the search text: 3 characters at least, 64 at most (`search` only) |
+| `page` | from 1 (the default). A page past the end is not an error: it answers the header with a count of 0 |
+| `n` | entries a page, 1 to 12 (the default) |
+| `t` | a result token from an earlier answer: read THAT result again |
+
+**Results and tokens.** The first request (no `t`) asks the catalogues and
+makes a *result*; every answer carries its token `t`, a number from 1 to
+65535. Ask for the other pages, or ask again while the result is pending,
+with that `t`: the catalogues are not asked twice and the entries keep their
+numbers. The bridge holds the 8 most recently used results and forgets one
+600 seconds after its last use; a `t` it no longer knows answers
+`410 ERR result expired`, and the caller starts again without `t`. Without
+`t`, a `latest` or a `search` for the same words (whatever their case) made
+less than 60 seconds ago is joined rather than asked again, unless one of
+its sources had failed; a `random` is always new.
+
+**Pending.** The sources are asked at the same time and do not answer at the
+same speed (a zxArt search takes about ten seconds, the others well under
+one). A request waits at most 6 seconds for a first source and at most 2
+seconds once one has answered, then answers what it has with the state
+*pending*; the sources go on, and the next request with the same `t` gets
+more. A result is *complete* when every source has answered or failed. A
+source that fails, or has not answered after 30 seconds, is **flagged as
+failed, never shown as an empty answer**: the others are listed.
+
+**Order.** The Unite! tab's default: GetIt, then ZXDB, then zxArt, and the
+entries known to have no picture last. An entry keeps the number it was
+first given, so what arrives after an answer was given out is listed after
+everything in that answer: a pending search can end with a late source's
+entries behind those of a source that normally follows it, and that late
+source's entries without a picture are the last of its own batch, not of the
+whole list.
+
+**Statuses.** `200`; `400` a bad `mode`, a search too short or too long, a
+bad `n`, `page` or `t` (`ERR ...`, or the JSON error shape with `&json=1`);
+`401` the bearer token; `410` the result is gone; `501` no catalogue
+service; `502` the service itself failed.
+
+**The compact form** is the default: `application/octet-stream`, always with
+a `Content-Length`, a 16-byte header then one 96-byte record per entry (a
+full page of 12 is 1168 bytes). Numbers of two bytes have the low byte first.
+
+Header:
+
+| Bytes | Content |
+|---|---|
+| 0..1 | `0x55 0x4C` ("UL") |
+| 2 | format version: 1 |
+| 3 | state: 0 complete, 1 pending |
+| 4 | count: the records in this body |
+| 5 | page (from 1, capped at 255) |
+| 6 | pages (capped at 255; 1 for an empty result) |
+| 7 | the sources that FAILED, a bit each: bit 0 GetIt, bit 1 ZXDB, bit 2 zxArt, bit 3 itch.io |
+| 8..9 | the entries in the result so far |
+| 10..11 | `t` |
+| 12 | the sources still PENDING, the same bits |
+| 13 | the length of a record: 96 |
+| 14..15 | zero |
+
+Record:
+
+| Bytes | Content |
+|---|---|
+| 0 | flags: bit 0 the entry has a picture; bit 1 a download is offered; bit 2 favourite (always 0 for now); bit 3 not known yet whether it has a picture (one more request tells) |
+| 1 | source: 0 GetIt, 1 ZXDB, 2 zxArt, 3 itch.io |
+| 2 | rating in tenths of a star, 0 to 50 (zxArt's votes); 255 = none |
+| 3 | zero |
+| 4..51 | title, 48 bytes |
+| 52..75 | author, 24 bytes |
+| 76..85 | category, 10 bytes (GetIt's category, ZXDB's and zxArt's genre) |
+| 86..93 | size, 8 bytes, as the source writes it (`364KB`), else empty |
+| 94..95 | year, 0 = none |
+
+Each text field is cut to its length less one and filled with NUL bytes, so
+it always ends with a NUL. The text is folded to what the Next's ROM font
+draws: accents are dropped (`é` becomes `e`), typographic quotes and dashes
+become `'`, `"` and `-`, the copyright sign becomes character 127 (where that
+font has it), any other character outside 32..126 becomes `?`, and runs of
+white space become one space. The download flag follows what the app's own
+tabs offer. zxArt's list carries no author name, so that field is empty for
+zxArt entries for now.
+
+**The JSON form** (`&json=1`) says the same, with the sources' own text
+(not folded, not cut):
+
+```
+{"ok": true, "state": "complete", "t": 4660, "page": 1, "pages": 5, "total": 58,
+ "sources": {"getit": "ok", "zxdb": "ok", "zxart": "ok"},
+ "entries": [
+  {"i": 0, "source": "getit", "id": "022dd3", "title": "Santa & The Magic Wagon",
+   "author": "Hi8Bytes - Julien Clauzel", "category": "Game", "size": "364KB",
+   "year": 0, "rating": null, "picture": true, "download": true},
+  ...]}
+```
+`i` is the entry's number in the result, from 0. `state` is `complete` or
+`pending`; a source is `ok`, `failed` or `pending`; `picture` is `true`,
+`false`, or `null` when one more request is needed to know.
+
+Covered by `tests/test_browse_routes.py` (fake catalogues, no network).
+
+---
+
 ## JSON example
 
 ```
@@ -667,6 +810,8 @@ curl "http://localhost/rfsize?path=/games&json=1"
 
 * One command runs at a time (the -listen session is serial); concurrent
   HTTP requests queue up. `/status` never blocks behind a transfer.
+  The catalogue routes (`/u/...`) are outside that queue: they never touch
+  the -listen session.
 * The bridge is **plain HTTP with no encryption**, and **unauthenticated
   unless you enable the bearer token** — run it on your own LAN only. See
   **[Security](#security--treat-it-as-a-lan-only-file-server)** above for the

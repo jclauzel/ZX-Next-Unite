@@ -136,6 +136,9 @@ SUITES = [
     ("test_image_filter_selection.py", 120, None),
     ("test_remote_explorer_widget.py", 180, None),
     ("test_http_bridge.py",     240, "flask"),
+    # The bridge's catalogue routes (/u/hello, /u/list) and zxnu_browse, the
+    # service behind them: fake sources, no network.
+    ("test_browse_routes.py",   120, "flask"),
     # The MCP server (9.7.57): the JSON-RPC dispatcher, the loopback HTTP
     # transport, the stdio shim and every tool over a fake host - headless.
     ("test_mcp_server.py",      180, None),

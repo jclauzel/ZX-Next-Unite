@@ -79,6 +79,7 @@ py-modules = [
     "zxnu_sdcard_explorer",
     "zxnu_remote_explorer",
     "zxnu_http_bridge",
+    "zxnu_browse",
     "zxnu_i18n",
     "zxnu_itchio",
     "zxnu_itchio_pane",
