@@ -9,12 +9,20 @@ they are not packaged, and they change no setting.
 |---|---|
 | `Probe-Catalogue.py` | 0d: can Latest, Random and Search be made from `zxnu_api` alone, with no tab? How long? |
 | `Make-NextPics.py` | 0c: can `QImage` alone (no Pillow) make the Next's pictures? Bytes, PSNR, time, mocks |
-| `Try-BrowseRoutes.py` | Stage 1, a live check: the bridge's `/u/hello` and `/u/list` on the real catalogues |
+| `Try-BrowseRoutes.py` | Stages 1 and 3, a live check: the bridge's `/u/hello`, `/u/list` and `/u/sheet` on the real catalogues |
 
 `Try-BrowseRoutes.py` starts a bridge of its own on 127.0.0.1:18299 with the app's catalogue service
 (`zxnu_browse.BrowseService`, which IS part of the app) and no Next, asks Latest and a search the way ZX
-Next Remote will, and prints the size, state and time of each answer. It needs Flask, so run it with a
-Python that has it (`python -B extra\unite-browser\Try-BrowseRoutes.py`); it does not touch a running app.
+Next Remote will, then the pictures of their pages (`/u/sheet`, read back with `zxnu_nextpic.decode_sheet`),
+and prints the size, state and time of each answer. It needs Flask, so run it with a Python that has it
+(`python -B extra\unite-browser\Try-BrowseRoutes.py`); it does not touch a running app. On 2026-12-04 a
+sheet of twelve real pictures at 64x48 was whole about a second after it was first asked for (0.7 s
+when measured inside the service), 20 to 28 KB.
+
+The spike's wire format became `zxnu_nextpic.py` in stage 3, with three changes: the sixteen reserved
+entries are the ones `HTTP_BRIDGE.md` lists, the palette gives no entry to a colour a reserved one
+already shows and gives the key's two colours a stand-in (the two variants this script measures), and
+a picture is sent raw only when coding it would make it longer.
 
 ## Running them
 

@@ -7,13 +7,16 @@ browser would ask and prints the size, the state and the time of each answer:
 
     /u/hello
     /u/list?mode=latest&json=1
+    /u/sheet?t=&page=1&w=0             (the pictures of that page, asked again until they are there)
+    /u/list?t=&page=2, then its sheet  (the compact list starts the pictures: how long is left?)
     /u/list?mode=search&q=santa        (compact, asked again with its t until it is complete)
 
     python -B extra/unite-browser/Try-BrowseRoutes.py [--port 18299] [--search santa]
 
 Needs Flask (the bridge does) and the network: about 25 small read-only requests to zxnext.uk,
-api.zxinfo.dk and zxart.ee, the ones the app's own tabs make. It does not touch a running app, its
-bridge or its settings. Nothing here is part of the app.
+api.zxinfo.dk and zxart.ee, and the pictures of three pages (about 36 downloads, and a request more
+for each ZXDB entry): the ones the app's own tabs make. It does not touch a running app, its bridge
+or its settings. Nothing here is part of the app.
 """
 import argparse
 import json
@@ -32,6 +35,7 @@ sys.path.insert(0, REPO)                      # this checkout's modules, not ano
 
 from zxnu_browse import BrowseService         # noqa: E402
 from zxnu_http_bridge import NextSyncHttpBridge, flask_available   # noqa: E402
+from zxnu_nextpic import decode_sheet         # noqa: E402
 
 SOURCES = ("getit", "zxdb", "zxart", "itchio")
 
@@ -71,6 +75,36 @@ def show_compact(path, status, body, took):
     return state, t, total
 
 
+def show_sheet(port, t, page):
+    """Ask a page's sheet the way the Next does (w=0, again every quarter of a second until it is
+    whole), check the body with zxnu_nextpic's own reader and print what it holds."""
+    path = f"/u/sheet?t={t}&page={page}&w=0"
+    t0 = time.perf_counter()
+    asks = 0
+    while True:
+        status, body, took = get(port, path)
+        asks += 1
+        if status != 200 or body[:2] != b"US" or body[3] == 0 or asks >= 240:
+            break
+        time.sleep(0.25)
+    whole = time.perf_counter() - t0
+    if status != 200 or body[:2] != b"US" or body[3] != 0:
+        print(f"  {path}: HTTP {status} after {asks} requests and {whole:.2f} s: {body[:80]!r}")
+        return
+    sheet = decode_sheet(body)
+    recs = sheet["records"]
+    pictures = [r for r in recs if r["picture"]]
+    print(f"  {path}: whole after {asks} requests and {whole:.2f} s (the last took {took:.3f} s): "
+          f"{len(body)} bytes, {sheet['pw']}x{sheet['ph']}, {len(recs)} records of {sheet['cells']} "
+          f"cells, {len(pictures)} pictures ({sum(1 for r in pictures if not r['coded'])} raw), "
+          f"{sum(r['length'] for r in pictures)} bytes of pixels for "
+          f"{len(pictures) * sheet['pw'] * sheet['ph']}")
+    status, body, took = get(port, path + "&json=1")
+    for r in json.loads(body).get("records", []):
+        if not r["picture"]:
+            print(f"      cell {r['cell']:2} has no picture: {r['why'][:90]}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--port", type=int, default=18299)
@@ -97,8 +131,12 @@ def main():
         for e in j.get("entries", [])[:3]:
             print(f"      {e['i']:2} {e['source']:5} {e['title'][:34]:34} {e['author'][:20]:20} "
                   f"{e['category'][:8]:8} {e['size']:>6} pic={e['picture']} dl={e['download']}")
+        # Page 1 was listed as JSON, which starts no picture: this sheet is made from nothing.
+        show_sheet(args.port, j.get("t"), 1)
         status, body, took = get(args.port, f"/u/list?t={j.get('t')}&page=2")
         show_compact(f"/u/list?t={j.get('t')}&page=2", status, body, took)
+        # The compact list started page 2's pictures; the Next asks for the sheet a moment later.
+        show_sheet(args.port, j.get("t"), 2)
 
         path = "/u/list?mode=search&q=" + urllib.parse.quote(args.search)
         t0 = time.perf_counter()
@@ -111,6 +149,8 @@ def main():
             seen = show_compact(path, status, body, took)
             asks += 1
         print(f"  the search was complete after {asks} requests and {time.perf_counter() - t0:.2f} s")
+        if seen:
+            show_sheet(args.port, seen[1], 1)
         if seen:
             status, body, took = get(args.port, f"/u/list?t={seen[1]}&page=99")
             show_compact(f"/u/list?t={seen[1]}&page=99", status, body, took)

@@ -515,7 +515,12 @@ class NextSyncHttpBridge:
         "       (&q=<text> for search, &page=1, &n=12, &t=<result token>):\n"
         "       compact records by default, &json=1 for JSON.\n"
         "       410 = that result is gone, ask again without &t;\n"
-        "       501 = this bridge has no catalogue service\n")
+        "       501 = this bridge has no catalogue service\n"
+        "  GET  /u/sheet?t=<result token>   the pictures of a page of that\n"
+        "       result (&page=1, &n=12), ready for the Next's screen: one\n"
+        "       palette, then a thumbnail an entry (&pw=64, &ph=48), from\n"
+        "       cell &from=0 on. Pending while they are fetched: ask again.\n"
+        "       &json=1 says the same without the pixels\n")
 
     def __init__(self, host_adapter, listen_host="0.0.0.0", port=DEFAULT_PORT,
                  log=None, verbose=False, connection_limit=1, auth_token=None,
@@ -523,8 +528,9 @@ class NextSyncHttpBridge:
         self._adapter = host_adapter
         # The catalogue service behind the /u/ routes (zxnu_browse's
         # BrowseService, or anything with its hello / query / page_json /
-        # page_bytes). Handed in, never imported: this module stays
-        # stdlib-only. None = every /u/ route answers 501.
+        # page_bytes, and sheet / sheet_json / prefetch for the pictures).
+        # Handed in, never imported: this module stays stdlib-only.
+        # None = every /u/ route answers 501.
         self._browse = browse_service
         self._listen_host = listen_host
         self._port = int(port)
@@ -1616,6 +1622,16 @@ class NextSyncHttpBridge:
                 return None
             return int(v)
 
+        def u_refused(ex):
+            """The service names its refusals: 400 (a bad mode, a search
+            too short) and 410 (a result that is gone). Anything else is
+            the service failing, not the caller."""
+            status = getattr(ex, "http_status", None)
+            if status in (400, 410):
+                return u_fail(str(ex), status)
+            return u_fail(f"the catalogue service failed "
+                          f"({type(ex).__name__}: {ex})", 502)
+
         @app.route("/u/hello")
         def _u_hello():
             svc = self._browse
@@ -1662,14 +1678,58 @@ class NextSyncHttpBridge:
                     return Response(
                         json.dumps(svc.page_json(snap, page, n)) + "\n",
                         mimetype="application/json")
-                return Response(svc.page_bytes(snap, page, n),
+                body = svc.page_bytes(snap, page, n)
+            except Exception as ex:                  # noqa: BLE001
+                return u_refused(ex)
+            # The compact form is the Next's, and the Next asks for this
+            # page's pictures next (/u/sheet): start on them now. A hint,
+            # no more: the list is answered whatever becomes of it.
+            prefetch = getattr(svc, "prefetch", None)
+            if prefetch is not None:
+                try:
+                    prefetch(snap["t"], page, n)
+                except Exception:                    # noqa: BLE001
+                    pass
+            return Response(body, mimetype="application/octet-stream")
+
+        @app.route("/u/sheet")
+        def _u_sheet():
+            svc = self._browse
+            if svc is None or getattr(svc, "sheet", None) is None:
+                return u_fail("this bridge has no catalogue service", 501)
+            t = u_number("t", 0, 1, 65535)
+            if t is None:
+                return u_fail("bad t (want 1..65535)", 400)
+            if not t:
+                return u_fail("missing ?t= (the result token of /u/list)",
+                              400)
+            page = u_number("page", 1, 1, 999999)
+            if page is None:
+                return u_fail("bad page (want 1 or more)", 400)
+            n = u_number("n", 12, 1, 12)
+            if n is None:
+                return u_fail("bad n (want 1..12)", 400)
+            pw = u_number("pw", 64, 16, 96)
+            if pw is None:
+                return u_fail("bad pw (want 16..96)", 400)
+            ph = u_number("ph", 48, 16, 72)
+            if ph is None:
+                return u_fail("bad ph (want 16..72)", 400)
+            first = u_number("from", 0, 0, 11)
+            if first is None:
+                return u_fail("bad from (want 0..11)", 400)
+            # w: as for /u/list. The sheet is made in the background, so
+            # w=0 answers at once, pending or whole.
+            w = u_number("w", -1, 0, 6)
+            if w is None:
+                return u_fail("bad w (want 0..6)", 400)
+            try:
+                got = svc.sheet(t, page, n, pw, ph, first=first,
+                                hold=None if w < 0 else w)
+                if wants_json():
+                    return Response(json.dumps(svc.sheet_json(got)) + "\n",
+                                    mimetype="application/json")
+                return Response(got["body"],
                                 mimetype="application/octet-stream")
             except Exception as ex:                  # noqa: BLE001
-                # The service names its refusals: 400 (a bad mode, a search
-                # too short) and 410 (a result that is gone). Anything else
-                # is the service failing, not the caller.
-                status = getattr(ex, "http_status", None)
-                if status in (400, 410):
-                    return u_fail(str(ex), status)
-                return u_fail(f"the catalogue service failed "
-                              f"({type(ex).__name__}: {ex})", 502)
+                return u_refused(ex)

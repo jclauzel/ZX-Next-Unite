@@ -672,9 +672,9 @@ own screen. They are of another kind than every route above:
   catalogue service (`nextsync5.py -http`) answers each of them
   `501 ERR this bridge has no catalogue service`.
 
-`/u/hello` and `/u/list` are here today. `/u/sheet`, `/u/item`, `/u/pic`,
-`/u/files` and `/u/file` (pictures, the detail of an entry, downloads) are to
-come.
+`/u/hello`, `/u/list` and `/u/sheet` are here today. `/u/item`, `/u/pic`,
+`/u/files` and `/u/file` (the detail of an entry, one picture at its full
+size, downloads) are to come.
 
 ### `GET /u/hello` — is the catalogue service there?
 
@@ -799,7 +799,136 @@ zxArt entries for now.
 `pending`; a source is `ok`, `failed` or `pending`; `picture` is `true`,
 `false`, or `null` when one more request is needed to know.
 
-Covered by `tests/test_browse_routes.py` (fake catalogues, no network).
+### `GET /u/sheet?t=4660` — the pictures of a page, ready for the Next's screen
+
+```
+curl "http://localhost/u/sheet?t=4660&json=1"
+curl "http://localhost/u/sheet?t=4660&page=2&w=0" --output sheet2.bin
+```
+
+The pictures of one page of a result, ready to store in the Next's
+256-colour Layer 2 screen: **one palette for the whole page**, then a
+thumbnail for each entry.
+
+| Parameter | Meaning |
+|---|---|
+| `t` | the result token of `/u/list`. Required |
+| `page`, `n` | the page, as `/u/list` numbers it: from 1 (the default), 1 to 12 entries a page (12 the default) |
+| `pw`, `ph` | the size of a thumbnail in pixels: 16 to 96 by 16 to 72 (64 by 48 the default, what the Next's browser asks) |
+| `from` | the first cell wanted, 0 to 11 (0 the default): a sheet cut short on its way is asked again from the first picture that did not arrive |
+| `w` | the longest the request may wait for the sheet, 0 to 6 seconds; left out, 6. The Next's browser always sends `w=0` |
+
+**The work is done in the background.** The bridge starts fetching and
+converting a page's pictures when it serves that page of the list in its
+compact form, so the sheet is usually ready when it is asked for, a moment
+later; a sheet nobody started is started by its first request. Until it is
+ready the answer is *pending*: a header alone, ask again. The pictures of a
+page are fetched four at a time. A ZXDB entry costs one request more, which
+tells where its picture is and whether it has one. A picture that the
+source does not list, that could not be fetched, that is not a picture, or
+that has not come after 10 seconds is **flagged in its record and holds up
+no other**.
+
+**A finished sheet is kept for as long as its result lives**, so the
+palette of a page does not change while its `t` lives, and the cells a Next
+has already drawn stay right when it asks again with `from`. One case makes
+a new sheet, with a palette of its own: a page of a *pending* result that
+has more entries now than when its sheet was made (the pictures it already
+had are not fetched again). The sheet is of the page as the lists handed
+out so far show it, so its header's count of entries says which one it is.
+(The bridge holds twelve sheets a result, far more than a Next asks for:
+past that the least recently used is dropped, and made again if asked.)
+
+**Statuses.** As `/u/list`: `200`; `400` a missing or bad `t`, a bad
+`page`, `n`, `pw`, `ph`, `from` or `w`; `401` the bearer token; `410` the
+result is gone; `501` no catalogue service; `502` the service itself
+failed. A page past the end is not an error: it answers a header, a palette
+and no record.
+
+**The body** is `application/octet-stream`, always with a `Content-Length`.
+Numbers of two bytes have the low byte first.
+
+Header, 16 bytes:
+
+| Bytes | Content |
+|---|---|
+| 0..1 | `0x55 0x53` ("US") |
+| 2 | format version: 1 |
+| 3 | state: 0 the sheet follows, 1 pending (the pictures are still being fetched: nothing follows, ask again) |
+| 4 | the picture records that follow |
+| 5 | page (capped at 255) |
+| 6 | `pw` |
+| 7 | `ph` |
+| 8 | `from`: the cell of the first record |
+| 9 | the entries on the page (the cells run from 0 to this, less one) |
+| 10..11 | `t` |
+| 12..13 | the bytes of palette that follow: 512, or 0 when pending |
+| 14..15 | zero |
+
+**The palette, 512 bytes:** the 256 entries of Layer 2's first palette in
+order, two bytes each, exactly what the Next's register `0x44` takes:
+`RRRGGGBB`, then the ninth bit (blue's lowest) in bit 0, the other seven
+bits zero.
+
+* Sixteen entries are the Next program's own and keep the value a power-on
+  palette gives them, so its text and frames do not change colour when a
+  palette loads: `0x00`, `0x01`, `0x02`, `0x03`, `0x1C`, `0x1F`, `0x24`,
+  `0x49`, `0x6D`, `0x92`, `0xB6`, `0xC0`, `0xE0`, `0xF0`, `0xFC`, `0xFF`
+  (entry `i` is `RRRGGGBB` = `i`, ninth bit = the OR of its two blue bits).
+  A picture may use them as the colours they are.
+* The 240 others hold the colours the page's pictures use most, among the
+  Next's 512 (each pixel counted as its nearest one); a colour one of the
+  sixteen already shows takes none of them, and entries left over are
+  black.
+* No entry's first byte is `0xE3`: that value is the screen's transparency
+  key, and a pixel of it would show what is behind Layer 2. The pixels of
+  the two colours it stands for count for their nearest neighbour instead
+  (the Spectrum's BRIGHT magenta is shown as 219, 0, 255).
+
+Then one record for each cell from `from` on, in order:
+
+| Bytes | Content |
+|---|---|
+| 0 | the cell, 0 to 11 |
+| 1 | flags: bit 0 the pixels are run-length coded (else raw); bit 7 no picture (the length is 0: the entry has none, or it could not be fetched) |
+| 2..3 | the length of what follows |
+| 4.. | the pixels |
+
+The pixels are palette indices, **column by column from the left, each
+column from its top**: `pw` x `ph` of them, the order the Next's 320x256
+screen stores them in. Each is the index of the nearest palette entry;
+nothing is dithered. Raw, that is `pw` x `ph` bytes. Coded, it is a string
+of runs: a control byte `c`, then for `c` under 128, `c` + 1 pixels as they
+are; for `c` of 128 or more, one byte to repeat `c` - 126 times (2 to 129).
+A run may go on from the foot of a column into the top of the next. A
+picture is sent raw when coding it would make it longer. A picture is
+always the whole `pw` x `ph`: one of another shape is scaled to fit, its
+shape kept, and centred on black (entry `0x00`). PNG, JPEG, GIF (its first
+frame), WebP and BMP files are read, and the 6912 bytes of a ZX Spectrum
+screen.
+
+A full sheet of twelve at 64 by 48 is 20 to 30 KB for real pages
+(16 + 512 + 12 x 4 bytes, and 36,864 of pixels before coding).
+
+**The JSON form** (`&json=1`) says the same without the palette and the
+pixels, for people and scripts:
+
+```
+{"ok": true, "state": "complete", "t": 4660, "page": 1, "pw": 64, "ph": 48,
+ "from": 0, "cells": 12, "fetched": 12, "bytes": 24891,
+ "records": [
+  {"cell": 0, "flags": 1, "length": 2210, "picture": true, "coded": true, "why": ""},
+  {"cell": 1, "flags": 128, "length": 0, "picture": false, "coded": false,
+   "why": "the source lists no picture"},
+  ...]}
+```
+`cells` is the entries on the page, `fetched` the pictures settled so far,
+`bytes` the length of the compact body; `why` says why a cell has no
+picture. Pending, `records` is empty. The list asked with `&json=1` starts
+no picture: only its compact form does.
+
+Covered by `tests/test_browse_routes.py` (fake catalogues and pictures, no
+network) and `tests/test_nextpic.py` (the palette, the fit and the coding).
 
 ---
 
