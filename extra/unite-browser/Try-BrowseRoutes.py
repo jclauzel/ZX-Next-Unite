@@ -9,14 +9,15 @@ browser would ask and prints the size, the state and the time of each answer:
     /u/list?mode=latest&json=1
     /u/sheet?t=&page=1&w=0             (the pictures of that page, asked again until they are there)
     /u/list?t=&page=2, then its sheet  (the compact list starts the pictures: how long is left?)
+    /u/item?t=&i=, then /u/pic         (the detail view of one entry of each source)
     /u/list?mode=search&q=santa        (compact, asked again with its t until it is complete)
 
     python -B extra/unite-browser/Try-BrowseRoutes.py [--port 18299] [--search santa]
 
-Needs Flask (the bridge does) and the network: about 25 small read-only requests to zxnext.uk,
-api.zxinfo.dk and zxart.ee, and the pictures of three pages (about 36 downloads, and a request more
-for each ZXDB entry): the ones the app's own tabs make. It does not touch a running app, its bridge
-or its settings. Nothing here is part of the app.
+Needs Flask (the bridge does) and the network: about 35 small read-only requests to zxnext.uk,
+api.zxinfo.dk and zxart.ee, and the pictures of three pages and three entries (about 40 downloads,
+and a request more for each ZXDB entry): the ones the app's own tabs make. It does not touch a
+running app, its bridge or its settings. Nothing here is part of the app.
 """
 import argparse
 import json
@@ -105,6 +106,57 @@ def show_sheet(port, t, page):
             print(f"      cell {r['cell']:2} has no picture: {r['why'][:90]}")
 
 
+def until_whole(port, path, magic):
+    """Ask `path` with w=0 every quarter of a second, as the Next does, until the answer is no
+    longer pending: (status, body, requests, seconds)."""
+    t0 = time.perf_counter()
+    asks = 0
+    while True:
+        status, body, _took = get(port, path + "&w=0")
+        asks += 1
+        if status != 200 or body[:2] != magic or body[3] == 0 or asks >= 240:
+            return status, body, asks, time.perf_counter() - t0
+        time.sleep(0.25)
+
+
+def show_entry(port, t, total):
+    """The detail view of the first entry of each source that has a picture: /u/item, then its
+    picture 0 at 160x120 and at 256x192, and its last picture."""
+    done, page = set(), 1
+    while len(done) < 3 and (page - 1) * 12 < total:
+        status, body, _took = get(port, f"/u/list?t={t}&page={page}&json=1")
+        page += 1
+        for e in json.loads(body).get("entries", []):
+            if e["source"] in done or e["picture"] is False:
+                continue
+            done.add(e["source"])
+            path = f"/u/item?t={t}&i={e['i']}"
+            status, body, asks, whole = until_whole(port, path, b"UI")
+            if status != 200 or body[3] != 0:
+                print(f"  {path}: HTTP {status} after {asks} requests and {whole:.2f} s: {body[:90]!r}")
+                continue
+            status, jbody, _took = get(port, path + "&json=1")
+            j = json.loads(jbody)
+            print(f"  {path} ({e['source']}): whole after {asks} requests and {whole:.2f} s, "
+                  f"{len(body)} bytes: {j['pictures']} pictures, {len(j['lines'])} lines"
+                  f"{' (cut)' if j['cut'] else ''}, description {len(j['description'])} characters")
+            print(f"      title {j['title'][:40]!r} author {j['author'][:30]!r} category "
+                  f"{j['category']!r} size {j['size']!r} date {j['date']!r} version {j['version']!r}")
+            for line in j["lines"][:2]:
+                print(f"      | {line}")
+            if not j["pictures"]:
+                continue
+            for k, pw, ph in ((0, 160, 120), (0, 256, 192), (j["pictures"] - 1, 160, 120)):
+                path = f"/u/pic?t={t}&i={e['i']}&k={k}&pw={pw}&ph={ph}"
+                status, body, asks, whole = until_whole(port, path, b"US")
+                if status != 200 or body[3] != 0:
+                    print(f"  {path}: HTTP {status} after {asks} requests: {body[:90]!r}")
+                    continue
+                rec = decode_sheet(body)["records"][0]
+                print(f"  {path}: whole after {asks} requests and {whole:.2f} s: {len(body)} bytes, "
+                      f"{'no picture' if not rec['picture'] else 'coded' if rec['coded'] else 'raw'}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--port", type=int, default=18299)
@@ -137,6 +189,7 @@ def main():
         show_compact(f"/u/list?t={j.get('t')}&page=2", status, body, took)
         # The compact list started page 2's pictures; the Next asks for the sheet a moment later.
         show_sheet(args.port, j.get("t"), 2)
+        show_entry(args.port, j.get("t"), j.get("total") or 0)
 
         path = "/u/list?mode=search&q=" + urllib.parse.quote(args.search)
         t0 = time.perf_counter()

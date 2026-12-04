@@ -9,15 +9,18 @@ they are not packaged, and they change no setting.
 |---|---|
 | `Probe-Catalogue.py` | 0d: can Latest, Random and Search be made from `zxnu_api` alone, with no tab? How long? |
 | `Make-NextPics.py` | 0c: can `QImage` alone (no Pillow) make the Next's pictures? Bytes, PSNR, time, mocks |
-| `Try-BrowseRoutes.py` | Stages 1 and 3, a live check: the bridge's `/u/hello`, `/u/list` and `/u/sheet` on the real catalogues |
+| `Try-BrowseRoutes.py` | Stages 1 and 3, a live check: the bridge's `/u/hello`, `/u/list`, `/u/sheet`, `/u/item` and `/u/pic` on the real catalogues |
 
 `Try-BrowseRoutes.py` starts a bridge of its own on 127.0.0.1:18299 with the app's catalogue service
 (`zxnu_browse.BrowseService`, which IS part of the app) and no Next, asks Latest and a search the way ZX
-Next Remote will, then the pictures of their pages (`/u/sheet`, read back with `zxnu_nextpic.decode_sheet`),
-and prints the size, state and time of each answer. It needs Flask, so run it with a Python that has it
+Next Remote will, then the pictures of their pages (`/u/sheet`, read back with `zxnu_nextpic.decode_sheet`)
+and the detail view of one entry of each source (`/u/item`, then `/u/pic`), and prints the size, state and
+time of each answer. It needs Flask, so run it with a Python that has it
 (`python -B extra\unite-browser\Try-BrowseRoutes.py`); it does not touch a running app. On 2026-12-04 a
 sheet of twelve real pictures at 64x48 was whole about a second after it was first asked for (0.7 s
-when measured inside the service), 20 to 28 KB.
+when measured inside the service), 20 to 28 KB; an entry's detail came in 0.3 s (GetIt, ZXDB) to 1.1 s
+(zxArt: three requests and the names), a picture at 160x120 in 0.3 to 0.8 s (8 to 14 KB), and the same
+picture at 256x192 in 0.3 s more (13 to 31 KB), its file not fetched again.
 
 The spike's wire format became `zxnu_nextpic.py` in stage 3, with three changes: the sixteen reserved
 entries are the ones `HTTP_BRIDGE.md` lists, the palette gives no entry to a colour a reserved one

@@ -520,7 +520,13 @@ class NextSyncHttpBridge:
         "       result (&page=1, &n=12), ready for the Next's screen: one\n"
         "       palette, then a thumbnail an entry (&pw=64, &ph=48), from\n"
         "       cell &from=0 on. Pending while they are fetched: ask again.\n"
-        "       &json=1 says the same without the pixels\n")
+        "       &json=1 says the same without the pixels\n"
+        "  GET  /u/item?t=<token>&i=<n>     entry n of that result (from 0):\n"
+        "       its fields and its description as lines for the Next;\n"
+        "       &json=1 for JSON. Pending while its source is asked\n"
+        "  GET  /u/pic?t=<token>&i=<n>&k=0  picture k of that entry, with a\n"
+        "       palette of its own (&pw=160, &ph=120, up to 256 by 192),\n"
+        "       in the sheet's format\n")
 
     def __init__(self, host_adapter, listen_host="0.0.0.0", port=DEFAULT_PORT,
                  log=None, verbose=False, connection_limit=1, auth_token=None,
@@ -528,7 +534,8 @@ class NextSyncHttpBridge:
         self._adapter = host_adapter
         # The catalogue service behind the /u/ routes (zxnu_browse's
         # BrowseService, or anything with its hello / query / page_json /
-        # page_bytes, and sheet / sheet_json / prefetch for the pictures).
+        # page_bytes; sheet / sheet_json / prefetch for the pictures; item
+        # / item_json / picture / picture_json for one entry).
         # Handed in, never imported: this module stays stdlib-only.
         # None = every /u/ route answers 501.
         self._browse = browse_service
@@ -1624,13 +1631,43 @@ class NextSyncHttpBridge:
 
         def u_refused(ex):
             """The service names its refusals: 400 (a bad mode, a search
-            too short) and 410 (a result that is gone). Anything else is
-            the service failing, not the caller."""
+            too short), 410 (a result that is gone) and 502 (a source that
+            did not answer for an entry: the service's own line, logged the
+            first time it is said). Anything else is the service failing,
+            not the caller."""
             status = getattr(ex, "http_status", None)
-            if status in (400, 410):
+            if status is not None and getattr(ex, "log", ""):
+                self._log(f"HTTP bridge: {request.path}: {ex.log}")
+            if status in (400, 410, 502):
                 return u_fail(str(ex), status)
             return u_fail(f"the catalogue service failed "
                           f"({type(ex).__name__}: {ex})", 502)
+
+        def u_told(got):
+            """Log what the service says for the first time with this
+            answer: a picture that could not be fetched, once."""
+            for line in got.get("new_errors") or ():
+                self._log(f"HTTP bridge: {request.path}: {line}")
+
+        def u_entry():
+            """(t, i, w) of a route that names one entry of a result, or
+            the refusal as a response in place of t."""
+            t = u_number("t", 0, 1, 65535)
+            if t is None:
+                return u_fail("bad t (want 1..65535)", 400), 0, 0
+            if not t:
+                return u_fail("missing ?t= (the result token of /u/list)",
+                              400), 0, 0
+            i = u_number("i", -1, 0, 65535)
+            if i is None:
+                return u_fail("bad i (want 0..65535)", 400), 0, 0
+            if i < 0:
+                return u_fail("missing ?i= (the entry's number in the "
+                              "result, from 0)", 400), 0, 0
+            w = u_number("w", -1, 0, 6)
+            if w is None:
+                return u_fail("bad w (want 0..6)", 400), 0, 0
+            return t, i, None if w < 0 else w
 
         @app.route("/u/hello")
         def _u_hello():
@@ -1726,8 +1763,55 @@ class NextSyncHttpBridge:
             try:
                 got = svc.sheet(t, page, n, pw, ph, first=first,
                                 hold=None if w < 0 else w)
+                u_told(got)
                 if wants_json():
                     return Response(json.dumps(svc.sheet_json(got)) + "\n",
+                                    mimetype="application/json")
+                return Response(got["body"],
+                                mimetype="application/octet-stream")
+            except Exception as ex:                  # noqa: BLE001
+                return u_refused(ex)
+
+        @app.route("/u/item")
+        def _u_item():
+            svc = self._browse
+            if svc is None or getattr(svc, "item", None) is None:
+                return u_fail("this bridge has no catalogue service", 501)
+            t, i, hold = u_entry()
+            if not isinstance(t, int):
+                return t
+            try:
+                got = svc.item(t, i, hold=hold)
+                if wants_json():
+                    return Response(json.dumps(svc.item_json(got)) + "\n",
+                                    mimetype="application/json")
+                return Response(got["body"],
+                                mimetype="application/octet-stream")
+            except Exception as ex:                  # noqa: BLE001
+                return u_refused(ex)
+
+        @app.route("/u/pic")
+        def _u_pic():
+            svc = self._browse
+            if svc is None or getattr(svc, "picture", None) is None:
+                return u_fail("this bridge has no catalogue service", 501)
+            t, i, hold = u_entry()
+            if not isinstance(t, int):
+                return t
+            k = u_number("k", 0, 0, 255)
+            if k is None:
+                return u_fail("bad k (want 0..255)", 400)
+            pw = u_number("pw", 160, 16, 256)
+            if pw is None:
+                return u_fail("bad pw (want 16..256)", 400)
+            ph = u_number("ph", 120, 16, 192)
+            if ph is None:
+                return u_fail("bad ph (want 16..192)", 400)
+            try:
+                got = svc.picture(t, i, k, pw, ph, hold=hold)
+                u_told(got)
+                if wants_json():
+                    return Response(json.dumps(svc.picture_json(got)) + "\n",
                                     mimetype="application/json")
                 return Response(got["body"],
                                 mimetype="application/octet-stream")

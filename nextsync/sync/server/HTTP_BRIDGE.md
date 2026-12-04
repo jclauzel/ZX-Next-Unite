@@ -672,9 +672,8 @@ own screen. They are of another kind than every route above:
   catalogue service (`nextsync5.py -http`) answers each of them
   `501 ERR this bridge has no catalogue service`.
 
-`/u/hello`, `/u/list` and `/u/sheet` are here today. `/u/item`, `/u/pic`,
-`/u/files` and `/u/file` (the detail of an entry, one picture at its full
-size, downloads) are to come.
+`/u/hello`, `/u/list`, `/u/sheet`, `/u/item` and `/u/pic` are here today.
+`/u/files` and `/u/file` (downloads) are to come.
 
 ### `GET /u/hello` — is the catalogue service there?
 
@@ -827,7 +826,10 @@ page are fetched four at a time. A ZXDB entry costs one request more, which
 tells where its picture is and whether it has one. A picture that the
 source does not list, that could not be fetched, that is not a picture, or
 that has not come after 10 seconds is **flagged in its record and holds up
-no other**.
+no other**. The pictures that should have come and did not are named in one
+line of the app's console the first time the sheet is handed out
+(`/u/sheet: t=4660 page 1: no picture for cell 5 (getit 0a1b2c: ...)`); one
+its source does not list is no failure and is not named.
 
 **A finished sheet is kept for as long as its result lives**, so the
 palette of a page does not change while its `t` lives, and the cells a Next
@@ -927,8 +929,141 @@ pixels, for people and scripts:
 picture. Pending, `records` is empty. The list asked with `&json=1` starts
 no picture: only its compact form does.
 
-Covered by `tests/test_browse_routes.py` (fake catalogues and pictures, no
-network) and `tests/test_nextpic.py` (the palette, the fit and the coding).
+### `GET /u/item?t=4660&i=0` — one entry, as a detail view shows it
+
+```
+curl "http://localhost/u/item?t=4660&i=0&json=1"
+curl "http://localhost/u/item?t=4660&i=13&w=0" --output item13.bin
+```
+
+What a detail view shows of one entry: its fields, how many pictures it
+has, and its description as lines ready to print on the Next.
+
+| Parameter | Meaning |
+|---|---|
+| `t` | the result token of `/u/list`. Required |
+| `i` | the entry's number in the result, from 0 (record `k` of page `p` of 12 is entry `(p - 1) * 12 + k`; the JSON list gives it as `i`). Required |
+| `w` | the longest the request may wait, 0 to 6 seconds; left out, 6. The Next's browser sends `w=0` |
+
+**Each source is asked for the entry alone**, the way the app's own tabs
+ask when an entry is opened, and that takes a request or more, so the
+answer can be *pending* like a sheet's: a header alone, ask again. The
+bridge starts on it when the entry is first asked for and keeps the answer
+for as long as the result lives.
+
+| Source | Asked | Gives |
+|---|---|---|
+| GetIt | the entry's own record (`/nx/<id>/f/`) | its description, version and date; one picture |
+| ZXDB | the entry (`/entries/<id>`; the request a sheet's thumbnail makes, made once for both) | its description or, without one, its remarks; the whole genre; every screen and inlay |
+| zxArt | the production, its releases, its authors | its description; the names of its groups and authors, which the list has as numbers; its pictures and those its releases add |
+
+What a source says nothing about stays as the list has it. A source that
+fails for the entry, or has not answered after 20 seconds, is a
+`502 ERR ZXDB did not answer for this entry (...)`, **never an entry with
+an empty description**; it is named once in the app's console, and asked
+again by a request made 5 seconds later or more.
+
+**Statuses.** As `/u/list`: `200`; `400` a missing or bad `t`, `i` or `w`,
+and an `i` past the result's last entry; `401` the bearer token; `410` the
+result is gone; `501` no catalogue service; `502` the source did not
+answer for this entry, or the service itself failed.
+
+**The body** is `application/octet-stream` with a `Content-Length`, 594
+bytes at most. Numbers of two bytes have the low byte first.
+
+Header, 16 bytes:
+
+| Bytes | Content |
+|---|---|
+| 0..1 | `0x55 0x49` ("UI") |
+| 2 | format version: 1 |
+| 3 | state: 0 the entry follows, 1 pending (nothing follows, ask again) |
+| 4 | flags: bit 0 it has a picture; bit 1 a download is offered (the list's rule); bit 2 favourite (always 0 for now); bit 3 the description was cut to fit |
+| 5 | source: 0 GetIt, 1 ZXDB, 2 zxArt, 3 itch.io |
+| 6 | rating, 0 to 50; 255 = none |
+| 7 | the pictures the entry has, for `/u/pic`'s `k` (0 to 255) |
+| 8 | the description lines that follow, 0 to 10 |
+| 9 | the length of a description line's record: 45 |
+| 10..11 | `t` |
+| 12..13 | `i` |
+| 14..15 | zero |
+
+Then 128 bytes of text fields, each folded to the ROM font, cut to its
+length less one and NUL-filled like a list record's:
+
+| Bytes | Content |
+|---|---|
+| 16..63 | title, 48 bytes |
+| 64..87 | author, 24 bytes |
+| 88..111 | category, 24 bytes: whole here (`Arcade Game: Maze`) |
+| 112..119 | size, 8 bytes |
+| 120..131 | date, 12 bytes: a year, or a date as the source writes it |
+| 132..143 | version, 12 bytes |
+
+Then the description, **as lines ready to print**: each a record of 45
+bytes, 44 characters at most and NULs. The tags a source puts in its text
+are dropped, the text is folded like every field and wrapped at a space (a
+word longer than a line starts one and goes on across the next); ten lines
+at most, and bit 3 of the flags says there was more. An entry with no
+description has no line: 144 bytes.
+
+**The JSON form** (`&json=1`) says the same, with the sources' own text:
+
+```
+{"ok": true, "t": 4660, "i": 0, "state": "complete", "source": "getit",
+ "id": "022dd3", "title": "Santa & The Magic Wagon",
+ "author": "Hi8Bytes - Julien Clauzel", "category": "Game", "size": "364KB",
+ "date": "2026-11-30", "version": "1.2.0", "rating": null, "picture": true,
+ "pictures": 1, "download": true, "description": "Help Santa ...",
+ "lines": ["Help Santa deliver every present before the", "..."],
+ "cut": false, "bytes": 279}
+```
+`description` is the whole text with its tags dropped; `lines` is what the
+compact form carries. Pending, the fields are the list's own and `lines`
+is empty.
+
+### `GET /u/pic?t=4660&i=0&k=0` — one picture of an entry, with its own palette
+
+```
+curl "http://localhost/u/pic?t=4660&i=0&k=0&pw=256&ph=192" --output pic.bin
+curl "http://localhost/u/pic?t=4660&i=0&k=1&json=1"
+```
+
+Picture `k` of entry `i`, scaled to fit `pw` by `ph`, **in the sheet's
+format**: the 16-byte "US" header, 512 bytes of palette under the same
+rules (the sixteen reserved entries, no first byte `0xE3`; the 240 others
+are this picture's own), and one record, cell 0.
+
+| Parameter | Meaning |
+|---|---|
+| `t`, `i` | the entry, as for `/u/item`. Required |
+| `k` | the picture, from 0 (the default) and under the count `/u/item` gave. Picture 0 is the one the sheet's thumbnail is made from |
+| `pw`, `ph` | the size in pixels: 16 to 256 by 16 to 192 (160 by 120 the default, what the Next's detail view asks; 256 by 192 for the whole picture) |
+| `w` | the longest wait, 0 to 6 seconds; left out, 6 |
+
+In the header the page is 0, `from` is 0, the entries are 1, and **a `pw`
+of 256 is written as 0** (the field is a byte). A whole screen sent raw is
+49,152 bytes, which the record's two-byte length still holds. A ZX
+Spectrum screen (a 6912-byte file) asked at 256 by 192 is not scaled: it
+comes out pixel for pixel.
+
+**Pending** as a sheet is: state 1, no palette, no record; ask again. The
+entry's detail is needed first, since it lists the pictures; a `/u/pic`
+asked before `/u/item` starts on it. A picture's file is fetched once: the
+one a sheet already fetched for its thumbnail is not fetched again, nor is
+a picture asked at a second size. A picture that could not be fetched is
+a whole answer whose record is flagged (bit 7, length 0), and is named once
+in the app's console.
+
+**Statuses.** As `/u/item`, and `400` for a bad `k`, `pw` or `ph` and for
+a `k` the entry does not have (`ERR bad k (the entry has 3 picture(s))`).
+
+**The JSON form** (`&json=1`) gives the state, the record's flags and
+length, the length of the compact body and, for a flagged record, why.
+
+Covered by `tests/test_browse_routes.py` (fake catalogues, details and
+pictures, no network) and `tests/test_nextpic.py` (the palette, the fit and
+the coding).
 
 ---
 

@@ -15,6 +15,8 @@ nextsync/sync/server/HTTP_BRIDGE.md.
         snap = service.query("search", "santa", t=snap["t"])
     service.prefetch(snap["t"], page=1)              # the pictures, meanwhile
     got = service.sheet(snap["t"], page=1)           # {'state', 'body', ...}
+    one = service.item(snap["t"], 0)                 # entry 0: its detail
+    pic = service.picture(snap["t"], 0, k=0, pw=160, ph=120)
 
 A source that fails is flagged failed, never shown as an empty answer. The
 service starts no thread until it is asked something, logs nothing and holds
@@ -25,12 +27,19 @@ background, a few at a time, by zxnu_nextpic: one palette for the page and a
 thumbnail for each entry. A picture that is missing or does not come is
 flagged in the sheet and never holds up the others.
 
-What is NOT here yet (the plan's later stages): one picture at its full size
-(/u/pic), the detail record, downloads, itch.io, and zxArt's author names
-(the list carries ids; resolving them costs about 1.3 s, so they stay empty).
+The detail of one entry (what its source says when asked for that entry
+alone: a description, a version, its pictures) is asked for in the background
+too, when the entry is first opened, and so is each of its pictures at the
+size the detail view wants.
+
+What is NOT here yet (the plan's later stages): downloads and itch.io. In the
+LIST, zxArt's author names stay empty (it carries ids; resolving them costs
+about 1.3 s); the detail of an entry has them.
 """
 import collections
+import html
 import random
+import re
 import threading
 import time
 import unicodedata
@@ -47,6 +56,8 @@ PROTOCOL = 1
 #: in a compact record. 3 is kept for itch.io.
 SOURCE_CODES = {"getit": 0, "zxdb": 1, "zxart": 2, "itchio": 3}
 SOURCE_ORDER = ("getit", "zxdb", "zxart", "itchio")
+SOURCE_LABELS = {"getit": "GetIt", "zxdb": "ZXDB", "zxart": "zxArt",
+                 "itchio": "itch.io"}
 MODES = ("latest", "random", "search")
 MAX_QUERY_CHARS = 64
 
@@ -67,14 +78,29 @@ NO_RATING = 255
 SHEET_PW, SHEET_PH = 64, 48   # the thumbnail the Next's 4 x 3 grid shows
 PICTURE_REQUEST_TIMEOUT = 8   # seconds each request of a picture may take
 
+# ---- one entry: its detail record, and one of its pictures by itself -------
+ITEM_MAGIC = b"UI"
+ITEM_VERSION = 1
+ITEM_HEADER_LEN = 16
+ITEM_CATEGORY_LEN, ITEM_DATE_LEN, ITEM_VERSION_LEN = 24, 12, 12
+ITEM_FIELDS_LEN = 128         # title, author, category, size, date, version
+LINE_LEN = 45                 # a description line: 44 characters and a NUL
+MAX_LINES = 10
+FLAG_CUT = 0x08               # the description was longer than its lines
+PIC_PW, PIC_PH = 160, 120     # the picture the Next's detail view shows
+DETAIL_REQUEST_TIMEOUT = 10   # seconds each request of a detail may take
+
 
 class BrowseError(Exception):
     """A question the service refuses. `http_status` is what a route answers:
-    400 (a bad mode, a search too short) or 410 (a result that is gone)."""
+    400 (a bad mode, a search too short), 410 (a result that is gone) or
+    502 (a source that did not answer for an entry). `log` is a line for
+    the app's console the first time a failure is handed out, else ''."""
 
-    def __init__(self, http_status, message):
+    def __init__(self, http_status, message, log=""):
         super().__init__(message)
         self.http_status = int(http_status)
+        self.log = log
 
 
 # ---------------------------------------------------------------------------
@@ -136,6 +162,38 @@ def _field_words(text, length):
         whole = folded[:length].rpartition(" ")[0].rstrip(" :,;-/")
         folded = whole or folded
     return _field(folded, length)
+
+
+def plain_text(value):
+    """A description as plain text: the tags a source may put in it are
+    dropped the way the app's own detail view drops them (a line break, a
+    paragraph and a list item start a new line), the entities decoded."""
+    raw = "" if value is None else str(value)
+    raw = re.sub(r"<br\s*/?>|</?(p|div)(\s[^>]*)?>|</li\s*>", "\n", raw,
+                 flags=re.IGNORECASE)
+    raw = re.sub(r"<li(\s[^>]*)?>", "\n- ", raw, flags=re.IGNORECASE)
+    raw = html.unescape(re.sub(r"<[^>]+>", "", raw))
+    return re.sub(r"\n\s*\n+", "\n", raw).strip()
+
+
+def wrap_text(text, width=LINE_LEN - 1, lines=MAX_LINES):
+    """`text` folded for the Next (fold_text: one paragraph) and wrapped at
+    a space into lines of `width` characters at most; a word longer than a
+    line starts one and is cut across the next. Returns (the first `lines`
+    lines, whether there were more)."""
+    out, line = [], ""
+    for word in fold_text(text).split(" "):
+        while word:
+            if not line:
+                line, word = word[:width], word[width:]
+            elif len(line) + 1 + len(word) <= width:
+                line, word = line + " " + word, ""
+            else:
+                out.append(line)
+                line = ""
+    if line:
+        out.append(line)
+    return out[:lines], len(out) > lines
 
 
 # ---------------------------------------------------------------------------
@@ -317,22 +375,139 @@ def default_sources():
             "zxart": ZxartSource()}
 
 
-def fetch_picture(entry, timeout=PICTURE_REQUEST_TIMEOUT):
-    """The bytes of an entry's main picture as its source serves it, or None
-    when the source lists none. The requests are the ones the tabs' own
-    thumbnails make (zxnu_getit_pane.py, _zxdb_thumb_fetch in
+#: ZXDB's own record of an entry, as the app's parser reads it: id -> (when,
+#: detail). A sheet's thumbnail and the detail view ask for the same record,
+#: one after the other; it is asked for once.
+_ZXDB_ENTRIES = collections.OrderedDict()
+_ZXDB_ENTRIES_LOCK = threading.Lock()
+ZXDB_ENTRY_TTL = 600.0
+ZXDB_ENTRY_MAX = 128
+
+
+def _zxdb_entry(entry_id, timeout):
+    """GET /entries/<id> through zxdb_parse_game_detail (zxnu_zxdb_pane.py:
+    _zxdb_thumb_fetch, zxdb_on_row_selected), kept ten minutes."""
+    entry_id = str(entry_id or "")
+    now = time.monotonic()
+    with _ZXDB_ENTRIES_LOCK:
+        kept = _ZXDB_ENTRIES.get(entry_id)
+        if kept is not None and now - kept[0] < ZXDB_ENTRY_TTL:
+            return kept[1]
+    detail = api.zxdb_parse_game_detail(api.zxdb_fetch_json(
+        f"/entries/{urllib.parse.quote(entry_id)}", timeout=timeout))
+    with _ZXDB_ENTRIES_LOCK:
+        _ZXDB_ENTRIES[entry_id] = (now, detail)
+        _ZXDB_ENTRIES.move_to_end(entry_id)
+        while len(_ZXDB_ENTRIES) > ZXDB_ENTRY_MAX:
+            _ZXDB_ENTRIES.popitem(last=False)
+    return detail
+
+
+def _zxdb_pictures(detail):
+    """The addresses of a ZXDB entry's pictures, in the order the app's own
+    viewer shows them."""
+    shots = detail.get("screenshots") or []
+    if not shots and detail.get("screenshot_url"):
+        shots = [{"url": detail["screenshot_url"]}]
+    return [s["url"] for s in shots if isinstance(s, dict) and s.get("url")]
+
+
+def _zxart_detail(entry, timeout):
+    """zxArt's record of a production, the way its tab loads one
+    (zxnu_zxart_pane.py: _zxart_load_prod): the production, its releases
+    (for the pictures they add) and the names of its authors and groups,
+    which the list carries as numbers. Only the first request must answer:
+    without the others the pictures and the names are fewer."""
+    pid = urllib.parse.quote(str(entry.get("id") or ""))
+    found = (api.zxart_fetch_json(
+        f"/export:zxProd/language:{cfg._zxart_lang()}/filter:zxProdId={pid}",
+        timeout=timeout).get("responseData") or {}).get("zxProd") or []
+    prod = found[0] if found and isinstance(found[0], dict) else {}
+    pictures = [u for u in (prod.get("imagesUrls") or []) if u]
+    try:
+        releases = (api.zxart_fetch_json(
+            f"/action:filter/export:zxRelease/filter:zxProdId={pid}",
+            timeout=timeout).get("responseData") or {}).get("zxRelease") or []
+    except Exception:                   # noqa: BLE001 - fewer pictures
+        releases = []
+    for release in releases:
+        if isinstance(release, dict):
+            for key in ("inlays", "ads", "instructions"):
+                pictures.extend(u for u in (release.get(key) or []) if u)
+    names = {}
+    try:
+        rows = (api.zxart_fetch_json(
+            f"/export:author/filter:zxProdId={pid}/limit:200/",
+            timeout=timeout).get("responseData") or {}).get("author") or []
+        names = {int(a["id"]): str(a.get("title") or "")
+                 for a in rows if isinstance(a, dict) and a.get("id")}
+    except Exception:                   # noqa: BLE001 - one by one, below
+        pass
+    authors = []
+    for info in prod.get("authorsInfo") or []:
+        if isinstance(info, dict) and info.get("authorId"):
+            try:
+                key = int(info["authorId"])
+            except (TypeError, ValueError):
+                continue
+            authors.append(names.get(key)
+                           or api._zxart_resolve_author_name(key))
+    groups = api._zxart_resolve_group_names(prod.get("groupsIds") or [])
+    return {"title": prod.get("title"),
+            "author": ", ".join(n for n in [groups] + authors if n),
+            "date": prod.get("year"),
+            "description": prod.get("description"),
+            "pictures": list(dict.fromkeys(pictures))}
+
+
+def fetch_detail(entry, timeout=DETAIL_REQUEST_TIMEOUT):
+    """What the app's own detail view shows of an entry beyond its line of
+    the list, asked of its source the way the tab asks: a dict with some of
+    'title', 'author', 'category', 'size', 'date', 'version', 'description'
+    and 'pictures' (the addresses of its pictures; the first is the one
+    fetch_picture gives). A key left out, or empty, is one the source says
+    nothing new about: the service keeps the list's own value.
+
+    * GetIt: GET /nx/<id>/f/ (getit_parse_detail): DESC, VER, DATE, and one
+      picture, the one its address is made from.
+    * ZXDB: GET /entries/<id> (zxdb_parse_game_detail): the description or
+      the remarks, the whole genre, every screen and inlay.
+    * zxArt: see _zxart_detail.
+
+    Raises what the request raises."""
+    source, entry_id = entry.get("source"), str(entry.get("id") or "")
+    if source == "getit":
+        d = api.getit_parse_detail(api.getit_fetch(
+            f"/nx/{urllib.parse.quote(entry_id)}/f/", timeout=timeout))
+        url = entry.get("picture_url")
+        return {"title": d.get("TITL"), "author": d.get("AUTH"),
+                "size": d.get("FSIZ"), "date": d.get("DATE"),
+                "version": d.get("VER"), "description": d.get("DESC"),
+                "pictures": [url] if url else []}
+    if source == "zxdb":
+        d = _zxdb_entry(entry_id, timeout)
+        return {"title": d.get("title"),
+                "author": d.get("authors") or d.get("publishers"),
+                "category": d.get("genre"), "date": d.get("year"),
+                "description": d.get("description") or d.get("remarks"),
+                "pictures": _zxdb_pictures(d)}
+    if source == "zxart":
+        return _zxart_detail(entry, timeout)
+    return {}
+
+
+def fetch_picture(entry, url=None, timeout=PICTURE_REQUEST_TIMEOUT):
+    """The bytes of a picture of an entry as its source serves it: the one
+    at `url` (one of fetch_detail's), or with no `url` the entry's main
+    picture; None when the source lists none. The requests are the ones the
+    tabs' own thumbnails make (zxnu_getit_pane.py, _zxdb_thumb_fetch in
     zxnu_zxdb_pane.py, zxnu_zxart_pane.py). A ZXDB entry does not carry its
     picture's address: one more request (GET /entries/<id>) tells it, and
     whether there is one at all. Raises what the request raises."""
-    source, url = entry.get("source"), entry.get("picture_url")
+    source = entry.get("source")
+    url = url or entry.get("picture_url")
     if source == "zxdb" and not url:
-        detail = api.zxdb_parse_game_detail(api.zxdb_fetch_json(
-            f"/entries/{urllib.parse.quote(str(entry.get('id') or ''))}",
-            timeout=timeout))
-        shots = detail.get("screenshots") or []
-        if not shots and detail.get("screenshot_url"):
-            shots = [{"url": detail["screenshot_url"]}]
-        urls = [s["url"] for s in shots if isinstance(s, dict) and s.get("url")]
+        urls = _zxdb_pictures(_zxdb_entry(entry.get("id"), timeout))
         url = urls[0] if urls else None
     if not url:
         return None
@@ -367,6 +542,10 @@ class _Result:
         self.entries = []          # numbered: the index is the place here
         self.first_ok = None       # when the first source answered
         self.sheets = {}           # (page, n, pw, ph) -> _Sheet
+        self.items = {}            # entry number -> _Item
+        self.pics = {}             # (entry number, k, pw, ph) -> _Sheet
+        self.files = collections.OrderedDict()   # (number, k) -> file bytes
+        self.files_bytes = 0
 
     @property
     def complete(self):
@@ -374,30 +553,51 @@ class _Result:
 
 
 class _Picture:
-    """One entry's thumbnail at one size. `state` goes from 'queued' to
-    'fetching' to 'ok' (rgb holds it) or 'none' (why says why not)."""
+    """Picture `k` of the entry numbered `index`, at one size. `url` is its
+    address, or None for the entry's main picture (the fetcher finds it).
+    `state` goes from 'queued' to 'fetching' to 'ok' (rgb holds it) or
+    'none' (why says why not; `failed` when it should have been there)."""
 
-    __slots__ = ("result", "entry", "pw", "ph", "state", "rgb", "why",
-                 "started")
+    __slots__ = ("result", "entry", "index", "k", "url", "pw", "ph", "state",
+                 "rgb", "why", "failed", "started")
 
-    def __init__(self, result, entry, pw, ph):
-        self.result, self.entry, self.pw, self.ph = result, entry, pw, ph
+    def __init__(self, result, entry, index, pw, ph, k=0, url=None):
+        self.result, self.entry, self.index = result, entry, index
+        self.k, self.url, self.pw, self.ph = k, url, pw, ph
         self.state, self.rgb, self.why, self.started = "queued", None, "", 0.0
+        self.failed = False
 
     @property
     def settled(self):
         return self.state in ("ok", "none")
 
+    def missing(self, why, failed=True):
+        self.state, self.why, self.failed = "none", why, failed
+
 
 class _Sheet:
     """The pictures of one page of a result at one size: one _Picture a
-    cell, then `made` (zxnu_nextpic.make_sheet's) once all are settled."""
+    cell, then `made` (zxnu_nextpic.make_sheet's) once all are settled.
+    With `single`, one picture by itself (make_picture's), for /u/pic."""
 
-    def __init__(self, pw, ph, pictures, now):
+    def __init__(self, pw, ph, pictures, now, single=False):
         self.pw, self.ph, self.pictures = pw, ph, pictures
+        self.single = single
         self.made = None
         self.error = ""            # why it could not be made
+        self.told = False          # its failed pictures were handed out
         self.last_used = now
+
+
+class _Item:
+    """The detail of one entry: 'pending' while its source is asked, then
+    'ok' (detail holds it) or 'failed' (why says why)."""
+
+    def __init__(self, entry, now):
+        self.entry = entry
+        self.state, self.detail, self.why = "pending", None, ""
+        self.started = self.ended = now
+        self.told = False          # its failure was handed out
 
 
 class BrowseService:
@@ -405,9 +605,11 @@ class BrowseService:
     routes. `sources` maps a name of SOURCE_CODES to an object with
     latest(), random() and search(q), or to a callable taking (mode, q);
     each returns a list of dicts (see clean_entry). The default is the real
-    GetIt, ZXDB and zxArt. `pictures` is a callable taking an entry and
-    returning the bytes of its picture file, or None when it has none; the
-    default is fetch_picture."""
+    GetIt, ZXDB and zxArt. `pictures` is a callable taking an entry, and
+    for another picture than its main one the picture's address too, and
+    returning the bytes of the picture file, or None when there is none;
+    the default is fetch_picture. `details` is a callable taking an entry
+    and returning its detail (see fetch_detail, the default)."""
 
     MAX_RESULTS = 8            # results held; the least recently used goes
     RESULT_TTL = 600.0         # seconds a result outlives its last use
@@ -418,9 +620,15 @@ class BrowseService:
     PICTURE_WORKERS = 4        # pictures fetched at the same time
     PICTURE_TIMEOUT = 10.0     # a picture this late is flagged as missing
     MAX_SHEETS = 12            # sheets held for one result; the least used goes
+    ITEM_TIMEOUT = 20.0        # a detail this late has failed
+    ITEM_RETRY = 5.0           # a failed detail is asked for again after this
+    MAX_PICTURES = 12          # single pictures held for one result
+    FILES_BYTES = 4 << 20      # picture files kept for one result, so that a
+    #                            picture asked at another size is not fetched
+    #                            again (the thumbnail, then the detail view's)
 
     def __init__(self, sources=None, clock=time.monotonic, first_token=None,
-                 pictures=None):
+                 pictures=None, details=None):
         sources = default_sources() if sources is None else dict(sources)
         unknown = sorted(set(sources) - set(SOURCE_CODES))
         if unknown:
@@ -432,6 +640,7 @@ class BrowseService:
         self._token = (int(first_token) - 1 if first_token
                        else random.randrange(0xFFFF))
         self._pictures = pictures
+        self._details = details
         self._queue = collections.deque()      # _Picture waiting for a worker
         self._fetching = []                    # _Picture being fetched
 
@@ -697,10 +906,9 @@ class BrowseService:
             return sheet
         pictures = list(sheet.pictures) if sheet is not None else []
         for entry in entries[len(pictures):]:
-            picture = _Picture(result, entry, pw, ph)
+            picture = _Picture(result, entry, first + len(pictures), pw, ph)
             if entry["has_picture"] is False:
-                picture.state = "none"
-                picture.why = "the source lists no picture"
+                picture.missing("the source lists no picture", failed=False)
             else:
                 self._queue.append(picture)
             pictures.append(picture)
@@ -727,12 +935,11 @@ class BrowseService:
         for picture in [p for p in self._fetching
                         if now - p.started >= self.PICTURE_TIMEOUT]:
             self._fetching.remove(picture)
-            picture.state = "none"
-            picture.why = f"no picture after {self.PICTURE_TIMEOUT:g} s"
+            picture.missing(f"no picture after {self.PICTURE_TIMEOUT:g} s")
         while self._queue and len(self._fetching) < self.PICTURE_WORKERS:
             picture = self._queue.popleft()
             if self._results.get(picture.result.token) is not picture.result:
-                picture.state, picture.why = "none", "the result is gone"
+                picture.missing("the result is gone", failed=False)
                 continue
             picture.state, picture.started = "fetching", now
             self._fetching.append(picture)
@@ -740,11 +947,18 @@ class BrowseService:
                              daemon=True, name="zxnu-browse-picture").start()
 
     def _picture_work(self, picture):
-        rgb, why = None, ""
+        result, key = picture.result, (picture.index, picture.k)
+        with self._cond:
+            data = result.files.get(key)        # fetched for another size
+        rgb, why, failed, fetched = None, "", True, None
         try:
-            data = (self._pictures or fetch_picture)(dict(picture.entry))
+            if data is None:
+                fetch = self._pictures or fetch_picture
+                data = fetched = (fetch(dict(picture.entry))
+                                  if picture.url is None
+                                  else fetch(dict(picture.entry), picture.url))
             if not data:
-                why = "the source lists no picture"
+                why, failed = "the source lists no picture", False
             else:
                 rgb = nextpic.thumbnail(data, picture.pw, picture.ph)
                 if rgb is None:
@@ -754,10 +968,25 @@ class BrowseService:
         with self._cond:
             if picture.state == "fetching":     # else it was given up on
                 self._fetching.remove(picture)
-                picture.rgb, picture.why = rgb, why
-                picture.state = "none" if rgb is None else "ok"
+                if rgb is None:
+                    picture.missing(why, failed)
+                else:
+                    picture.rgb, picture.state = rgb, "ok"
+                    if fetched:
+                        self._keep_file(result, key, fetched)
             self._pump()
             self._cond.notify_all()
+
+    def _keep_file(self, result, key, data):
+        """Keep a picture's file with its result, the oldest going when the
+        result holds FILES_BYTES; a file a quarter of that is not kept."""
+        if len(data) > self.FILES_BYTES // 4 or key in result.files:
+            return
+        result.files[key] = data
+        result.files_bytes += len(data)
+        while result.files_bytes > self.FILES_BYTES:
+            _key, old = result.files.popitem(last=False)
+            result.files_bytes -= len(old)
 
     def _sheet_work(self, sheet):
         with self._cond:
@@ -769,12 +998,32 @@ class BrowseService:
             thumbs = [p.rgb for p in sheet.pictures]
         made, error = None, ""
         try:
-            made = nextpic.make_sheet(thumbs, sheet.pw, sheet.ph)
+            if sheet.single:
+                made = nextpic.make_picture(thumbs[0], sheet.pw, sheet.ph)
+            else:
+                made = nextpic.make_sheet(thumbs, sheet.pw, sheet.ph)
         except Exception as exc:        # noqa: BLE001 - said to who asks
             error = f"{type(exc).__name__}: {exc}"
         with self._cond:
             sheet.made, sheet.error = made, error
+            if sheet.single:            # its pixels are in `made` now
+                sheet.pictures[0].rgb = None
             self._cond.notify_all()
+
+    @staticmethod
+    def _untold(sheet, where):
+        """One line for the app's console naming the pictures of a finished
+        sheet that should have come and did not, in a list; an empty list
+        when there is none or when the line was handed out before. A
+        picture its source does not list is not named: nothing failed.
+        Call with the lock held."""
+        if sheet.told:
+            return []
+        sheet.told = True
+        lost = [f"{'' if sheet.single else f'cell {cell} '}"
+                f"({p.entry['source']} {p.entry['id']}: {p.why[:120]})"
+                for cell, p in enumerate(sheet.pictures) if p.failed]
+        return [f"{where}: no picture for " + ", ".join(lost)] if lost else []
 
     def prefetch(self, t, page=1, n=MAX_PAGE_ENTRIES, pw=SHEET_PW,
                  ph=SHEET_PH):
@@ -799,12 +1048,14 @@ class BrowseService:
 
         Returns {'t', 'state' ('complete' or 'pending'), 'page', 'pw', 'ph',
         'from', 'cells' (the entries on the page), 'fetched' (the pictures
-        settled so far), 'records' [{'cell', 'flags', 'length', 'why'}] and
-        'body', the bytes /u/sheet answers}. Pending, the body is a header
-        alone and there is no record: ask again. Complete, there is a
-        record for each cell from `first` on; a cell whose entry has no
-        picture, or whose picture did not come, is flagged and its `why`
-        says so.
+        settled so far), 'records' [{'cell', 'flags', 'length', 'why'}],
+        'new_errors' and 'body', the bytes /u/sheet answers}. Pending, the
+        body is a header alone and there is no record: ask again. Complete,
+        there is a record for each cell from `first` on; a cell whose entry
+        has no picture, or whose picture did not come, is flagged and its
+        `why` says so. `new_errors` is one line naming the pictures that
+        could not be fetched, the first time a finished sheet is handed
+        out; an empty list every other time.
 
         The page is the one /u/list numbers (`page`, `n`), as the lists
         handed out so far know it. The work starts with the first call (or
@@ -819,14 +1070,7 @@ class BrowseService:
         lowers that, 0 never waits. Raises BrowseError (400, 410)."""
         page, n, pw, ph, first = self._sheet_args(page, n, pw, ph, first)
         with self._cond:
-            started = self._clock()
-            self._forget_old(started)
-            result = self._results.get(t) if isinstance(t, int) else None
-            if result is None:
-                raise BrowseError(410, "result expired")
-            result.last_used = started
-            limit = started + (self.HOLD_FIRST if hold is None else min(
-                self.HOLD_FIRST, max(0.0, float(hold))))
+            result, limit = self._held(t, hold)
             while True:
                 sheet = self._sheet_for(result, page, n, pw, ph)
                 now = self._clock()
@@ -841,12 +1085,14 @@ class BrowseService:
                    "pw": pw, "ph": ph, "from": first,
                    "cells": len(sheet.pictures),
                    "fetched": sum(1 for p in sheet.pictures if p.settled),
-                   "records": []}
+                   "records": [], "new_errors": []}
             if sheet.made is None:
                 out["body"] = nextpic.pending_bytes(
                     result.token, page, pw, ph, first, len(sheet.pictures))
                 return out
             out["state"] = "complete"
+            out["new_errors"] = self._untold(
+                sheet, f"t={result.token} page {page}")
             out["records"] = [
                 {"cell": cell, "flags": flags, "length": len(pixels),
                  "why": sheet.pictures[cell].why}
@@ -871,3 +1117,290 @@ class BrowseService:
                 "coded": bool(r["flags"] & nextpic.FLAG_CODED),
                 "why": r["why"],
             } for r in got["records"]]}
+
+    def _held(self, t, hold):
+        """The result `t`, marked as used, and the time until which a call
+        may wait for its answer: HOLD_FIRST seconds, or `hold` when that is
+        less (0 never waits). 410 for a `t` nobody holds. Call with the
+        lock held."""
+        started = self._clock()
+        self._forget_old(started)
+        result = self._results.get(t) if isinstance(t, int) else None
+        if result is None:
+            raise BrowseError(410, "result expired")
+        result.last_used = started
+        return result, started + (self.HOLD_FIRST if hold is None else min(
+            self.HOLD_FIRST, max(0.0, float(hold))))
+
+    # ---- one entry: its detail, and one of its pictures by itself -----
+    @staticmethod
+    def _index(result, i):
+        try:
+            i = int(i)
+        except (TypeError, ValueError):
+            raise BrowseError(400, "bad i (want a whole number)") from None
+        if not 0 <= i < min(len(result.entries), 0x10000):
+            raise BrowseError(
+                400, f"bad i (the result has {len(result.entries)} entries)")
+        return i
+
+    @staticmethod
+    def _detail_of(entry, raw):
+        """An entry's detail with every key: what the source said (see
+        fetch_detail), and the list's own value where it said nothing."""
+        raw = raw if isinstance(raw, dict) else {}
+
+        def text(key, kept=""):
+            value = raw.get(key)
+            value = "" if value is None else " ".join(str(value).split())
+            return value or str(kept or "")
+
+        pictures = raw.get("pictures")
+        if pictures is None:
+            pictures = [entry.get("picture_url")]
+        return {"title": text("title", entry["title"]),
+                "author": text("author", entry["author"]),
+                "category": text("category", entry["category"]),
+                "size": text("size", entry["size"]),
+                "date": text("date", entry["year"]),
+                "version": text("version"),
+                "description": plain_text(raw.get("description")),
+                "pictures": [str(u) for u in pictures if u][:255]}
+
+    def _item_for(self, result, i):
+        """The detail of entry `i` of `result`, its source asked when it
+        was not yet, or when it failed ITEM_RETRY seconds ago or more. One
+        that has not answered after ITEM_TIMEOUT seconds has failed. Call
+        with the lock held."""
+        now = time.monotonic()
+        item = result.items.get(i)
+        if (item is not None and item.state == "pending"
+                and now - item.started >= self.ITEM_TIMEOUT):
+            item.state, item.ended = "failed", now
+            item.why = f"no answer after {self.ITEM_TIMEOUT:g} s"
+        if item is None or (item.state == "failed"
+                            and now - item.ended >= self.ITEM_RETRY):
+            item = result.items[i] = _Item(result.entries[i], now)
+            threading.Thread(target=self._item_work, args=(item,),
+                             daemon=True, name="zxnu-browse-item").start()
+        return item
+
+    def _item_work(self, item):
+        detail, why = None, ""
+        try:
+            detail = self._detail_of(
+                item.entry, (self._details or fetch_detail)(dict(item.entry)))
+        except Exception as exc:        # noqa: BLE001 - a failed question is
+            why = f"{type(exc).__name__}: {exc}"     # never read as an answer
+        with self._cond:
+            if item.state == "pending":         # else it was given up on
+                item.detail, item.why = detail, why
+                item.state = "failed" if detail is None else "ok"
+                item.ended = time.monotonic()
+            self._cond.notify_all()
+
+    @staticmethod
+    def _item_failed(result, i, item):
+        """The refusal for a detail its source did not give: a 502 that
+        names the source, with a line for the console the first time."""
+        entry = item.entry
+        log = "" if item.told else (
+            f"t={result.token} entry {i}: {entry['source']} {entry['id']} "
+            f"gave no detail ({item.why[:200]})")
+        item.told = True
+        return BrowseError(
+            502, f"{SOURCE_LABELS[entry['source']]} did not answer for this "
+                 f"entry ({item.why[:120]})", log)
+
+    def item(self, t, i, hold=None):
+        """What the detail view shows of entry `i` of the result `t` (its
+        number in the result, from 0): the list's line, and what its source
+        says more when asked for that entry alone (see fetch_detail).
+
+        Returns {'t', 'i', 'state' ('complete' or 'pending'), 'source',
+        'id', 'title', 'author', 'category', 'size', 'date', 'version',
+        'rating', 'picture', 'pictures' (how many picture() can give),
+        'download', 'description' (the source's text, tags dropped),
+        'lines' (it, folded and wrapped for the Next: MAX_LINES lines of 44
+        characters at most), 'cut' (whether there was more) and 'body', the
+        bytes /u/item answers}. Pending, the body is a header alone: ask
+        again.
+
+        The source is asked by the first call, in the background, and its
+        answer is kept while the result lives. The call waits for it
+        HOLD_FIRST seconds at most; `hold` lowers that, 0 never waits.
+        Raises BrowseError: 400 (an `i` the result does not have), 410, and
+        502 when the source did not answer (it is asked again by a call
+        made ITEM_RETRY seconds later or more)."""
+        with self._cond:
+            result, limit = self._held(t, hold)
+            i = self._index(result, i)
+            while True:
+                item = self._item_for(result, i)
+                now = self._clock()
+                if item.state != "pending" or now >= limit:
+                    break
+                self._cond.wait(max(0.01, min(0.5, limit - now)))
+            result.last_used = self._clock()
+            if item.state == "failed":
+                raise self._item_failed(result, i, item)
+            entry, done = item.entry, item.state == "ok"
+            detail = item.detail if done else self._detail_of(
+                entry, {"pictures": []})
+            lines, cut = wrap_text(detail["description"])
+            out = {"t": result.token, "i": i,
+                   "state": "complete" if done else "pending",
+                   "source": entry["source"], "id": entry["id"],
+                   "title": detail["title"], "author": detail["author"],
+                   "category": detail["category"], "size": detail["size"],
+                   "date": detail["date"], "version": detail["version"],
+                   "rating": entry["rating"],
+                   "picture": (bool(detail["pictures"]) if done
+                               else bool(entry["has_picture"])),
+                   "pictures": len(detail["pictures"]),
+                   "download": download_offered(entry["source"]),
+                   "description": detail["description"],
+                   "lines": lines, "cut": cut}
+            out["body"] = self._item_bytes(out)
+            return out
+
+    @staticmethod
+    def _item_bytes(out):
+        """The compact body: a 16-byte header, then, unless it is pending,
+        128 bytes of fields and a 45-byte record for each line."""
+        pending = out["state"] != "complete"
+        flags = ((FLAG_PICTURE if out["picture"] else 0)
+                 | (FLAG_DOWNLOAD if out["download"] else 0)
+                 | (FLAG_CUT if out["cut"] else 0))
+        body = bytearray(ITEM_MAGIC)
+        body += bytes((ITEM_VERSION, 1 if pending else 0, flags,
+                       SOURCE_CODES[out["source"]],
+                       NO_RATING if out["rating"] is None else out["rating"],
+                       out["pictures"], len(out["lines"]), LINE_LEN))
+        body += out["t"].to_bytes(2, "little") + out["i"].to_bytes(2, "little")
+        body += bytes(2)
+        if pending:
+            return bytes(body)
+        body += _field(out["title"], TITLE_LEN)
+        body += _field(out["author"], AUTHOR_LEN)
+        body += _field(out["category"], ITEM_CATEGORY_LEN)
+        body += _field(out["size"], SIZE_LEN)
+        body += _field(out["date"], ITEM_DATE_LEN)
+        body += _field(out["version"], ITEM_VERSION_LEN)
+        for line in out["lines"]:       # folded already: not to fold twice
+            raw = line.encode("latin-1", "replace")
+            body += raw + bytes(LINE_LEN - len(raw))
+        return bytes(body)
+
+    @staticmethod
+    def item_json(got):
+        """What item() returned as the dict the route sends with &json=1."""
+        out = {"ok": True}
+        out.update((k, v) for k, v in got.items() if k != "body")
+        out["bytes"] = len(got["body"])
+        return out
+
+    def _pic_for(self, result, i, k, pw, ph, item):
+        """Picture `k` of entry `i` at that size, started when it was not
+        yet. Call with the lock held, the entry's detail known."""
+        now = self._clock()
+        key = (i, k, pw, ph)
+        job = result.pics.get(key)
+        if job is not None:
+            job.last_used = now
+            return job
+        picture = _Picture(result, item.entry, i, pw, ph, k,
+                           item.detail["pictures"][k])
+        self._queue.append(picture)
+        job = result.pics[key] = _Sheet(pw, ph, [picture], now, single=True)
+        while len(result.pics) > self.MAX_PICTURES:
+            del result.pics[min(
+                (old for old in result.pics if old != key),
+                key=lambda old: result.pics[old].last_used)]
+        self._pump()
+        threading.Thread(target=self._sheet_work, args=(job,), daemon=True,
+                         name="zxnu-browse-pic").start()
+        return job
+
+    def picture(self, t, i, k=0, pw=PIC_PW, ph=PIC_PH, hold=None):
+        """Picture `k` of entry `i` of the result `t`, scaled to fit `pw`
+        by `ph` (up to 256 by 192), with a palette of its own. `k` counts
+        from 0 and stays under the 'pictures' item() gives; picture 0 is
+        the one a sheet's thumbnail is made from.
+
+        Returns {'t', 'i', 'k', 'state' ('complete' or 'pending'), 'pw',
+        'ph', 'flags', 'length', 'why', 'new_errors' and 'body', the bytes
+        /u/pic answers: a sheet of one cell}. Pending, the body is a header
+        alone: ask again. A picture that did not come is a record flagged
+        as a sheet's is, and `new_errors` names it once.
+
+        The entry's detail is needed first (it lists the pictures), and is
+        asked for as item() asks; then the picture is fetched, unless a
+        sheet or another size already fetched its file. The answer is kept
+        with the result (MAX_PICTURES of them). The call waits HOLD_FIRST
+        seconds at most; `hold` lowers that, 0 never waits. Raises
+        BrowseError: 400 (an `i` or a `k` that is not there), 410, 502."""
+        try:
+            k, pw, ph = int(k), int(pw), int(ph)
+        except (TypeError, ValueError):
+            raise BrowseError(400, "a picture's numbers must be whole") from None
+        if not 0 <= k <= 255:
+            raise BrowseError(400, "bad k (want 0..255)")
+        if not nextpic.MIN_W <= pw <= nextpic.PIC_MAX_W:
+            raise BrowseError(
+                400, f"bad pw (want {nextpic.MIN_W}..{nextpic.PIC_MAX_W})")
+        if not nextpic.MIN_H <= ph <= nextpic.PIC_MAX_H:
+            raise BrowseError(
+                400, f"bad ph (want {nextpic.MIN_H}..{nextpic.PIC_MAX_H})")
+        with self._cond:
+            result, limit = self._held(t, hold)
+            i = self._index(result, i)
+            while True:
+                item, job = self._item_for(result, i), None
+                if item.state == "failed":
+                    break
+                if item.state == "ok":
+                    count = len(item.detail["pictures"])
+                    if k >= count:
+                        raise BrowseError(400, "bad k (the entry has "
+                                          f"{count} picture(s))")
+                    job = self._pic_for(result, i, k, pw, ph, item)
+                    if job.made is not None or job.error:
+                        break
+                now = self._clock()
+                if now >= limit:
+                    break
+                self._cond.wait(max(0.01, min(0.5, limit - now)))
+            result.last_used = self._clock()
+            if item.state == "failed":
+                raise self._item_failed(result, i, item)
+            if job is not None and job.error:
+                raise RuntimeError("the picture could not be made: "
+                                   + job.error)
+            out = {"t": result.token, "i": i, "k": k, "state": "pending",
+                   "pw": pw, "ph": ph, "flags": 0, "length": 0, "why": "",
+                   "new_errors": []}
+            if job is None or job.made is None:
+                out["body"] = nextpic.picture_pending_bytes(
+                    result.token, pw, ph)
+                return out
+            flags, pixels = job.made["cells"][0]
+            out.update(state="complete", flags=flags, length=len(pixels),
+                       why=job.pictures[0].why,
+                       new_errors=self._untold(
+                           job, f"t={result.token} entry {i} picture {k}"))
+            out["body"] = nextpic.picture_bytes(job.made, result.token)
+            return out
+
+    @staticmethod
+    def picture_json(got):
+        """What picture() returned as the dict the route sends with
+        &json=1: the same facts, without the palette and the pixels."""
+        return {"ok": True, "state": got["state"], "t": got["t"],
+                "i": got["i"], "k": got["k"], "pw": got["pw"],
+                "ph": got["ph"], "flags": got["flags"],
+                "length": got["length"], "bytes": len(got["body"]),
+                "picture": (got["state"] == "complete"
+                            and not got["flags"] & nextpic.FLAG_NO_PICTURE),
+                "coded": bool(got["flags"] & nextpic.FLAG_CODED),
+                "why": got["why"]}

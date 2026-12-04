@@ -145,49 +145,84 @@ def picture_file(entry_id):
     return bytes(held.data())
 
 
-class FakePictures:
-    """The pictures, as a callable (entry) like zxnu_browse.fetch_picture: a
-    PNG of the entry's own colour. An id in `none` has no picture (None), one
-    in `fail` raises, one in `junk` is not a picture; an id in `slow` waits
-    for `gate` first (every id does when `slow` is None); `delay` is slept by
-    all. `calls` lists the ids asked for, `most` is the most asked at once."""
+def pic_url(entry_id, k=0):
+    """The address the fake details give picture k of an entry."""
+    return f"pic://{entry_id}/{k}"
 
-    def __init__(self, none=(), fail=(), junk=(), slow=(), gate=None, delay=0.0):
+
+class FakePictures:
+    """The pictures, as a callable (entry[, url]) like
+    zxnu_browse.fetch_picture: a PNG of one colour, the entry's own for its
+    main picture (no url, or pic_url(id, 0)) and the url's own for any other.
+    `files` maps a url to the bytes to give in its place. An id or a url in
+    `none` has no picture (None), one in `fail` raises, one in `junk` is not a
+    picture; one in `slow` waits for `gate` first (everything does when `slow`
+    is None); `delay` is slept by all. `calls` lists the ids asked for, `urls`
+    the urls (None for a main picture), `most` is the most asked at once."""
+
+    def __init__(self, none=(), fail=(), junk=(), slow=(), gate=None, delay=0.0, files=None):
         self.none, self.fail, self.junk, self.slow = none, fail, junk, slow
-        self.gate, self.delay = gate, delay
-        self.calls, self.entries = [], []
+        self.gate, self.delay, self.files = gate, delay, files or {}
+        self.calls, self.urls, self.entries = [], [], []
         self.active = self.most = 0
         self.lock = threading.Lock()
 
-    def __call__(self, entry):
+    def __call__(self, entry, url=None):
+        key = entry["id"] if url in (None, pic_url(entry["id"])) else url
         with self.lock:
             self.calls.append(entry["id"])
+            self.urls.append(url)
             self.entries.append(entry)
             self.active += 1
             self.most = max(self.most, self.active)
         try:
-            if self.gate is not None and (self.slow is None or entry["id"] in self.slow):
+            if self.gate is not None and (self.slow is None or key in self.slow):
                 self.gate.wait(30)
             if self.delay:
                 time.sleep(self.delay)
-            if entry["id"] in self.fail:
+            if key in self.fail:
                 raise OSError("HTTP Error 404: Not Found")
-            if entry["id"] in self.none:
+            if key in self.none:
                 return None
-            if entry["id"] in self.junk:
+            if key in self.junk:
                 return b"<html>not a picture</html>"
-            return picture_file(entry["id"])
+            return self.files.get(key) or picture_file(key)
         finally:
             with self.lock:
                 self.active -= 1
 
 
-# No service of this file reaches the network for a picture: one made without
-# a fetcher of its own gets this one. The real fetch_picture is kept for the
-# phase that checks its requests (with zxnu_api faked).
+class FakeDetails:
+    """The details, as a callable (entry) like zxnu_browse.fetch_detail: what
+    `table` holds for the entry's id, else a one-line description and one
+    picture. An id in `fail` raises; one in `slow` waits for `gate` first.
+    `calls` lists the ids asked for."""
+
+    def __init__(self, table=None, fail=(), slow=(), gate=None):
+        self.table, self.fail, self.slow, self.gate = table or {}, fail, slow, gate
+        self.calls = []
+
+    def __call__(self, entry):
+        self.calls.append(entry["id"])
+        if self.gate is not None and entry["id"] in self.slow:
+            self.gate.wait(30)
+        if entry["id"] in self.fail:
+            raise OSError("timed out")
+        if entry["id"] in self.table:
+            return dict(self.table[entry["id"]])
+        return {"description": f"All about {entry['title']}.", "pictures": [pic_url(entry["id"])]}
+
+
+# No service of this file reaches the network for a picture or a detail: one
+# made without a fetcher of its own gets these. The real fetch_picture and
+# fetch_detail are kept for the phase that checks their requests (with
+# zxnu_api faked).
 REAL_FETCH_PICTURE = zxnu_browse.fetch_picture
+REAL_FETCH_DETAIL = zxnu_browse.fetch_detail
 DEFAULT_PICTURES = FakePictures()
+DEFAULT_DETAILS = FakeDetails()
 zxnu_browse.fetch_picture = DEFAULT_PICTURES
+zxnu_browse.fetch_detail = DEFAULT_DETAILS
 
 
 # ---- the known catalogue: 13 GetIt + 8 ZXDB + 6 zxArt = 27 entries ----------
@@ -239,6 +274,7 @@ def make_service(**kw):
     src = {"getit": FakeSource(getit_entries()), "zxdb": FakeSource(zxdb_entries()),
            "zxart": FakeSource(zxart_entries())}
     kw.setdefault("pictures", FakePictures())
+    kw.setdefault("details", FakeDetails())
     return BrowseService(sources=src, first_token=kw.pop("first_token", 0x1234), **kw), src
 
 
@@ -316,7 +352,8 @@ def phase_hello_and_no_service():
         check("hello, JSON by the Accept header", st == 200 and json.loads(body)["protocol"] == 1)
         st, body, _ = http(P_MAIN, "/help")
         check("the help text names the routes",
-              b"/u/hello" in body and b"/u/list" in body and b"/u/sheet" in body)
+              all(route in body for route in (b"/u/hello", b"/u/list", b"/u/sheet", b"/u/item",
+                                              b"/u/pic")))
         st, body, _ = http(P_MAIN, "/u/nothing")
         check("an unknown /u/ path is a plain 404", st == 404, st)
     finally:
@@ -324,7 +361,8 @@ def phase_hello_and_no_service():
 
     bridge = start(P_NOSVC, None)
     try:
-        for path in ("/u/hello", "/u/list?mode=latest", "/u/list", "/u/sheet?t=1", "/u/sheet"):
+        for path in ("/u/hello", "/u/list?mode=latest", "/u/list", "/u/sheet?t=1", "/u/sheet",
+                     "/u/item?t=1&i=0", "/u/item", "/u/pic?t=1&i=0", "/u/pic"):
             st, body, _ = http(P_NOSVC, path)
             check(f"no service: {path} -> 501",
                   st == 501 and body == b"ERR this bridge has no catalogue service\n", (st, body))
@@ -780,7 +818,8 @@ def phase_sheet():
     page2 = ("g00012",) + tuple(e["id"] for e in zxdb_entries()) + ("606941", "z2", "z4")
     pics = FakePictures(fail=("g00005",), junk=("g00007",), none=("0000003",), slow=page2, gate=gate)
     service, _src = make_service(pictures=pics)
-    bridge = start(P_MAIN, service)
+    logs = []
+    bridge = start(P_MAIN, service, log=logs.append)
     try:
         st, body, _ = http(P_MAIN, "/u/sheet?t=4660")
         check("a sheet of a result nobody made: 410, like the list's",
@@ -798,8 +837,8 @@ def phase_sheet():
         check("the fetcher is handed the entry as the result holds it",
               all(set(e) >= {"source", "id", "title", "picture_url", "has_picture"}
                   for e in pics.entries) and pics.entries[0]["source"] == "getit")
-        check("the sheet is whole a moment later, with nobody having asked for it",
-              wait_until(lambda: service.sheet(t, hold=0)["state"] == "complete"))
+        check("the sheet is whole a moment later: a request that does not wait (w=0) gets it",
+              sheet_ready(P_MAIN, t))
         st, body, hd = http(P_MAIN, f"/u/sheet?t={t}&w=0")
         back = decode_sheet(body)
         # US, version 1, the sheet follows, 12 records, page 1, 64 x 48, from 0, 12 cells, t,
@@ -832,6 +871,12 @@ def phase_sheet():
               st == 200 and again == body and len(pics.calls) == 12, len(pics.calls))
         st, again, _ = http(P_MAIN, f"/u/sheet?t={t}&page=1&n=12&pw=64&ph=48&from=0&w=0")
         check("every parameter at its default value is the same sheet", again == body)
+        told = [ln for ln in logs if "/u/sheet: " in ln and "no picture for" in ln]
+        check("the bridge's log names the two pictures that could not be fetched, in one line, once",
+              len(told) == 1 and told[0].startswith(f"HTTP bridge: /u/sheet: t={t} page 1: no picture for ")
+              and "cell 5 (getit g00005: OSError: HTTP Error 404: Not Found)" in told[0]
+              and "cell 7 (getit g00007: not a picture (26 bytes))" in told[0]
+              and told[0].count("cell ") == 2, told)
 
         # ---- from= ----
         st, part, _ = http(P_MAIN, f"/u/sheet?t={t}&from=7&w=0")
@@ -887,6 +932,8 @@ def phase_sheet():
               and [r["flags"] for r in back2["records"]].count(0x80) == 1)
         check("page 1's sheet has not changed meanwhile",
               http(P_MAIN, f"/u/sheet?t={t}&w=0")[1] == body)
+        check("a picture its source does not list is no failure: page 2's sheet logs nothing",
+              len([ln for ln in logs if "no picture for" in ln]) == 1, logs)
 
         # ---- the last page, the JSON twin ----
         st, j3, hd = http(P_MAIN, f"/u/sheet?t={t}&page=3&json=1")
@@ -933,7 +980,10 @@ def phase_sheet():
               and all(len(r["pixels"]) == 32 * 24 for r in sback["records"] if r["picture"]),
               small[:16].hex())
         check("a sheet of another size is another sheet: page 1's is as it was",
-              http(P_MAIN, f"/u/sheet?t={t}&w=0")[1] == body and len(pics.calls) == before + 5)
+              http(P_MAIN, f"/u/sheet?t={t}&w=0")[1] == body)
+        check("the files page 1's sheet fetched are not fetched again for another size: "
+              "only the two that had not come are asked for once more",
+              sorted(pics.calls[before:]) == ["g00005", "g00007"], pics.calls[before:])
         st, big, _ = http(P_MAIN, f"/u/sheet?t={t}&pw=96&ph=72&page=3")
         check("the largest thumbnail, 96 x 72", st == 200 and big[6:8] == bytes((96, 72))
               and len(decode_sheet(big)["records"][0]["pixels"]) == 6912)
@@ -1169,8 +1219,488 @@ def phase_sheet_service():
         check("a service with no pictures: the list is served all the same", st == 200 and len(body) == 1168)
         st, body, _ = http(P_MAIN, "/u/sheet?t=4660")
         check("and /u/sheet is a 501", st == 501, (st, body))
+        check("and so are /u/item and /u/pic", http(P_MAIN, "/u/item?t=4660&i=0")[0] == 501
+              and http(P_MAIN, "/u/pic?t=4660&i=0")[0] == 501)
     finally:
         bridge.stop()
+
+
+SANTA_TEXT = ("Help Santa <b>deliver</b> every present before the sun comes up over the frozen "
+              f"north pole.<br>Caf{E_ACUTE} &amp; cake after.")
+SANTA_LINES = [b"Help Santa deliver every present before the",
+               b"sun comes up over the frozen north pole.",
+               b"Cafe & cake after."]
+LONG_TEXT = " ".join(f"word{k:03}" for k in range(80))        # 80 words of 7: five fit a line
+
+
+def item_fields(body):
+    """The six text fields of a /u/item body, as they are on the wire."""
+    cut, out = 16, []
+    for length in (48, 24, 24, 8, 12, 12):
+        out.append(body[cut:cut + length])
+        cut += length
+    return out
+
+
+def item_lines(body):
+    return [body[144 + 45 * k:144 + 45 * (k + 1)] for k in range((len(body) - 144) // 45)]
+
+
+def phase_wrapping():
+    print("=== a description: its tags dropped, wrapped at 44 for the Next ===")
+    wrap, plain = zxnu_browse.wrap_text, zxnu_browse.plain_text
+    check("tags are dropped, a break, a paragraph and a list item start a line, entities are decoded",
+          plain("a<br>b<BR/>c<p>d</p><ul><li>e &amp; f</li><li>g&nbsp;h</ul>&lt;i&gt;")
+          == f"a\nb\nc\nd\n- e & f\n- g{chr(0xA0)}h<i>", repr(plain("a<br>b<BR/>c<p>d</p><ul><li>e &amp; f</li><li>g&nbsp;h</ul>&lt;i&gt;")))
+    check("nothing is nothing", plain(None) == "" and plain("") == "" and wrap("") == ([], False)
+          and wrap(None) == ([], False) and wrap("   \n ") == ([], False))
+    check("a line of exactly 44 characters is one line", wrap("a" * 44) == (["a" * 44], False))
+    nine = " ".join(["abcd"] * 9)                       # 9 * 4 + 8 spaces = 44
+    check("nine words that make 44 with their spaces fit; a tenth starts a line",
+          wrap(nine) == ([nine], False) and wrap(nine + " abcd") == ([nine, "abcd"], False))
+    check("a line is cut at a space, and neither end keeps it",
+          wrap("Help Santa deliver every present before the sun comes up")
+          == (["Help Santa deliver every present before the", "sun comes up"], False))
+    check("a word longer than a line starts one and goes on across the next",
+          wrap("x " + "w" * 100 + " y") == (["x", "w" * 44, "w" * 44, "w" * 12 + " y"], False),
+          wrap("x " + "w" * 100 + " y"))
+    check("new lines and runs of spaces are one space",
+          wrap("one\n\ntwo \t three") == (["one two three"], False))
+    check("the text is folded to the ROM font before it is measured",
+          wrap(f"caf{E_ACUTE} {chr(0x2014)} {chr(0xA9)} {chr(0x416)}") == (["cafe - \x7f ?"], False))
+    ten = " ".join(["m" * 44] * 10)
+    check("ten lines are whole: not cut", wrap(ten) == (["m" * 44] * 10, False))
+    check("an eleventh is left out, and said to be", wrap(ten + " z") == (["m" * 44] * 10, True))
+    lines, cut = wrap(LONG_TEXT)
+    check("eighty words of seven: five a line, ten lines kept of sixteen",
+          cut and len(lines) == 10 and lines[0] == " ".join(f"word{k:03}" for k in range(5))
+          and lines[9] == " ".join(f"word{k:03}" for k in range(45, 50)), lines[:2])
+    check("no line is longer than 44, whatever the text",
+          all(len(ln) <= 44 for ln in lines) and all(len(ln) <= 44 for ln in wrap("q" * 999, lines=99)[0]))
+
+
+def item_service(**kw):
+    """A service whose details are the table below."""
+    table = {
+        "022dd3": {"title": "Santa & The Magic Wagon", "author": "Hi8Bytes - Julien Clauzel",
+                   "size": "364KB", "date": "2026-11-30", "version": "1.2.0",
+                   "description": SANTA_TEXT,
+                   "pictures": [pic_url("022dd3"), pic_url("022dd3", 1), pic_url("022dd3", "scr")]},
+        "aa0001": {"description": "", "pictures": [pic_url("aa0001"), pic_url("aa0001", "bad")]},
+        "aa0002": {"description": LONG_TEXT, "version": "v" * 20, "date": "2026-11-30T10:00:00"},
+        "0046485": {"category": "Arcade Game: Maze", "author": "Daleman, Somebody Else & Co Ltd",
+                    "description": "A maze.",
+                    "pictures": [pic_url("0046485", k) for k in range(3)]},
+        "0000001": {},
+        "606941": {"author": "Some Group, Some Coder", "description": "<p>Go.</p>",
+                   "pictures": [pic_url("606941")]},
+        "z1": {"pictures": []},
+    }
+    kw.setdefault("details", FakeDetails(table))
+    return make_service(**kw)[0]
+
+
+def phase_item():
+    print("=== /u/item: pending then whole, the fields, the lines, the 400s, a source that fails ===")
+    gate, never = threading.Event(), threading.Event()
+    service = item_service()
+    details = service._details
+    details.slow, details.gate, details.fail = ("022dd3",), gate, ("g00004",)
+    logs = []
+    bridge = start(P_MAIN, service, log=logs.append)
+    saved = (zxnu_config.ZX_NEXT_UNITE_ZXDB_ENABLE_DOWNLOAD_BUTTONS,
+             zxnu_config.ZX_NEXT_UNITE_ZXART_ENABLE_DOWNLOAD_BUTTONS)
+    try:
+        zxnu_config.ZX_NEXT_UNITE_ZXDB_ENABLE_DOWNLOAD_BUTTONS = False
+        zxnu_config.ZX_NEXT_UNITE_ZXART_ENABLE_DOWNLOAD_BUTTONS = False
+        st, body, _ = http(P_MAIN, "/u/item?t=4660&i=0")
+        check("an entry of a result nobody made: 410", st == 410 and body == b"ERR result expired\n",
+              (st, body))
+        t = int.from_bytes(http(P_MAIN, "/u/list?mode=latest")[1][10:12], "little")
+        check("the list alone asks no source for a detail", details.calls == [])
+
+        # ---- pending, then whole ----
+        t0 = time.monotonic()
+        st, pend, hd = http(P_MAIN, f"/u/item?t={t}&i=0&w=0")
+        took = time.monotonic() - t0
+        # UI, version 1, pending, flags (a picture, a download), GetIt, no rating, no picture
+        # counted yet, no line, lines of 45, t, i, zero.
+        check("the first ask starts on it and, with w=0, says pending at once: the header alone",
+              st == 200 and took < 0.7 and pend == bytes((0x55, 0x49, 1, 1, 0x03, 0, 255, 0, 0, 45,
+                                                          0x34, 0x12, 0, 0, 0, 0)),
+              (st, round(took, 2), pend.hex()))
+        check("pending: application/octet-stream, Content-Length 16",
+              hd.get("Content-Type") == "application/octet-stream" and hd.get("Content-Length") == "16")
+        j = json.loads(http(P_MAIN, f"/u/item?t={t}&i=0&w=0&json=1")[1])
+        check("pending, the JSON twin: the list's own line meanwhile",
+              j["ok"] and j["state"] == "pending" and j["title"] == "Santa & The Magic Wagon"
+              and j["lines"] == [] and j["pictures"] == 0 and j["bytes"] == 16, j)
+        t0 = time.monotonic()
+        st, again, _ = http(P_MAIN, f"/u/item?t={t}&i=0&w=1")
+        took = time.monotonic() - t0
+        check("w=1 waits a second for it, no more", st == 200 and again == pend and 0.8 <= took <= 2.0,
+              round(took, 2))
+        threading.Timer(0.3, gate.set).start()
+        t0 = time.monotonic()
+        st, body, hd = http(P_MAIN, f"/u/item?t={t}&i=0")
+        took = time.monotonic() - t0
+        check("without w the request waits for the source, and answers as soon as it has",
+              st == 200 and body[3] == 0 and took < 3.0, (st, round(took, 2)))
+        check("the source was asked once for all of that", details.calls == ["022dd3"], details.calls)
+
+        # ---- the body ----
+        # UI, version 1, the entry follows, a picture and a download, GetIt, no rating, 3 pictures,
+        # 3 lines of 45, t, i = 0, zero.
+        check("the header, byte for byte",
+              body[:16] == bytes((0x55, 0x49, 1, 0, 0x03, 0, 255, 3, 3, 45, 0x34, 0x12, 0, 0, 0, 0)),
+              body[:16].hex())
+        check("16 + 128 + 3 x 45 bytes, with a Content-Length",
+              len(body) == 16 + 128 + 135 and hd.get("Content-Length") == str(len(body)), len(body))
+        check("the six fields: title 48, author 24, category 24, size 8, date 12, version 12",
+              item_fields(body) == [field(b"Santa & The Magic Wagon", 48),
+                                    field(b"Hi8Bytes - Julien Clauz", 24), field(b"Game", 24),
+                                    field(b"364KB", 8), field(b"2026-11-30", 12), field(b"1.2.0", 12)],
+              item_fields(body))
+        check("the description: three lines of 45 bytes, wrapped at a space, tags dropped, folded",
+              item_lines(body) == [field(ln, 45) for ln in SANTA_LINES], item_lines(body))
+        check("asked again, with or without w: the same bytes, and the source is not asked twice",
+              http(P_MAIN, f"/u/item?t={t}&i=0&w=0")[1] == body
+              and http(P_MAIN, f"/u/item?t={t}&i=0")[1] == body and details.calls == ["022dd3"])
+        st, jb, hd = http(P_MAIN, f"/u/item?t={t}&i=0&json=1")
+        j = json.loads(jb)
+        check("JSON: the same facts, the description as the source wrote it and as the Next gets it",
+              st == 200 and hd.get("Content-Type", "").startswith("application/json") and j ==
+              {"ok": True, "t": t, "i": 0, "state": "complete", "source": "getit", "id": "022dd3",
+               "title": "Santa & The Magic Wagon", "author": "Hi8Bytes - Julien Clauzel",
+               "category": "Game", "size": "364KB", "date": "2026-11-30", "version": "1.2.0",
+               "rating": None, "picture": True, "pictures": 3, "download": True,
+               "description": "Help Santa deliver every present before the sun comes up over the "
+                              f"frozen north pole.\nCaf{E_ACUTE} & cake after.",
+               "lines": [ln.decode() for ln in SANTA_LINES], "cut": False, "bytes": 279}, j)
+
+        # ---- no description; a long one ----
+        st, body, _ = http(P_MAIN, f"/u/item?t={t}&i=1")
+        check("an entry with no description: the header and the fields, 144 bytes, no line",
+              st == 200 and len(body) == 144 and body[8] == 0 and body[4] == 0x03 and body[7] == 2
+              and body[12:14] == bytes((1, 0)), (st, len(body), body[:16].hex()))
+        check("its title is folded like the list's, its other fields are the list's own",
+              item_fields(body) == [field(ACCENTS_FOLDED, 48), field(b"Jose", 24), field(b"Demo", 24),
+                                    field(b"12KB", 8), bytes(12), bytes(12)], item_fields(body))
+        st, body, _ = http(P_MAIN, f"/u/item?t={t}&i=2")
+        lines = item_lines(body)
+        check("a long description: ten lines, bit 3 of the flags, 594 bytes in all",
+              st == 200 and len(body) == 594 and body[8] == 10 and body[4] == 0x0B and len(lines) == 10,
+              (st, len(body), body[:16].hex()))
+        check("each line is 44 characters at most and ends with a NUL; the words are whole",
+              all(ln[44] == 0 and b"\x00" not in ln.rstrip(b"\x00") for ln in lines)
+              and lines[0] == field(b"word000 word001 word002 word003 word004", 45)
+              and lines[9] == field(b"word045 word046 word047 word048 word049", 45), lines[:1] + lines[9:])
+        check("every field is cut to its length less one: version 12, date 12, title 48",
+              item_fields(body)[5] == b"v" * 11 + b"\x00" and item_fields(body)[4] == b"2026-11-30T\x00"
+              and item_fields(body)[0] == SIXTY[:47].encode() + b"\x00"
+              and item_fields(body)[2] == field(b"SysTool-long", 24), item_fields(body))
+        check("a detail that names no picture keeps the list's one", body[7] == 1 and body[4] & 1)
+
+        # ---- ZXDB and zxArt ----
+        st, body, _ = http(P_MAIN, f"/u/item?t={t}&i=13")
+        check("ZXDB: the category whole (the list cut it to 'Arcade'), three pictures, no download",
+              st == 200 and item_fields(body)[2] == field(b"Arcade Game: Maze", 24)
+              and body[4] == 0x01 and body[5] == 1 and body[7] == 3 and body[12:14] == bytes((13, 0)),
+              (item_fields(body)[2], body[:16].hex()))
+        check("ZXDB: the list's year is the date, the author is cut with no space left, no size, no version",
+              item_fields(body)[4] == field(b"2026", 12)
+              and item_fields(body)[1] == field(b"Daleman, Somebody Else", 24)
+              and item_fields(body)[3] == bytes(8) and item_fields(body)[5] == bytes(12),
+              item_fields(body))
+        check("ZXDB: its one line", item_lines(body) == [field(b"A maze.", 45)])
+        zxnu_config.ZX_NEXT_UNITE_ZXDB_ENABLE_DOWNLOAD_BUTTONS = True
+        check("the download flag follows the app's switch, read when asked, as the list's does",
+              http(P_MAIN, f"/u/item?t={t}&i=13&w=0")[1][4] == 0x03
+              and json.loads(http(P_MAIN, f"/u/item?t={t}&i=13&json=1")[1])["download"] is True)
+        zxnu_config.ZX_NEXT_UNITE_ZXDB_ENABLE_DOWNLOAD_BUTTONS = False
+        st, body, _ = http(P_MAIN, f"/u/item?t={t}&i=14")
+        check("ZXDB: a source that says nothing more leaves the list's line: no line, no picture",
+              st == 200 and len(body) == 144 and body[4] == 0x00 and body[7] == 0
+              and item_fields(body) == [field(b"ZXDB game 1", 48), field(b"Publisher", 24),
+                                        field(b"Adventure", 24), bytes(8), field(b"1985", 12), bytes(12)],
+              (body[:16].hex(), item_fields(body)))
+        st, body, _ = http(P_MAIN, f"/u/item?t={t}&i=21")
+        check("zxArt: the rating, the names the list did not have, a paragraph as a line",
+              st == 200 and body[5] == 2 and body[6] == 39 and body[7] == 1 and body[4] == 0x01
+              and item_fields(body)[1] == field(b"Some Group, Some Coder", 24)
+              and item_fields(body)[4] == field(b"2026", 12) and item_lines(body) == [field(b"Go.", 45)],
+              (body[:16].hex(), item_fields(body)))
+        st, body, _ = http(P_MAIN, f"/u/item?t={t}&i=25")
+        check("an entry with no picture: bit 0 clear, 0 pictures, rating 50",
+              st == 200 and body[4] == 0x00 and body[7] == 0 and body[6] == 50
+              and item_fields(body)[0] == field(b"No picture one", 48), body[:16].hex())
+        st, body, _ = http(P_MAIN, f"/u/item?t={t}&i=26")
+        check("the last entry of the result is there", st == 200 and body[12:14] == bytes((26, 0))
+              and item_fields(body)[0] == field(b"No picture two", 48))
+
+        # ---- 400 ----
+        for path, word in (("/u/item", "missing ?t="), ("/u/item?i=0", "missing ?t="),
+                           (f"/u/item?t={t}", "missing ?i="), ("/u/item?t=0&i=0", "bad t"),
+                           ("/u/item?t=65536&i=0", "bad t"), (f"/u/item?t={t}&i=x", "bad i"),
+                           (f"/u/item?t={t}&i=-1", "bad i"), (f"/u/item?t={t}&i=65536", "bad i"),
+                           (f"/u/item?t={t}&i=27", "the result has 27 entries"),
+                           (f"/u/item?t={t}&i=65535", "the result has 27 entries"),
+                           (f"/u/item?t={t}&i=0&w=7", "bad w"), (f"/u/item?t={t}&i=0&w=x", "bad w")):
+            st, body, _ = http(P_MAIN, path)
+            check(f"400: {path[:40]}", st == 400 and body.startswith(b"ERR ") and word.encode() in body,
+                  (st, body))
+        st, body, _ = http(P_MAIN, f"/u/item?t={t}&i=27&json=1")
+        check("400: the JSON error shape", st == 400 and json.loads(body) ==
+              {"ok": False, "error": "bad i (the result has 27 entries)", "status": 400}, body)
+        check("a bad number is refused before the result is looked for; an unknown t is a 410",
+              http(P_MAIN, "/u/item?t=999&i=x")[0] == 400 and http(P_MAIN, "/u/item?t=999&i=0")[0] == 410)
+
+        # ---- a source that fails, or never answers ----
+        st, body, _ = http(P_MAIN, f"/u/item?t={t}&i=4")
+        check("the source failed for this entry: 502 with the service's own line, never an empty entry",
+              st == 502 and body == b"ERR GetIt did not answer for this entry (OSError: timed out)\n",
+              (st, body))
+        st, body, _ = http(P_MAIN, f"/u/item?t={t}&i=4&json=1")
+        check("502, the JSON shape; and the source is not asked again at once",
+              st == 502 and json.loads(body)["status"] == 502 and details.calls.count("g00004") == 1,
+              (st, body, details.calls))
+        told = [ln for ln in logs if "gave no detail" in ln]
+        check("the bridge's log names the failure, once",
+              told == [f"HTTP bridge: /u/item: t={t} entry 4: getit g00004 gave no detail "
+                       "(OSError: timed out)"], told)
+        service.ITEM_RETRY = 0.0
+        details.fail = ()
+        st, body, _ = http(P_MAIN, f"/u/item?t={t}&i=4")
+        check("asked again later, the source is asked again; back, it answers",
+              st == 200 and details.calls.count("g00004") == 2
+              and item_lines(body) == [field(b"All about GetIt game 4.", 45)], (st, details.calls))
+        service.ITEM_TIMEOUT, service.ITEM_RETRY = 0.5, 30.0
+        details.slow, details.gate = ("g00005",), never
+        t0 = time.monotonic()
+        st, body, _ = http(P_MAIN, f"/u/item?t={t}&i=5")
+        took = time.monotonic() - t0
+        check("a source that has not answered in time has failed: 502, not a wait without end",
+              st == 502 and body == b"ERR GetIt did not answer for this entry (no answer after 0.5 s)\n"
+              and took < 3.0, (st, body, round(took, 2)))
+        never.set()
+        time.sleep(0.2)
+        check("its answer, when it comes at last, is not taken",
+              http(P_MAIN, f"/u/item?t={t}&i=5&w=0")[0] == 502 and details.calls.count("g00005") == 1)
+    finally:
+        (zxnu_config.ZX_NEXT_UNITE_ZXDB_ENABLE_DOWNLOAD_BUTTONS,
+         zxnu_config.ZX_NEXT_UNITE_ZXART_ENABLE_DOWNLOAD_BUTTONS) = saved
+        gate.set()
+        never.set()
+        bridge.stop()
+
+    # The service's own item(): a use of the result, and gone with it.
+    clock = Clock()
+    service = item_service(clock=clock)
+    t = service.query("latest")["t"]
+    got = service.item(t, 0)
+    check("item() returns the facts and the body", got["state"] == "complete" and got["i"] == 0
+          and got["pictures"] == 3 and got["lines"] == [ln.decode() for ln in SANTA_LINES]
+          and len(got["body"]) == 279 and service.item_json(got)["bytes"] == 279)
+    for bad in (27, -1, "x", None):
+        try:
+            service.item(t, bad)
+            check(f"item(t, {bad!r}) is refused", False)
+        except BrowseError as ex:
+            check(f"item(t, {bad!r}) is refused with 400", ex.http_status == 400, ex)
+    clock.t += 599
+    service.item(t, 0, hold=0)
+    clock.t += 599
+    check("asking for an entry is a use of the result", service.query("", t=t)["t"] == t)
+    clock.t += 601
+    try:
+        service.item(t, 0)
+        check("601 s after its last use: 410", False)
+    except BrowseError as ex:
+        check("601 s after its last use: 410", ex.http_status == 410)
+
+
+def scr_file():
+    """A ZX Spectrum screen of 6912 bytes: no pixel set, BRIGHT red paper on the left half,
+    BRIGHT white on the right."""
+    return bytes(6144) + bytes((0x50 if k % 32 < 16 else 0x78) for k in range(768))
+
+
+def phase_pic():
+    print("=== /u/pic: one picture with a palette of its own, the sheet's format ===")
+    gate = threading.Event()
+    pics = FakePictures(files={pic_url("022dd3", "scr"): scr_file()}, fail=(pic_url("aa0001", "bad"),),
+                        slow=(pic_url("0046485", 2),), gate=gate)
+    service = item_service(pictures=pics)
+    details = service._details
+    details.fail = ("g00004",)
+    logs = []
+    bridge = start(P_MAIN, service, log=logs.append)
+    try:
+        st, body, _ = http(P_MAIN, "/u/pic?t=4660&i=0")
+        check("a picture of a result nobody made: 410", st == 410, (st, body))
+        t = int.from_bytes(http(P_MAIN, "/u/list?mode=latest")[1][10:12], "little")
+        check("the list's sheet is made (twelve pictures fetched)", sheet_ready(P_MAIN, t)
+              and len(pics.calls) == 12)
+
+        # ---- pending, then whole ----
+        st, pend, hd = http(P_MAIN, f"/u/pic?t={t}&i=0&w=0")
+        # US, version 1, pending, no record, page 0, 160 x 120, from 0, 1 entry, t, no palette.
+        check("the first ask, with w=0: pending, the sheet's header alone",
+              st == 200 and pend == bytes((0x55, 0x53, 1, 1, 0, 0, 160, 120, 0, 1, 0x34, 0x12, 0, 0, 0, 0))
+              and hd.get("Content-Length") == "16", (st, pend.hex()))
+        check("it started on the entry's detail, which lists its pictures",
+              wait_until(lambda: details.calls == ["022dd3"]), details.calls)
+        st, body, hd = http(P_MAIN, f"/u/pic?t={t}&i=0")
+        back = decode_sheet(body)
+        # US, version 1, the sheet follows, 1 record, page 0, 160 x 120, from 0, 1 entry, t, 512.
+        check("without w the request waits for it: the header, byte for byte",
+              st == 200 and body[:16] == bytes((0x55, 0x53, 1, 0, 1, 0, 160, 120, 0, 1, 0x34, 0x12,
+                                                0x00, 0x02, 0, 0)), (st, body[:16].hex()))
+        check("application/octet-stream with a Content-Length",
+              hd.get("Content-Type") == "application/octet-stream"
+              and hd.get("Content-Length") == str(len(body)))
+        rec = back["records"][0]
+        check("one record, cell 0, 160 x 120 pixels, and nothing after it",
+              len(back["records"]) == 1 and rec["cell"] == 0 and len(rec["pixels"]) == 160 * 120
+              and len(body) == 16 + 512 + 4 + rec["length"], (len(body), rec["length"]))
+        check("picture 0 is the picture the sheet's thumbnail is made from",
+              solid(back, rec) == colour_of("022dd3"), solid(back, rec))
+        pal = body[16:528]
+        check("a palette of its own under the sheet's two rules",
+              all(pal[2 * i] == i and pal[2 * i + 1] == (1 if i & 3 else 0) for i in RESERVED)
+              and 0xE3 not in pal[0::2])
+        check("the file the sheet fetched is not fetched again for the detail view",
+              pics.calls.count("022dd3") == 1 and len(pics.calls) == 12, pics.calls)
+        check("asked again: the same bytes", http(P_MAIN, f"/u/pic?t={t}&i=0&k=0&pw=160&ph=120&w=0")[1] == body)
+
+        # ---- the other pictures, the whole screen ----
+        st, body1, _ = http(P_MAIN, f"/u/pic?t={t}&i=0&k=1")
+        back1 = decode_sheet(body1)
+        check("picture 1 is another picture, fetched by its own address",
+              st == 200 and solid(back1, back1["records"][0]) == colour_of(pic_url("022dd3", 1))
+              and pics.urls[-1] == pic_url("022dd3", 1), (st, pics.urls[-1]))
+        st, big1, _ = http(P_MAIN, f"/u/pic?t={t}&i=0&k=1&pw=256&ph=192")
+        bback = decode_sheet(big1)
+        check("at 256 by 192 the width is written 0 in the header (the field is a byte)",
+              st == 200 and big1[:16] == bytes((0x55, 0x53, 1, 0, 1, 0, 0, 192, 0, 1, 0x34, 0x12,
+                                                0x00, 0x02, 0, 0)), big1[:16].hex())
+        check("and it is 256 x 192 = 49152 pixels of the same picture, fetched once for both sizes",
+              bback["pw"] == 256 and len(bback["records"][0]["pixels"]) == 49152
+              and solid(bback, bback["records"][0]) == colour_of(pic_url("022dd3", 1))
+              and pics.urls.count(pic_url("022dd3", 1)) == 1, pics.urls)
+        st, scr, _ = http(P_MAIN, f"/u/pic?t={t}&i=0&k=2&pw=256&ph=192")
+        sback = decode_sheet(scr)
+        px = sback["records"][0]["pixels"]
+        check("a Spectrum screen at 256 by 192 comes out pixel for pixel: a sharp edge at column 128",
+              st == 200 and len(px) == 49152
+              and all(sback["palette"][px[x * 192 + y]] == ((7, 0, 0) if x < 128 else (7, 7, 7))
+                      for x in range(256) for y in range(192)))
+        check("its two colours are two reserved entries", sorted(set(px)) == [0xE0, 0xFF], sorted(set(px)))
+        st, small, _ = http(P_MAIN, f"/u/pic?t={t}&i=0&k=2&pw=16&ph=16")
+        check("the smallest picture, 16 by 16", st == 200 and small[6:8] == bytes((16, 16))
+              and len(decode_sheet(small)["records"][0]["pixels"]) == 256)
+
+        # ---- pending while the picture is fetched ----
+        st, pend, _ = http(P_MAIN, f"/u/pic?t={t}&i=13&k=2&w=0")
+        check("another entry: pending while its detail is asked", st == 200 and pend[3] == 1 and len(pend) == 16)
+        check("then, asked again, pending while the picture itself is fetched",
+              wait_until(lambda: http(P_MAIN, f"/u/pic?t={t}&i=13&k=2&w=0")[1] == pend
+                         and pics.urls.count(pic_url("0046485", 2)) == 1)
+              and http(P_MAIN, f"/u/pic?t={t}&i=13&k=2&w=0")[1] == pend, pics.urls)
+        j = json.loads(http(P_MAIN, f"/u/pic?t={t}&i=13&k=2&w=0&json=1")[1])
+        check("pending, the JSON twin", j == {"ok": True, "state": "pending", "t": t, "i": 13, "k": 2,
+                                              "pw": 160, "ph": 120, "flags": 0, "length": 0, "bytes": 16,
+                                              "picture": False, "coded": False, "why": ""}, j)
+        threading.Timer(0.3, gate.set).start()
+        t0 = time.monotonic()
+        st, body, _ = http(P_MAIN, f"/u/pic?t={t}&i=13&k=2")
+        took = time.monotonic() - t0
+        back = decode_sheet(body)
+        check("whole as soon as it has come",
+              st == 200 and took < 3.0 and solid(back, back["records"][0]) == colour_of(pic_url("0046485", 2)),
+              (st, round(took, 2)))
+        j = json.loads(http(P_MAIN, f"/u/pic?t={t}&i=13&k=2&json=1")[1])
+        check("whole, the JSON twin", j == {"ok": True, "state": "complete", "t": t, "i": 13, "k": 2,
+                                            "pw": 160, "ph": 120, "flags": 1,
+                                            "length": back["records"][0]["length"], "bytes": len(body),
+                                            "picture": True, "coded": True, "why": ""}, j)
+
+        # ---- a picture that does not come ----
+        st, body, _ = http(P_MAIN, f"/u/pic?t={t}&i=1&k=1")
+        back = decode_sheet(body)
+        check("a picture that could not be fetched: a whole answer, its record flagged (bit 7, length 0)",
+              st == 200 and back["state"] == 0 and back["records"][0]["flags"] == 0x80
+              and back["records"][0]["length"] == 0 and len(body) == 16 + 512 + 4, (st, len(body)))
+        http(P_MAIN, f"/u/pic?t={t}&i=1&k=1&w=0")
+        told = [ln for ln in logs if "/u/pic: " in ln]
+        check("the bridge's log names it, once",
+              told == [f"HTTP bridge: /u/pic: t={t} entry 1 picture 1: no picture for "
+                       "(getit aa0001: OSError: HTTP Error 404: Not Found)"], told)
+        st, body, _ = http(P_MAIN, f"/u/pic?t={t}&i=4")
+        check("an entry whose source gave no detail: the detail's own 502",
+              st == 502 and body == b"ERR GetIt did not answer for this entry (OSError: timed out)\n",
+              (st, body))
+
+        # ---- 400 ----
+        for path, word in (("/u/pic", "missing ?t="), (f"/u/pic?t={t}", "missing ?i="),
+                           (f"/u/pic?t={t}&i=27", "the result has 27 entries"),
+                           (f"/u/pic?t={t}&i=0&k=3", "the entry has 3 picture(s)"),
+                           (f"/u/pic?t={t}&i=0&k=255", "the entry has 3 picture(s)"),
+                           (f"/u/pic?t={t}&i=25&k=0", "the entry has 0 picture(s)"),
+                           (f"/u/pic?t={t}&i=0&k=256", "bad k"), (f"/u/pic?t={t}&i=0&k=x", "bad k"),
+                           (f"/u/pic?t={t}&i=0&pw=15", "bad pw"), (f"/u/pic?t={t}&i=0&pw=257", "bad pw"),
+                           (f"/u/pic?t={t}&i=0&ph=15", "bad ph"), (f"/u/pic?t={t}&i=0&ph=193", "bad ph"),
+                           (f"/u/pic?t={t}&i=0&w=7", "bad w"), ("/u/pic?t=0&i=0", "bad t")):
+            st, body, _ = http(P_MAIN, path)
+            check(f"400: {path[:40]}", st == 400 and body.startswith(b"ERR ") and word.encode() in body,
+                  (st, body))
+        check("a bad number is refused before the result is looked for; an unknown t is a 410",
+              http(P_MAIN, "/u/pic?t=999&i=0&pw=5")[0] == 400 and http(P_MAIN, "/u/pic?t=999&i=0")[0] == 410)
+    finally:
+        gate.set()
+        bridge.stop()
+
+    # The service's own picture(): the refusals, the cap, the files kept.
+    service = item_service(pictures=FakePictures())
+    pics = service._pictures
+    t = service.query("latest")["t"]
+    got = service.picture(t, 13, 1)
+    check("picture() returns the facts and the body; with no sheet made, the file is fetched",
+          got["state"] == "complete" and (got["i"], got["k"], got["pw"], got["ph"]) == (13, 1, 160, 120)
+          and decode_sheet(got["body"])["count"] == 1 and pics.urls == [pic_url("0046485", 1)], pics.urls)
+    got0 = service.picture(t, 13, 0)
+    back = decode_sheet(got0["body"])
+    check("picture 0 asked before any sheet is the entry's main picture all the same",
+          solid(back, back["records"][0]) == colour_of("0046485"))
+    sheet = decode_sheet(service.sheet(t, 2)["body"])
+    check("and the sheet made after it shows that picture, without fetching it again",
+          solid(sheet, sheet["records"][1]) == colour_of("0046485") and pics.calls.count("0046485") == 2,
+          pics.calls)
+    for args, word in (((t, 13, 3), "3 picture(s)"), ((t, 13, 256), "bad k"), ((t, 13, -1), "bad k"),
+                       ((t, 13, 0, 15), "bad pw"), ((t, 13, 0, 257), "bad pw"),
+                       ((t, 13, 0, 160, 15), "bad ph"), ((t, 13, 0, 160, 193), "bad ph"),
+                       ((t, 27), "27 entries"), ((t, 0, "x"), "whole")):
+        try:
+            service.picture(*args)
+            check(f"picture{args[1:]} is refused", False)
+        except BrowseError as ex:
+            check(f"picture{args[1:]} is refused with 400", ex.http_status == 400 and word in str(ex), ex)
+    service.MAX_PICTURES = 2
+    first = service.picture(t, 0, 0)["body"]
+    service.picture(t, 0, 1)
+    service.picture(t, 0, 2)
+    check("never more single pictures than the cap for one result", len(service._results[t].pics) == 2)
+    before = len(pics.calls)
+    check("the one pushed out is made again when asked, the same bytes, from the file that was kept",
+          service.picture(t, 0, 0)["body"] == first and len(pics.calls) == before)
+    service.FILES_BYTES = 200
+    result = service._results[t]
+    service._keep_file(result, (99, 0), b"x" * 40)
+    check("the files kept for a result are capped, the oldest going first",
+          result.files_bytes <= 200 and (99, 0) in result.files and sum(map(len, result.files.values()))
+          == result.files_bytes, result.files_bytes)
+    service._keep_file(result, (98, 0), b"x" * 60)
+    check("a file a quarter of the cap is not kept", (98, 0) not in result.files)
 
 
 def phase_token_guard():
@@ -1179,7 +1709,8 @@ def phase_token_guard():
     bridge = start(P_TOKEN, service, auth_token="S3cret-token")
     try:
         want = f"ERR missing or invalid {BRIDGE_TOKEN_HEADER}\n".encode()
-        for path in ("/u/hello", "/u/list?mode=latest", "/u/sheet?t=4660"):
+        for path in ("/u/hello", "/u/list?mode=latest", "/u/sheet?t=4660", "/u/item?t=4660&i=0",
+                     "/u/pic?t=4660&i=0"):
             st, body, _ = http(P_TOKEN, path)
             check(f"no token: {path} -> 401, the bridge's own body", st == 401 and body == want,
                   (st, body))
@@ -1199,6 +1730,11 @@ def phase_token_guard():
         st, body, _ = http(P_TOKEN, "/u/sheet?t=4660&json=1")
         check("the sheet without it: 401 still, in the JSON shape",
               st == 401 and json.loads(body)["status"] == 401, (st, body))
+        st, body, _ = http(P_TOKEN, "/u/item?t=4660&i=0", {BRIDGE_TOKEN_HEADER: "S3cret-token"})
+        check("the right token: the entry", st == 200 and body[:4] == b"UI\x01\x00", (st, body[:16].hex()))
+        st, body, _ = http(P_TOKEN, "/u/pic?t=4660&i=0", {BRIDGE_TOKEN_HEADER: "S3cret-token"})
+        check("the right token: its picture", st == 200 and body[:4] == b"US\x01\x00" and body[4] == 1,
+              (st, body[:16].hex()))
     finally:
         bridge.stop()
 
@@ -1383,6 +1919,7 @@ def phase_real_sources():
 
     try:
         zxnu_api.zxdb_fetch_json, zxnu_api._http_fetch_bytes_with_retry = zxdb_fetch_json, fetch_bytes
+        zxnu_browse._ZXDB_ENTRIES.clear()
         wait = zxnu_browse.PICTURE_REQUEST_TIMEOUT
         got = REAL_FETCH_PICTURE({"source": "getit", "id": "022dd3", "has_picture": True,
                                   "picture_url": "https://zxnext.uk/nx/022dd3/i/"})
@@ -1415,8 +1952,123 @@ def phase_real_sources():
               REAL_FETCH_PICTURE({"source": "zxart", "id": "8", "picture_url": None}) is None
               and REAL_FETCH_PICTURE({"source": "getit", "id": "9", "picture_url": ""}) is None
               and asked == [])
+        got = REAL_FETCH_PICTURE({"source": "zxdb", "id": "0046485", "picture_url": None},
+                                 "https://zxinfo.dk/media/zxscreens/0046485/other.png")
+        check("another picture than the main one is fetched by its address, the entry not asked",
+              got == b"the picture" and asked == [
+                  ("bytes", "https://zxinfo.dk/media/zxscreens/0046485/other.png",
+                   zxnu_config.ZXDB_USER_AGENT, wait)], asked)
     finally:
         zxnu_api.zxdb_fetch_json, zxnu_api._http_fetch_bytes_with_retry = saved
+
+    print("=== the real detail fetcher asks what the tabs' detail views ask (no network) ===")
+    asked = []
+    saved = (zxnu_api.getit_fetch, zxnu_api.zxdb_fetch_json, zxnu_api.zxart_fetch_json,
+             zxnu_api._http_fetch_bytes_with_retry)
+    broken = set()
+
+    def getit_fetch(path, timeout=10):
+        asked.append(("getit", path, timeout))
+        return ("^IDID^022dd3^TITL^Santa & The Magic Wagon^LINK^santa.nex^FSIZ^364KB^AUTH^Hi8Bytes"
+                "^HITS^12^MD5^abc^VER^1.2^DESC^A game.\r\nIts second line.^DATE^2026-11-30^URL^http://x^")
+
+    def zxdb_fetch_json(path, **kw):                                       # noqa: F811
+        asked.append(("zxdb", path, kw.get("timeout")))
+        return {"_id": "0046485", "_source": {
+            "title": "Atlantis", "genreType": "Arcade Game: Maze", "originalYearOfRelease": 2026,
+            "authors": [{"name": "Daleman"}], "remarks": "A remark.",
+            "screens": [{"url": "/zxscreens/0046485/a-run-1.png", "type": "Running screen"},
+                        {"url": "/zxscreens/0046485/a-load-1.png", "type": "Loading screen"}]}}
+
+    def zxart_fetch_json(path, **kw):
+        asked.append(("zxart", path, kw.get("timeout")))
+        if any(path.startswith(b) for b in broken):
+            raise OSError("no answer")
+        if path.startswith("/export:zxProd/"):
+            return {"responseData": {"zxProd": [{
+                "id": 606941, "title": "Go 9x9", "year": 2026, "description": "<p>A board game.</p>",
+                "imagesUrls": ["https://zxart.ee/a.webp", "https://zxart.ee/b.webp"],
+                "authorsInfo": [{"authorId": 5001}, {"authorId": 5002}], "groupsIds": [9001]}]}}
+        if path.startswith("/action:filter/export:zxRelease/"):
+            return {"responseData": {"zxRelease": [
+                {"inlays": ["https://zxart.ee/inlay.jpg"], "ads": [],
+                 "instructions": ["https://zxart.ee/a.webp"]}]}}
+        if path.startswith("/export:author/filter:zxProdId="):
+            return {"responseData": {"author": [{"id": 5001, "title": "First Coder"}]}}
+        if path.startswith("/export:author/filter:authorId=5002"):
+            return {"responseData": {"author": [{"id": 5002, "title": "Second Coder"}]}}
+        if path.startswith("/export:group/filter:groupId=9001"):
+            return {"responseData": {"group": [{"id": 9001, "title": "Some Group"}]}}
+        return {}
+
+    try:
+        (zxnu_api.getit_fetch, zxnu_api.zxdb_fetch_json, zxnu_api.zxart_fetch_json,
+         zxnu_api._http_fetch_bytes_with_retry) = (getit_fetch, zxdb_fetch_json, zxart_fetch_json,
+                                                   fetch_bytes)
+        zxnu_browse._ZXDB_ENTRIES.clear()
+        wait = zxnu_browse.DETAIL_REQUEST_TIMEOUT
+        got = REAL_FETCH_DETAIL({"source": "getit", "id": "022dd3",
+                                 "picture_url": "https://zxnext.uk/nx/022dd3/i/"})
+        check("GetIt: the entry's own record: its description on one line, version, date, one picture",
+              asked == [("getit", "/nx/022dd3/f/", wait)] and got ==
+              {"title": "Santa & The Magic Wagon", "author": "Hi8Bytes", "size": "364KB",
+               "date": "2026-11-30", "version": "1.2", "description": "A game. Its second line.",
+               "pictures": ["https://zxnext.uk/nx/022dd3/i/"]}, (asked, got))
+        del asked[:]
+        entry = {"source": "zxdb", "id": "0046485", "picture_url": None}
+        got = REAL_FETCH_DETAIL(entry)
+        shots = [zxnu_api._ZXDB_MEDIA_PRIMARY + "/zxscreens/0046485/a-load-1.png",
+                 zxnu_api._ZXDB_MEDIA_PRIMARY + "/zxscreens/0046485/a-run-1.png"]
+        check("ZXDB: the entry's record: the whole genre, the remarks when there is no description, "
+              "every screen in the app's order",
+              asked == [("zxdb", "/entries/0046485", wait)] and got ==
+              {"title": "Atlantis", "author": "Daleman", "category": "Arcade Game: Maze",
+               "date": "2026", "description": "A remark.", "pictures": shots}, (asked, got))
+        del asked[:]
+        picture = REAL_FETCH_PICTURE(entry)
+        check("ZXDB: the thumbnail after the detail asks for the record no second time, and is "
+              "its first picture",
+              picture == b"the picture" and asked == [("bytes", shots[0], zxnu_config.ZXDB_USER_AGENT,
+                                                       zxnu_browse.PICTURE_REQUEST_TIMEOUT)], asked)
+        del asked[:]
+        got = REAL_FETCH_DETAIL({"source": "zxart", "id": "606941"})
+        check("zxArt: the production, its releases, its authors, and the names the ids stand for",
+              [a[1] for a in asked] == [
+                  "/export:zxProd/language:eng/filter:zxProdId=606941",
+                  "/action:filter/export:zxRelease/filter:zxProdId=606941",
+                  "/export:author/filter:zxProdId=606941/limit:200/",
+                  "/export:author/filter:authorId=5002/", "/export:group/filter:groupId=9001/"],
+              [a[1] for a in asked])
+        check("zxArt: the description as written, groups then authors, the releases' pictures added "
+              "once each",
+              got == {"title": "Go 9x9", "author": "Some Group, First Coder, Second Coder",
+                      "date": 2026, "description": "<p>A board game.</p>",
+                      "pictures": ["https://zxart.ee/a.webp", "https://zxart.ee/b.webp",
+                                   "https://zxart.ee/inlay.jpg"]}, got)
+        broken.update(("/action:filter/export:zxRelease/", "/export:author/filter:zxProdId="))
+        got = REAL_FETCH_DETAIL({"source": "zxart", "id": "606941"})
+        check("zxArt: without its releases and its author list, fewer pictures and the names one by one",
+              got["pictures"] == ["https://zxart.ee/a.webp", "https://zxart.ee/b.webp"]
+              and got["author"] in ("Some Group, Second Coder", "Some Group, 5001, Second Coder",
+                                    "Some Group, First Coder, Second Coder"), got)
+        broken.add("/export:zxProd/")
+        try:
+            REAL_FETCH_DETAIL({"source": "zxart", "id": "606941"})
+            check("zxArt: the production itself not answering is a failure", False)
+        except OSError:
+            check("zxArt: the production itself not answering is a failure", True)
+        check("an entry of a source with no detail has none",
+              REAL_FETCH_DETAIL({"source": "itchio", "id": "1"}) == {})
+        full = BrowseService._detail_of(
+            {"title": "T", "author": "A", "category": "C", "size": "", "year": 1999,
+             "picture_url": "https://x/p.png"}, {"title": "", "description": "<b>D</b>", "date": 2001})
+        check("the service fills what a source left out from the list's own line",
+              full == {"title": "T", "author": "A", "category": "C", "size": "", "date": "2001",
+                       "version": "", "description": "D", "pictures": ["https://x/p.png"]}, full)
+    finally:
+        (zxnu_api.getit_fetch, zxnu_api.zxdb_fetch_json, zxnu_api.zxart_fetch_json,
+         zxnu_api._http_fetch_bytes_with_retry) = saved
+        zxnu_browse._ZXDB_ENTRIES.clear()
     check("a service made with no fetcher of its own uses the module's (here, this file's fake)",
           BrowseService(sources={})._pictures is None
           and zxnu_browse.fetch_picture is DEFAULT_PICTURES)
@@ -1447,6 +2099,9 @@ def main():
     phase_sheet_slow_pictures()
     phase_sheet_of_a_growing_page()
     phase_sheet_service()
+    phase_wrapping()
+    phase_item()
+    phase_pic()
     phase_token_guard()
     phase_connection_limit()
     phase_trace()
