@@ -12,6 +12,9 @@ is the bridge's /u/sheet, documented in nextsync/sync/server/HTTP_BRIDGE.md.
     body = sheet_bytes(sheet, t=4660, page=1)      # what /u/sheet answers
     back = decode_sheet(body)                      # the other end, for tests
 
+One picture by itself (/u/pic, up to 256 x 192) is the same with one cell:
+make_picture and picture_bytes.
+
 QImage does the decoding, the scaling and the mapping; nothing else of Qt is
 used. It needs no application object and no main thread (measured by
 extra/unite-browser/Make-NextPics.py), so the bridge's threads call it.
@@ -38,6 +41,7 @@ FLAG_NO_PICTURE = 0x80        # no picture: nothing follows the record header
 MIN_W, MAX_W = 16, 96         # a thumbnail's width, in pixels
 MIN_H, MAX_H = 16, 72         # and its height
 MAX_CELLS = 12                # pictures in a sheet
+PIC_MAX_W, PIC_MAX_H = 256, 192   # one picture by itself: a whole screen
 
 #: The first byte no palette entry may have: the screen's transparency key.
 #: A pixel of it would show what is behind Layer 2.
@@ -259,11 +263,11 @@ def rle_decode(data):
 # A sheet
 # ---------------------------------------------------------------------------
 
-def _size(pw, ph):
+def _size(pw, ph, max_w=MAX_W, max_h=MAX_H):
     pw, ph = int(pw), int(ph)
-    if not (MIN_W <= pw <= MAX_W and MIN_H <= ph <= MAX_H):
-        raise ValueError(f"a thumbnail is {MIN_W}..{MAX_W} by "
-                         f"{MIN_H}..{MAX_H}, not {pw} by {ph}")
+    if not (MIN_W <= pw <= max_w and MIN_H <= ph <= max_h):
+        raise ValueError(f"a picture is {MIN_W}..{max_w} by "
+                         f"{MIN_H}..{max_h} here, not {pw} by {ph}")
     return pw, ph
 
 
@@ -279,6 +283,19 @@ def make_sheet(thumbs, pw, ph):
     thumbs = list(thumbs)
     if len(thumbs) > MAX_CELLS:
         raise ValueError(f"a sheet holds {MAX_CELLS} pictures at most")
+    return _make(thumbs, pw, ph)
+
+
+def make_picture(rgb, pw, ph):
+    """One picture with a palette of its own, for /u/pic: what make_sheet
+    returns, with one cell. `rgb` is what fit() gives, or None for no
+    picture; the size may go up to PIC_MAX_W by PIC_MAX_H, a whole
+    Spectrum screen."""
+    pw, ph = _size(pw, ph, PIC_MAX_W, PIC_MAX_H)
+    return _make([rgb], pw, ph)
+
+
+def _make(thumbs, pw, ph):
     for rgb in thumbs:
         if rgb is not None and len(rgb) != pw * ph * 3:
             raise ValueError("a thumbnail is not pw * ph * 3 bytes")
@@ -299,9 +316,10 @@ def make_sheet(thumbs, pw, ph):
 
 
 def _header(state, records, page, pw, ph, first, cells, t, palette_len):
+    # The width is a byte: 256, which only a single picture has, is 0.
     return (SHEET_MAGIC
             + bytes((SHEET_VERSION, state, records, min(int(page), 255),
-                     pw, ph, first, cells))
+                     pw & 0xFF, ph, first, cells))
             + int(t).to_bytes(2, "little")
             + palette_len.to_bytes(2, "little") + bytes(2))
 
@@ -330,6 +348,24 @@ def pending_bytes(t, page, pw, ph, first=0, cells=0):
     return _header(1, 0, page, pw, ph, int(first), int(cells), t, 0)
 
 
+def picture_bytes(picture, t):
+    """The body /u/pic answers for a finished picture (make_picture's): the
+    sheet's format with one record. In the header the page is 0, the first
+    cell 0, the entries 1, and a width of 256 is written as 0."""
+    flags, pixels = picture["cells"][0]
+    return (_header(0, 1, 0, picture["pw"], picture["ph"], 0, 1, t,
+                    PALETTE_LEN)
+            + picture["palette"]
+            + bytes((0, flags)) + len(pixels).to_bytes(2, "little") + pixels)
+
+
+def picture_pending_bytes(t, pw, ph):
+    """The body /u/pic answers while the picture is being fetched: that
+    header alone, state 1."""
+    pw, ph = _size(pw, ph, PIC_MAX_W, PIC_MAX_H)
+    return _header(1, 0, 0, pw, ph, 0, 1, t, 0)
+
+
 def decode_sheet(body):
     """The other end: what a /u/sheet body says, from its bytes alone.
 
@@ -345,7 +381,8 @@ def decode_sheet(body):
     if len(body) < SHEET_HEADER_LEN or body[:2] != SHEET_MAGIC:
         raise ValueError("not a sheet: no 'US' header")
     out = {"version": body[2], "state": body[3], "count": body[4],
-           "page": body[5], "pw": body[6], "ph": body[7], "from": body[8],
+           "page": body[5], "pw": body[6] or 256, "ph": body[7],
+           "from": body[8],
            "cells": body[9], "t": int.from_bytes(body[10:12], "little"),
            "palette_len": int.from_bytes(body[12:14], "little"),
            "palette": [], "records": []}

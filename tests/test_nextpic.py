@@ -20,8 +20,10 @@ from PySide6.QtGui import QImage                                                
 
 import zxnu_nextpic as nextpic                                                  # noqa: E402
 from zxnu_nextpic import (FLAG_CODED, FLAG_NO_PICTURE, FREE, RESERVED, decode_sheet,   # noqa: E402
-                          make_sheet, pending_bytes, rle_decode, rle_encode, sheet_bytes,
-                          thumbnail, to_columns, to_rows)
+                          make_picture, make_sheet, pending_bytes, picture_bytes,
+                          picture_pending_bytes, rle_decode, rle_encode, sheet_bytes, thumbnail,
+                          to_columns, to_rows)
+from zxnu_media import zxscr_qimage_from_bytes                                  # noqa: E402
 
 ok = True
 LEVEL = [round(v * 255 / 7) for v in range(8)]          # a 3-bit level as a display shows it
@@ -410,6 +412,97 @@ def phase_sheet():
           len(set(rec["pixels"])) == 1 and back["palette"][rec["pixels"][0]] == (3, 3, 3))
 
 
+def phase_picture():
+    print("=== one picture by itself (/u/pic): up to 256 x 192, the sheet's format with one cell ===")
+    colours = [(1, 0, 0), (2, 1, 0), (3, 2, 1), (4, 3, 2), (5, 4, 3), (6, 5, 4), (7, 6, 5), (1, 7, 6)]
+    at = lambda x, y: colours[(x // 7 + 2 * (y // 5)) % 8]             # noqa: E731
+    made = make_picture(thumbnail(png(160, 120, lambda x, y: rgb8(at(x, y))), 160, 120), 160, 120)
+    body = picture_bytes(made, 0x1234)
+    back = decode_sheet(body)
+    # US, version 1, the sheet follows, 1 record, page 0, 160 x 120, from 0, 1 entry, t, 512, zero.
+    check("160 x 120: the header, byte for byte",
+          body[:16] == bytes((0x55, 0x53, 1, 0, 1, 0, 160, 120, 0, 1, 0x34, 0x12, 0x00, 0x02, 0, 0)),
+          body[:16].hex())
+    rec = back["records"][0]
+    check("one record, cell 0, and the body ends with it",
+          len(back["records"]) == 1 and rec["cell"] == 0 and body[528] == 0
+          and len(body) == 16 + 512 + 4 + rec["length"])
+    check("a palette of its own: the reserved entries in place, no 0xE3",
+          all(body[16 + 2 * i] == i and body[17 + 2 * i] == (1 if i & 3 else 0) for i in RESERVED)
+          and 0xE3 not in body[16:528:2])
+    check("160 x 120 pixels, column by column, each where it was",
+          len(rec["pixels"]) == 19200 and rec["coded"]
+          and all(back["palette"][rec["pixels"][x * 120 + y]] == at(x, y)
+                  for x in range(160) for y in range(120)))
+
+    rnd = random.Random(5)
+    noisy = [rnd.choice(MANY[:200]) for _ in range(256 * 192)]
+    made = make_picture(thumbnail(png(256, 192, lambda x, y: rgb8(noisy[y * 256 + x])), 256, 192), 256, 192)
+    body = picture_bytes(made, 7)
+    back = decode_sheet(body)
+    rec = back["records"][0]
+    check("256 x 192: the width is written 0 in the header, the height 192",
+          body[:16] == bytes((0x55, 0x53, 1, 0, 1, 0, 0, 192, 0, 1, 7, 0, 0x00, 0x02, 0, 0)), body[:16].hex())
+    check("decode_sheet reads that 0 as 256", back["pw"] == 256 and back["ph"] == 192)
+    check("a whole screen sent raw is 49152 bytes: the length still fits its two bytes",
+          rec["flags"] == 0 and rec["length"] == 49152 and body[530:532] == (49152).to_bytes(2, "little")
+          and len(body) == 16 + 512 + 4 + 49152, (rec["flags"], rec["length"]))
+    check("and every pixel of it is where it was",
+          all(back["palette"][rec["pixels"][x * 192 + y]] == noisy[y * 256 + x]
+              for x in range(256) for y in range(192)))
+
+    # A ZX Spectrum screen with every one of its fifteen colours: pseudo-random pixels, and an
+    # attribute per character cell that walks through ink, paper and BRIGHT (no FLASH).
+    bits = bytes(rnd.randrange(256) for _ in range(6144))
+    attrs = bytes(((k * 7) % 8) | (((k * 3 + k // 32) % 8) << 3) | (0x40 if (k // 5) % 2 else 0)
+                  for k in range(768))
+    scr = bits + attrs
+    app = zxscr_qimage_from_bytes(scr).convertToFormat(QImage.Format_RGB888)
+    thumb = thumbnail(scr, 256, 192)
+    check("the app's own decoder gives 256 x 192", (app.width(), app.height()) == (256, 192))
+    check("a Spectrum screen asked at 256 x 192 is not scaled: the app's pixels, byte for byte",
+          thumb == b"".join(bytes(app.constBits())[y * app.bytesPerLine():y * app.bytesPerLine() + 768]
+                            for y in range(192)))
+    back = decode_sheet(picture_bytes(make_picture(thumb, 256, 192), 1))
+    rec = back["records"][0]
+
+    def want(x, y):
+        """The app's pixel as the Next's nearest colour; BRIGHT magenta, which the palette may
+        not hold, as its neighbour."""
+        o = (y * 256 + x) * 3
+        got = tuple(min(range(8), key=lambda k: (abs(LEVEL[k] - v), k)) for v in thumb[o:o + 3])
+        return (6, 0, 7) if got == (7, 0, 7) else got
+
+    wrong = sum(1 for x in range(256) for y in range(192)
+                if back["palette"][rec["pixels"][x * 192 + y]] != want(x, y))
+    seen = {want(x, y) for x in range(0, 256, 3) for y in range(0, 192, 3)}
+    check("through the sheet's format it comes out pixel for pixel, 49152 of them",
+          len(rec["pixels"]) == 49152 and wrong == 0, wrong)
+    check("with its fifteen colours, BRIGHT magenta as (219, 0, 255)",
+          len(seen) == 15 and (6, 0, 7) in seen and (7, 0, 7) not in seen, sorted(seen))
+
+    none = picture_bytes(make_picture(None, 256, 192), 9)
+    back = decode_sheet(none)
+    check("a picture that is not there: a whole answer, its one record flagged, length 0",
+          len(none) == 16 + 512 + 4 and none[4] == 1 and back["records"][0]["flags"] == FLAG_NO_PICTURE
+          and back["records"][0]["pixels"] is None and none[528:532] == bytes((0, 0x80, 0, 0)))
+    pend = picture_pending_bytes(0x1234, 256, 192)
+    check("pending: the header alone, state 1, page 0, from 0, 1 entry, no palette",
+          pend == bytes((0x55, 0x53, 1, 1, 0, 0, 0, 192, 0, 1, 0x34, 0x12, 0, 0, 0, 0))
+          and picture_pending_bytes(1, 160, 120)[6:8] == bytes((160, 120)), pend.hex())
+    back = decode_sheet(pend)
+    check("decode_sheet reads a pending picture", back["state"] == 1 and back["pw"] == 256
+          and back["cells"] == 1 and back["records"] == [])
+    for w, h in ((15, 48), (257, 192), (256, 193), (256, 15)):
+        check(f"a picture of {w} x {h} is refused",
+              raises(make_picture, None, w, h) and raises(picture_pending_bytes, 1, w, h))
+    check("a sheet's thumbnails stay 96 x 72 at the most: 97 x 72 and 256 x 192 are refused there",
+          raises(make_sheet, [], 97, 72) and raises(make_sheet, [], 256, 192)
+          and raises(pending_bytes, 1, 1, 256, 192))
+    check("a picture of another size than asked is refused",
+          raises(make_picture, thumbnail(png(8, 6, lambda x, y: (9, 9, 9)), 64, 48), 160, 120))
+
+
 def phase_refusals():
     print("=== what is refused ===")
     t = thumbnail(png(8, 6, lambda x, y: (9, 9, 9)), 64, 48)
@@ -475,6 +568,7 @@ def main():
     phase_palette()
     phase_decode_and_fit()
     phase_sheet()
+    phase_picture()
     phase_refusals()
     phase_threads()
     print("\nALL PASS" if ok else "\nSOME FAILED")
