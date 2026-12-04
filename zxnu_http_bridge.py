@@ -1641,13 +1641,20 @@ class NextSyncHttpBridge:
             t = u_number("t", 0, 1, 65535)
             if t is None:
                 return u_fail("bad t (want 1..65535)", 400)
+            # w: the longest this request may wait for the sources, in
+            # seconds; absent, the service's own limits. A caller that
+            # must stay awake between asks (the Next polls its keys
+            # there) reads a pending result again with w=0.
+            w = u_number("w", -1, 0, 6)
+            if w is None:
+                return u_fail("bad w (want 0..6)", 400)
             mode = (request.args.get("mode") or "").strip()
             if not mode and not t:
                 return u_fail("missing ?mode= (latest, random or search)",
                               400)
             try:
                 snap = svc.query(mode, request.args.get("q") or "",
-                                 t=t or None)
+                                 t=t or None, hold=None if w < 0 else w)
                 for name, why in sorted(snap.get("new_errors", {}).items()):
                     self._log(f"HTTP bridge: /u/list: {name} did not "
                               f"answer ({why})")

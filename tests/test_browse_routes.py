@@ -217,6 +217,15 @@ def phase_folding():
     check("a field holds capacity - 1 characters and ends with a NUL",
           len(f) == 48 and f == SIXTY[:47].encode() + b"\x00", f)
     check("an empty field is all NULs", zxnu_browse._field("", 8) == bytes(8))
+    fw = zxnu_browse._field_words
+    check("a label too long is cut after its last whole word",
+          fw("Arcade Game", 10) == b"Arcade\x00\x00\x00\x00" and fw("Arcade Game: Maze", 10) == b"Arcade\x00\x00\x00\x00")
+    check("a label that fits is whole, to the last character of the field",
+          fw("Adventure", 10) == b"Adventure\x00" and fw("demo (#1)", 10) == b"demo (#1)\x00")
+    check("the cut leaves no punctuation at its end",
+          fw("Sport: Action", 10) == b"Sport\x00\x00\x00\x00\x00")
+    check("a first word too long by itself is cut like any field",
+          fw("SysTool-long", 10) == b"SysTool-l\x00" and fw("", 10) == bytes(10))
 
 
 def phase_hello_and_no_service():
@@ -295,8 +304,8 @@ def phase_list():
                                                  0, 96, 0, 0)), body2[:16].hex())
         check("page 2: record 0 is the 13th GetIt entry",
               recs[0] == record(0x03, 0, 255, b"GetIt game 12", b"Someone", b"Game", b"12KB"))
-        check("ZXDB: picture not known yet (bit 3), no download, a year, category cut to 9",
-              recs[1] == record(0x08, 1, 255, b"Atlantis", b"Daleman", b"Arcade Ga", b"", 2026),
+        check("ZXDB: picture not known yet (bit 3), no download, a year, category cut at a word",
+              recs[1] == record(0x08, 1, 255, b"Atlantis", b"Daleman", b"Arcade", b"", 2026),
               recs[1])
         check("ZXDB: a year given as a number", recs[2][94:96] == (1985).to_bytes(2, "little"))
         check("zxArt: a rating of 3.9 stars is 39, a picture, no download",
@@ -584,6 +593,13 @@ def phase_slow_source():
         took = time.monotonic() - t0
         check("asking again while it is pending holds about 2 s, no more",
               st == 200 and b2[3] == 1 and 1.7 <= took <= 3.2, round(took, 2))
+        t0 = time.monotonic()
+        st, b2w, _ = http(P_SLOW, "/u/list?t=100&page=2&w=0")
+        took = time.monotonic() - t0
+        check("w=0 answers at once with what there is, still pending",
+              st == 200 and b2w == b2 and took < 0.7, round(took, 2))
+        check("a w that is not 0..6 is a 400",
+              http(P_SLOW, "/u/list?t=100&w=7")[0] == 400 and http(P_SLOW, "/u/list?t=100&w=x")[0] == 400)
         threading.Timer(0.4, gate.set).start()
         t0 = time.monotonic()
         st, b3, _ = http(P_SLOW, "/u/list?t=100&page=2")

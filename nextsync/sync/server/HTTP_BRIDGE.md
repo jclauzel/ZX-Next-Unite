@@ -701,6 +701,7 @@ curl "http://localhost/u/list?mode=search&q=santa&page=2" --output page2.bin
 | `page` | from 1 (the default). A page past the end is not an error: it answers the header with a count of 0 |
 | `n` | entries a page, 1 to 12 (the default) |
 | `t` | a result token from an earlier answer: read THAT result again |
+| `w` | the longest the request may wait for the sources, 0 to 6 seconds; left out, the limits under **Pending** |
 
 **Results and tokens.** The first request (no `t`) asks the catalogues and
 makes a *result*; every answer carries its token `t`, a number from 1 to
@@ -720,7 +721,10 @@ seconds once one has answered, then answers what it has with the state
 *pending*; the sources go on, and the next request with the same `t` gets
 more. A result is *complete* when every source has answered or failed. A
 source that fails, or has not answered after 30 seconds, is **flagged as
-failed, never shown as an empty answer**: the others are listed.
+failed, never shown as an empty answer**: the others are listed. `w` lowers
+both waits, and `w=0` answers at once with what there is: the Next's browser
+reads a pending result again that way, a second after the last answer,
+because it hears no key while a request is on its way.
 
 **Order.** The Unite! tab's default: GetIt, then ZXDB, then zxArt, and the
 entries known to have no picture last. An entry keeps the number it was

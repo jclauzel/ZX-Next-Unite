@@ -113,6 +113,18 @@ def _field(text, length):
     return raw + bytes(length - len(raw))
 
 
+def _field_words(text, length):
+    """_field for a short label the Next shows whole (the category): a text
+    too long for the field is cut after its last whole word that fits, so
+    'Arcade Game' in ten bytes is 'Arcade', not 'Arcade Ga'. A first word
+    too long by itself is cut like any field."""
+    folded = fold_text(text)
+    if len(folded) > length - 1:
+        whole = folded[:length].rpartition(" ")[0].rstrip(" :,;-/")
+        folded = whole or folded
+    return _field(folded, length)
+
+
 # ---------------------------------------------------------------------------
 # One entry, the same keys for every source
 # ---------------------------------------------------------------------------
@@ -564,7 +576,7 @@ class BrowseService:
                           NO_RATING if e["rating"] is None else e["rating"], 0))
             out += _field(e["title"], TITLE_LEN)
             out += _field(e["author"], AUTHOR_LEN)
-            out += _field(e["category"], CATEGORY_LEN)
+            out += _field_words(e["category"], CATEGORY_LEN)
             out += _field(e["size"], SIZE_LEN)
             out += e["year"].to_bytes(2, "little")
         return bytes(out)
