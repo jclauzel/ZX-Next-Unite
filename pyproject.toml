@@ -80,6 +80,7 @@ py-modules = [
     "zxnu_remote_explorer",
     "zxnu_http_bridge",
     "zxnu_browse",
+    "zxnu_nextpic",
     "zxnu_i18n",
     "zxnu_itchio",
     "zxnu_itchio_pane",
