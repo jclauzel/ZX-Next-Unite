@@ -371,7 +371,7 @@ def getit_safe_folder_name(name: str, fallback: str) -> str:
 
 
 def getit_download_entry(eid: str, folder: str, default_name: str = "",
-                         timeout: int = 60) -> str:
+                         timeout: int = 60, fetch=None) -> str:
     """Download GetIt entry *eid* into *folder* (which must exist) and return
     the path written.
 
@@ -382,8 +382,13 @@ def getit_download_entry(eid: str, folder: str, default_name: str = "",
     GetIt tab's "Send using NextSync" runs (zxnu_getit_pane) and what the MCP
     server's catalog_download runs, so an agent gets the file the button
     would have fetched.
+
+    *fetch* replaces the request itself: a callable taking what
+    _http_fetch_with_cd_retry takes (url, headers=, timeout=) and returning
+    what it returns. zxnu_browse passes one that also says how far the
+    download is.
     """
-    cd, data = _http_fetch_with_cd_retry(
+    cd, data = (fetch or _http_fetch_with_cd_retry)(
         f"{GETIT_BASE_URL}/nx/{eid}/",
         headers={"User-Agent": GETIT_USER_AGENT}, timeout=timeout)
     real = ""

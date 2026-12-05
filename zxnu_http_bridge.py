@@ -69,6 +69,7 @@ Executor reply shapes (both hosts emit these):
 import base64
 import hmac
 import importlib.util
+import itertools
 import json
 import os
 import queue
@@ -388,20 +389,35 @@ class _ConnectionLimitMiddleware:
     Buffering is free here — every bridge response is small text or file
     bytes already fully in memory."""
 
+    #: Paths under this prefix take no slot: the catalogue routes answer from
+    #: the PC and never touch the '-listen' session the limit protects. A
+    #: search that holds its answer for seconds must not stall a '.http'
+    #: user of the same bridge, least of all at the default limit of 1.
+    #: With no slot to give back there is nothing to buffer either: their
+    #: response goes to the server as it is, so that a downloaded file of
+    #: any size (/u/file) is read from the disk as it is written out.
+    UNLIMITED_PREFIX = "/u/"
+
     def __init__(self, wsgi_app, limit):
         self._wsgi_app = wsgi_app
         self._sem = threading.BoundedSemaphore(max(1, int(limit)))
 
+    def _serve(self, environ, start_response):
+        rv = self._wsgi_app(environ, start_response)
+        try:
+            return list(rv)
+        finally:
+            close = getattr(rv, "close", None)
+            if close is not None:
+                close()
+
     def __call__(self, environ, start_response):
+        if str(environ.get("PATH_INFO") or "").startswith(
+                self.UNLIMITED_PREFIX):
+            return self._wsgi_app(environ, start_response)
         self._sem.acquire()
         try:
-            rv = self._wsgi_app(environ, start_response)
-            try:
-                return list(rv)
-            finally:
-                close = getattr(rv, "close", None)
-                if close is not None:
-                    close()
+            return self._serve(environ, start_response)
         finally:
             self._sem.release()
 
@@ -495,11 +511,47 @@ class NextSyncHttpBridge:
         "  GET  /crc?path=/f                CRC-32 of one file, computed ON the\n"
         "       Next (8 hex digits; &bare=1: just the digits).\n"
         "       501 = this listener has no crc op; 502 = this file failed\n"
-        "  GET  /forceexit                  make the Next leave -listen and exit\n")
+        "  GET  /forceexit                  make the Next leave -listen and exit\n"
+        "Catalogue routes (ZX Next Remote's Unite! browser; read-only, they\n"
+        "answer from this PC and need no Next connected):\n"
+        "  GET  /u/hello                    OK unite-browser <protocol> <version>\n"
+        "  GET  /u/list?mode=latest         a page of Latest | random | search\n"
+        "       (&q=<text> for search, &page=1, &n=12, &t=<result token>):\n"
+        "       compact records by default, &json=1 for JSON.\n"
+        "       410 = that result is gone, ask again without &t;\n"
+        "       501 = this bridge has no catalogue service\n"
+        "  GET  /u/sheet?t=<result token>   the pictures of a page of that\n"
+        "       result (&page=1, &n=12), ready for the Next's screen: one\n"
+        "       palette, then a thumbnail an entry (&pw=64, &ph=48), from\n"
+        "       cell &from=0 on. Pending while they are fetched: ask again.\n"
+        "       &json=1 says the same without the pixels\n"
+        "  GET  /u/item?t=<token>&i=<n>     entry n of that result (from 0):\n"
+        "       its fields and its description as lines for the Next;\n"
+        "       &json=1 for JSON. Pending while its source is asked\n"
+        "  GET  /u/pic?t=<token>&i=<n>&k=0  picture k of that entry, with a\n"
+        "       palette of its own (&pw=160, &ph=120, up to 256 by 192),\n"
+        "       in the sheet's format\n"
+        "  GET  /u/files?t=<token>&i=<n>    download entry n to this PC, as\n"
+        "       the app does, then list its files (&from=0, &n=12): where\n"
+        "       the Next writes each, its length, its CRC-32; &json=1 for\n"
+        "       JSON. 403 = the app offers no download for this entry\n"
+        "  GET  /u/file?t=<token>&i=<n>&f=0 file f of that list, whole;\n"
+        "       &s=<k> for its 1024-byte slice k. 409 = ask /u/files first\n"
+        "       (sheet, pic and file take &pad=<n>: n zero bytes after the\n"
+        "       answer, for a Next whose ESP drops an answer's end)\n")
 
     def __init__(self, host_adapter, listen_host="0.0.0.0", port=DEFAULT_PORT,
-                 log=None, verbose=False, connection_limit=1, auth_token=None):
+                 log=None, verbose=False, connection_limit=1, auth_token=None,
+                 browse_service=None):
         self._adapter = host_adapter
+        # The catalogue service behind the /u/ routes (zxnu_browse's
+        # BrowseService, or anything with its hello / query / page_json /
+        # page_bytes; sheet / sheet_json / prefetch for the pictures; item
+        # / item_json / picture / picture_json for one entry; files /
+        # files_json / file for its download).
+        # Handed in, never imported: this module stays stdlib-only.
+        # None = every /u/ route answers 501.
+        self._browse = browse_service
         self._listen_host = listen_host
         self._port = int(port)
         # Optional shared secret. When set, every request must carry the
@@ -1569,3 +1621,299 @@ class NextSyncHttpBridge:
                 return fail(res, "forceexit")
             return answer({"ok": True},
                           ["OK forceexit - the Next is disconnecting"])
+
+        # ---- /u/: the catalogue routes --------------------------------
+        # For ZX Next Remote's Unite! browser. They answer from this PC's
+        # catalogue service, need no seated Next and take no slot of the
+        # connection limit (_ConnectionLimitMiddleware.UNLIMITED_PREFIX).
+        # The token guard and the session hook above apply as to any route.
+        def u_fail(msg, status):
+            return answer({"ok": False, "error": msg, "status": status},
+                          [f"ERR {msg}"], status)
+
+        def u_number(name, default, low, high):
+            """An optional whole number of the query, or None when it is
+            not one or is out of range."""
+            v = (request.args.get(name) or "").strip()
+            if not v:
+                return default
+            if (not (v.isascii() and v.isdigit()) or len(v) > 6
+                    or not low <= int(v) <= high):
+                return None
+            return int(v)
+
+        def u_refused(ex):
+            """The service names its refusals: 400 (a bad mode, a search
+            too short), 403 (an entry whose download the app does not
+            offer), 409 (a file asked before its manifest is ready), 410 (a
+            result that is gone) and 502 (a source that did not answer for
+            an entry: the service's own line, logged the first time it is
+            said). Anything else is the service failing, not the caller."""
+            status = getattr(ex, "http_status", None)
+            if status is not None and getattr(ex, "log", ""):
+                self._log(f"HTTP bridge: {request.path}: {ex.log}")
+            if status in (400, 403, 409, 410, 502):
+                return u_fail(str(ex), status)
+            return u_fail(f"the catalogue service failed "
+                          f"({type(ex).__name__}: {ex})", 502)
+
+        def u_told(got):
+            """Log what the service says for the first time with this
+            answer: a picture that could not be fetched, a download that
+            ended (and where it was put), once."""
+            for line in list(got.get("new_errors") or ()) + list(
+                    got.get("news") or ()):
+                self._log(f"HTTP bridge: {request.path}: {line}")
+
+        def u_entry():
+            """(t, i, w) of a route that names one entry of a result, or
+            the refusal as a response in place of t."""
+            t = u_number("t", 0, 1, 65535)
+            if t is None:
+                return u_fail("bad t (want 1..65535)", 400), 0, 0
+            if not t:
+                return u_fail("missing ?t= (the result token of /u/list)",
+                              400), 0, 0
+            i = u_number("i", -1, 0, 65535)
+            if i is None:
+                return u_fail("bad i (want 0..65535)", 400), 0, 0
+            if i < 0:
+                return u_fail("missing ?i= (the entry's number in the "
+                              "result, from 0)", 400), 0, 0
+            w = u_number("w", -1, 0, 6)
+            if w is None:
+                return u_fail("bad w (want 0..6)", 400), 0, 0
+            return t, i, None if w < 0 else w
+
+        def u_pad():
+            """pad: bytes of filler (zeros) sent after the answer and
+            counted in its Content-Length; 0 when absent, None when it is
+            not a number of 0 to 8192. For a caller whose network module
+            drops the END of an answer it was slow to take: an ESP8266 held
+            by flow control when the close arrives loses up to its TCP
+            window, 2920 bytes. With filler past that, what is lost is
+            filler. The caller knows where its answer ends and stops
+            there."""
+            return u_number("pad", 0, 0, 8192)
+
+        @app.route("/u/hello")
+        def _u_hello():
+            svc = self._browse
+            if svc is None:
+                return u_fail("this bridge has no catalogue service", 501)
+            h = svc.hello()
+            return answer(
+                {"ok": True, "service": h["service"],
+                 "protocol": h["protocol"], "version": h["version"]},
+                [f"OK {h['service']} {h['protocol']} {h['version']}"])
+
+        @app.route("/u/list")
+        def _u_list():
+            svc = self._browse
+            if svc is None:
+                return u_fail("this bridge has no catalogue service", 501)
+            n = u_number("n", 12, 1, 12)
+            if n is None:
+                return u_fail("bad n (want 1..12)", 400)
+            page = u_number("page", 1, 1, 999999)
+            if page is None:
+                return u_fail("bad page (want 1 or more)", 400)
+            t = u_number("t", 0, 1, 65535)
+            if t is None:
+                return u_fail("bad t (want 1..65535)", 400)
+            # w: the longest this request may wait for the sources, in
+            # seconds; absent, the service's own limits. A caller that
+            # must stay awake between asks (the Next polls its keys
+            # there) reads a pending result again with w=0.
+            w = u_number("w", -1, 0, 6)
+            if w is None:
+                return u_fail("bad w (want 0..6)", 400)
+            mode = (request.args.get("mode") or "").strip()
+            if not mode and not t:
+                return u_fail("missing ?mode= (latest, random or search)",
+                              400)
+            try:
+                snap = svc.query(mode, request.args.get("q") or "",
+                                 t=t or None, hold=None if w < 0 else w)
+                for name, why in sorted(snap.get("new_errors", {}).items()):
+                    self._log(f"HTTP bridge: /u/list: {name} did not "
+                              f"answer ({why})")
+                if wants_json():
+                    return Response(
+                        json.dumps(svc.page_json(snap, page, n)) + "\n",
+                        mimetype="application/json")
+                body = svc.page_bytes(snap, page, n)
+            except Exception as ex:                  # noqa: BLE001
+                return u_refused(ex)
+            # The compact form is the Next's, and the Next asks for this
+            # page's pictures next (/u/sheet): start on them now. A hint,
+            # no more: the list is answered whatever becomes of it.
+            prefetch = getattr(svc, "prefetch", None)
+            if prefetch is not None:
+                try:
+                    prefetch(snap["t"], page, n)
+                except Exception:                    # noqa: BLE001
+                    pass
+            return Response(body, mimetype="application/octet-stream")
+
+        @app.route("/u/sheet")
+        def _u_sheet():
+            svc = self._browse
+            if svc is None or getattr(svc, "sheet", None) is None:
+                return u_fail("this bridge has no catalogue service", 501)
+            t = u_number("t", 0, 1, 65535)
+            if t is None:
+                return u_fail("bad t (want 1..65535)", 400)
+            if not t:
+                return u_fail("missing ?t= (the result token of /u/list)",
+                              400)
+            page = u_number("page", 1, 1, 999999)
+            if page is None:
+                return u_fail("bad page (want 1 or more)", 400)
+            n = u_number("n", 12, 1, 12)
+            if n is None:
+                return u_fail("bad n (want 1..12)", 400)
+            pw = u_number("pw", 64, 16, 96)
+            if pw is None:
+                return u_fail("bad pw (want 16..96)", 400)
+            ph = u_number("ph", 48, 16, 72)
+            if ph is None:
+                return u_fail("bad ph (want 16..72)", 400)
+            first = u_number("from", 0, 0, 11)
+            if first is None:
+                return u_fail("bad from (want 0..11)", 400)
+            # w: as for /u/list. The sheet is made in the background, so
+            # w=0 answers at once, pending or whole.
+            w = u_number("w", -1, 0, 6)
+            if w is None:
+                return u_fail("bad w (want 0..6)", 400)
+            pad = u_pad()
+            if pad is None:
+                return u_fail("bad pad (want 0..8192)", 400)
+            try:
+                got = svc.sheet(t, page, n, pw, ph, first=first,
+                                hold=None if w < 0 else w)
+                u_told(got)
+                if wants_json():
+                    return Response(json.dumps(svc.sheet_json(got)) + "\n",
+                                    mimetype="application/json")
+                return Response(got["body"] + bytes(pad),
+                                mimetype="application/octet-stream")
+            except Exception as ex:                  # noqa: BLE001
+                return u_refused(ex)
+
+        @app.route("/u/item")
+        def _u_item():
+            svc = self._browse
+            if svc is None or getattr(svc, "item", None) is None:
+                return u_fail("this bridge has no catalogue service", 501)
+            t, i, hold = u_entry()
+            if not isinstance(t, int):
+                return t
+            try:
+                got = svc.item(t, i, hold=hold)
+                if wants_json():
+                    return Response(json.dumps(svc.item_json(got)) + "\n",
+                                    mimetype="application/json")
+                return Response(got["body"],
+                                mimetype="application/octet-stream")
+            except Exception as ex:                  # noqa: BLE001
+                return u_refused(ex)
+
+        @app.route("/u/pic")
+        def _u_pic():
+            svc = self._browse
+            if svc is None or getattr(svc, "picture", None) is None:
+                return u_fail("this bridge has no catalogue service", 501)
+            t, i, hold = u_entry()
+            if not isinstance(t, int):
+                return t
+            k = u_number("k", 0, 0, 255)
+            if k is None:
+                return u_fail("bad k (want 0..255)", 400)
+            pw = u_number("pw", 160, 16, 256)
+            if pw is None:
+                return u_fail("bad pw (want 16..256)", 400)
+            ph = u_number("ph", 120, 16, 192)
+            if ph is None:
+                return u_fail("bad ph (want 16..192)", 400)
+            pad = u_pad()
+            if pad is None:
+                return u_fail("bad pad (want 0..8192)", 400)
+            try:
+                got = svc.picture(t, i, k, pw, ph, hold=hold)
+                u_told(got)
+                if wants_json():
+                    return Response(json.dumps(svc.picture_json(got)) + "\n",
+                                    mimetype="application/json")
+                return Response(got["body"] + bytes(pad),
+                                mimetype="application/octet-stream")
+            except Exception as ex:                  # noqa: BLE001
+                return u_refused(ex)
+
+        # The two download routes. WHICH entries may be downloaded is the
+        # service's to say (the rule the app's own tabs follow): it answers
+        # 403 for the others, here and for each file, whatever is asked.
+        @app.route("/u/files")
+        def _u_files():
+            svc = self._browse
+            if svc is None or getattr(svc, "files", None) is None:
+                return u_fail("this bridge has no catalogue service", 501)
+            t, i, hold = u_entry()
+            if not isinstance(t, int):
+                return t
+            first = u_number("from", 0, 0, 65535)
+            if first is None:
+                return u_fail("bad from (want 0..65535)", 400)
+            n = u_number("n", 12, 1, 12)
+            if n is None:
+                return u_fail("bad n (want 1..12)", 400)
+            try:
+                got = svc.files(t, i, first, n, hold=hold)
+                u_told(got)
+                if wants_json():
+                    return Response(json.dumps(svc.files_json(got)) + "\n",
+                                    mimetype="application/json")
+                return Response(got["body"],
+                                mimetype="application/octet-stream")
+            except Exception as ex:                  # noqa: BLE001
+                return u_refused(ex)
+
+        @app.route("/u/file")
+        def _u_file():
+            svc = self._browse
+            if svc is None or getattr(svc, "file", None) is None:
+                return u_fail("this bridge has no catalogue service", 501)
+            t, i, _hold = u_entry()
+            if not isinstance(t, int):
+                return t
+            f = u_number("f", -1, 0, 65535)
+            if f is None:
+                return u_fail("bad f (want 0..65535)", 400)
+            if f < 0:
+                return u_fail("missing ?f= (the file's number in the "
+                              "manifest, from 0)", 400)
+            s = u_number("s", -1, 0, 65535)
+            if s is None:
+                return u_fail("bad s (want 0..65535)", 400)
+            pad = u_pad()
+            if pad is None:
+                return u_fail("bad pad (want 0..8192)", 400)
+            try:
+                # No path is taken from the request: the service opens the
+                # file its manifest holds under that number, and nothing
+                # else. The body is read from the disk as it goes out.
+                got = svc.file(t, i, f, None if s < 0 else s)
+            except Exception as ex:                  # noqa: BLE001
+                return u_refused(ex)
+            if s > 0 and not got["last"] and not self._verbose:
+                # A file taken slice by slice would bury the console: the
+                # first and the last slice keep their line, as /get's do.
+                request.environ["zxnu.trace_quiet"] = True
+            chunks, length = got["chunks"], got["length"]
+            if pad:
+                chunks = itertools.chain(chunks, (bytes(pad),))
+                length += pad
+            return Response(chunks, mimetype="application/octet-stream",
+                            headers={"Content-Length": str(length)},
+                            direct_passthrough=True)

@@ -60,6 +60,10 @@ SUITES = [
     # catalogs and the wiring tripwires - headless; the real tab is driven
     # in offscreen phases 7 and 18.
     ("test_legacy_nextsync_tab.py", 120, None),
+    # A search box with autocompletion stays one that can be clicked into
+    # (9.7.81): a popup's focus policy reaches the line edit it has for a
+    # focus proxy, and four panes set it on every suggestion list.
+    ("test_search_box_focus.py", 120, None),
     ("test_openal_install.py",   120, None),
     ("test_startup_tab_activation.py", 120, None),
     ("test_transfer_tab.py",     120, None),
@@ -136,6 +140,13 @@ SUITES = [
     ("test_image_filter_selection.py", 120, None),
     ("test_remote_explorer_widget.py", 180, None),
     ("test_http_bridge.py",     240, "flask"),
+    # The bridge's catalogue routes (/u/hello, /u/list, /u/sheet) and
+    # zxnu_browse, the service behind them: fake sources, no network.
+    ("test_browse_routes.py",   180, "flask"),
+    # zxnu_nextpic: the pictures of /u/sheet as the Next stores them (the
+    # palette, the fit, the column order, the run-length code). QImage
+    # alone: no application object, no Flask, no network.
+    ("test_nextpic.py",         120, None),
     # The MCP server (9.7.57): the JSON-RPC dispatcher, the loopback HTTP
     # transport, the stdio shim and every tool over a fake host - headless.
     ("test_mcp_server.py",      180, None),

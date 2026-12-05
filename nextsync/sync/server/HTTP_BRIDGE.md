@@ -656,6 +656,626 @@ Prints the reference above in one screen — handy straight on a Next:
 
 ---
 
+## The catalogue routes (`/u/...`)
+
+These routes are for **ZX Next Remote's Unite! browser**: a Next asks this PC
+what the app's Unite! tab lists (GetIt, ZXDB and zxArt, and for a search
+your own itch.io library too, while the app is connected to itch.io) and
+shows it on its own screen. They are of another kind than every route above:
+
+* they act on **the PC's catalogues**, never on a Next's card, and they
+  **need no Next connected** (a session selector's value is not looked at).
+  They change nothing, with one exception: `/u/files` makes this PC
+  download an entry into the app's own downloads folder, as the app's own
+  download does;
+* they are all `GET`, and the bearer token applies to them as to any route;
+* they **do not queue behind the connection limit**: a search can hold its
+  answer for seconds, and must not stall a `.http` user of the same bridge;
+* they exist only inside ZX-Next-Unite. A bridge started without the
+  catalogue service (`nextsync5.py -http`) answers each of them
+  `501 ERR this bridge has no catalogue service`.
+
+`/u/hello`, `/u/list`, `/u/sheet`, `/u/item`, `/u/pic`, `/u/files` and
+`/u/file` are here since 9.7.81. itch.io is among the sources **for a
+search only**, as in the Unite! tab, and it is **your own library** (what
+your account made, bought or put in a collection), never the whole of
+itch.io: see **itch.io** under `/u/list`.
+
+### `GET /u/hello` — is the catalogue service there?
+
+```
+curl "http://localhost/u/hello"
+OK unite-browser 1 9.7.81
+```
+`unite-browser`, the protocol number (1), the app's version. With `&json=1`:
+`{"ok": true, "service": "unite-browser", "protocol": 1, "version": "9.7.81"}`.
+A `404` means a ZX-Next-Unite older than these routes; a `501`, a bridge with
+no catalogue service.
+
+### `GET /u/list?mode=latest` — a page of Latest, Random or Search
+
+```
+curl "http://localhost/u/list?mode=latest&json=1"
+curl "http://localhost/u/list?mode=search&q=santa&page=2" --output page2.bin
+```
+
+| Parameter | Meaning |
+|---|---|
+| `mode` | `latest`, `random` or `search`. May be left out when `t` is given |
+| `q` | the search text: 3 characters at least, 64 at most (`search` only) |
+| `page` | from 1 (the default). A page past the end is not an error: it answers the header with a count of 0 |
+| `n` | entries a page, 1 to 12 (the default) |
+| `t` | a result token from an earlier answer: read THAT result again |
+| `w` | the longest the request may wait for the sources, 0 to 6 seconds; left out, the limits under **Pending** |
+
+**Results and tokens.** The first request (no `t`) asks the catalogues and
+makes a *result*; every answer carries its token `t`, a number from 1 to
+65535. Ask for the other pages, or ask again while the result is pending,
+with that `t`: the catalogues are not asked twice and the entries keep their
+numbers. The bridge holds the 8 most recently used results and forgets one
+600 seconds after its last use; a `t` it no longer knows answers
+`410 ERR result expired`, and the caller starts again without `t`. Without
+`t`, a `latest` or a `search` for the same words (whatever their case) made
+less than 60 seconds ago is joined rather than asked again, unless one of
+its sources had failed; a `random` is always new.
+
+**Pending.** The sources are asked at the same time and do not answer at the
+same speed (a zxArt search takes about ten seconds, the others well under
+one). A request waits at most 6 seconds for a first source and at most 2
+seconds once one has answered, then answers what it has with the state
+*pending*; the sources go on, and the next request with the same `t` gets
+more. A result is *complete* when every source has answered or failed. A
+source that fails, or has not answered after 30 seconds, is **flagged as
+failed, never shown as an empty answer**: the others are listed. `w` lowers
+both waits, and `w=0` answers at once with what there is: the Next's browser
+reads a pending result again that way, a second after the last answer,
+because it hears no key while a request is on its way.
+
+**Order.** GetIt first, then the account's own itch.io library (a Search
+only), then ZXDB, then zxArt, and the entries known to have no picture last.
+The library comes before the two archives because a Next shows twelve
+entries a page and the library's matches are the few the user owns: behind
+twenty of ZXDB's and twenty of zxArt's they were on the last page. An entry keeps the
+number it was first given, so what arrives after an answer was given out is
+listed after everything in that answer: a pending search can end with a late
+source's entries behind those of a source that normally follows it, and that
+late source's entries without a picture are the last of its own batch, not
+of the whole list.
+
+**itch.io.** A `search` also lists the games of your itch.io library whose
+title or author's name holds the search text, whatever the case: the rule
+of the app's itch.io tab, over the library that tab holds once it is
+connected (Connect in the itch.io tab, with your API key). `latest` and
+`random` never list itch.io, as in the Unite! tab. While the app is **not
+connected** to itch.io (or has no itch.io tab) a search has **no itch.io at
+all**: no entry, no failed bit, no pending bit, and no `itchio` among the
+JSON form's `sources`; it is not an error. Connected, itch.io is a source
+like the others: if the app has not loaded the library yet (it does so in
+the background right after it connects) the bridge asks itch.io for it, and
+if that fails itch.io is flagged as failed, never shown as an empty library.
+A search made while the app was not connected is not joined by one made once
+it is.
+
+**Statuses.** `200`; `400` a bad `mode`, a search too short or too long, a
+bad `n`, `page` or `t` (`ERR ...`, or the JSON error shape with `&json=1`);
+`401` the bearer token; `410` the result is gone; `501` no catalogue
+service; `502` the service itself failed.
+
+**The compact form** is the default: `application/octet-stream`, always with
+a `Content-Length`, a 16-byte header then one 96-byte record per entry (a
+full page of 12 is 1168 bytes). Numbers of two bytes have the low byte first.
+
+Header:
+
+| Bytes | Content |
+|---|---|
+| 0..1 | `0x55 0x4C` ("UL") |
+| 2 | format version: 1 |
+| 3 | state: 0 complete, 1 pending |
+| 4 | count: the records in this body |
+| 5 | page (from 1, capped at 255) |
+| 6 | pages (capped at 255; 1 for an empty result) |
+| 7 | the sources that FAILED, a bit each: bit 0 GetIt, bit 1 ZXDB, bit 2 zxArt, bit 3 itch.io |
+| 8..9 | the entries in the result so far |
+| 10..11 | `t` |
+| 12 | the sources still PENDING, the same bits |
+| 13 | the length of a record: 96 |
+| 14..15 | zero |
+
+Record:
+
+| Bytes | Content |
+|---|---|
+| 0 | flags: bit 0 the entry has a picture; bit 1 a download is offered; bit 2 favourite (always 0 for now); bit 3 not known yet whether it has a picture (one more request tells) |
+| 1 | source: 0 GetIt, 1 ZXDB, 2 zxArt, 3 itch.io |
+| 2 | rating in tenths of a star, 0 to 50 (zxArt's votes); 255 = none |
+| 3 | zero |
+| 4..51 | title, 48 bytes |
+| 52..75 | author, 24 bytes |
+| 76..85 | category, 10 bytes (GetIt's category, ZXDB's and zxArt's genre, itch.io's kind: `game`, `tool`...) |
+| 86..93 | size, 8 bytes, as the source writes it (`364KB`), else empty |
+| 94..95 | year, 0 = none |
+
+Each text field is cut to its length less one and filled with NUL bytes, so
+it always ends with a NUL. The text is folded to what the Next's ROM font
+draws: accents are dropped (`é` becomes `e`), typographic quotes and dashes
+become `'`, `"` and `-`, the copyright sign becomes character 127 (where that
+font has it), any other character outside 32..126 becomes `?`, and runs of
+white space become one space. The download flag follows what the app's own
+tabs offer; for an itch.io entry, see `/u/files`. An itch.io entry's
+picture is its cover. zxArt's list carries no author name, so that field is
+empty for zxArt entries for now.
+
+**The JSON form** (`&json=1`) says the same, with the sources' own text
+(not folded, not cut):
+
+```
+{"ok": true, "state": "complete", "t": 4660, "page": 1, "pages": 5, "total": 58,
+ "sources": {"getit": "ok", "zxdb": "ok", "zxart": "ok"},
+ "entries": [
+  {"i": 0, "source": "getit", "id": "022dd3", "title": "Santa & The Magic Wagon",
+   "author": "Hi8Bytes - Julien Clauzel", "category": "Game", "size": "364KB",
+   "year": 0, "rating": null, "picture": true, "download": true},
+  ...]}
+```
+`i` is the entry's number in the result, from 0. `state` is `complete` or
+`pending`; a source is `ok`, `failed` or `pending`; `picture` is `true`,
+`false`, or `null` when one more request is needed to know. `sources` names
+the sources this result was put to: `"itchio"` is among them, and `source`
+is `"itchio"` for its entries, only for a search made while the app was
+connected to itch.io.
+
+### `GET /u/sheet?t=4660` — the pictures of a page, ready for the Next's screen
+
+```
+curl "http://localhost/u/sheet?t=4660&json=1"
+curl "http://localhost/u/sheet?t=4660&page=2&w=0" --output sheet2.bin
+```
+
+The pictures of one page of a result, ready to store in the Next's
+256-colour Layer 2 screen: **one palette for the whole page**, then a
+thumbnail for each entry.
+
+| Parameter | Meaning |
+|---|---|
+| `t` | the result token of `/u/list`. Required |
+| `page`, `n` | the page, as `/u/list` numbers it: from 1 (the default), 1 to 12 entries a page (12 the default) |
+| `pw`, `ph` | the size of a thumbnail in pixels: 16 to 96 by 16 to 72 (64 by 48 the default, what the Next's browser asks) |
+| `from` | the first cell wanted, 0 to 11 (0 the default): a sheet cut short on its way is asked again from the first picture that did not arrive |
+| `w` | the longest the request may wait for the sheet, 0 to 6 seconds; left out, 6. The Next's browser always sends `w=0` |
+
+**The work is done in the background.** The bridge starts fetching and
+converting a page's pictures when it serves that page of the list in its
+compact form, so the sheet is usually ready when it is asked for, a moment
+later; a sheet nobody started is started by its first request. Until it is
+ready the answer is *pending*: a header alone, ask again. The pictures of a
+page are fetched four at a time. A ZXDB entry costs one request more, which
+tells where its picture is and whether it has one. A picture that the
+source does not list, that could not be fetched, that is not a picture, or
+that has not come after 10 seconds is **flagged in its record and holds up
+no other**. The pictures that should have come and did not are named in one
+line of the app's console the first time the sheet is handed out
+(`/u/sheet: t=4660 page 1: no picture for cell 5 (getit 0a1b2c: ...)`); one
+its source does not list is no failure and is not named.
+
+**A finished sheet is kept for as long as its result lives**, so the
+palette of a page does not change while its `t` lives, and the cells a Next
+has already drawn stay right when it asks again with `from`. One case makes
+a new sheet, with a palette of its own: a page of a *pending* result that
+has more entries now than when its sheet was made (the pictures it already
+had are not fetched again). The sheet is of the page as the lists handed
+out so far show it, so its header's count of entries says which one it is.
+(The bridge holds twelve sheets a result, far more than a Next asks for:
+past that the least recently used is dropped, and made again if asked.)
+
+**Statuses.** As `/u/list`: `200`; `400` a missing or bad `t`, a bad
+`page`, `n`, `pw`, `ph`, `from` or `w`; `401` the bearer token; `410` the
+result is gone; `501` no catalogue service; `502` the service itself
+failed. A page past the end is not an error: it answers a header, a palette
+and no record.
+
+**The body** is `application/octet-stream`, always with a `Content-Length`.
+Numbers of two bytes have the low byte first.
+
+Header, 16 bytes:
+
+| Bytes | Content |
+|---|---|
+| 0..1 | `0x55 0x53` ("US") |
+| 2 | format version: 1 |
+| 3 | state: 0 the sheet follows, 1 pending (the pictures are still being fetched: nothing follows, ask again) |
+| 4 | the picture records that follow |
+| 5 | page (capped at 255) |
+| 6 | `pw` |
+| 7 | `ph` |
+| 8 | `from`: the cell of the first record |
+| 9 | the entries on the page (the cells run from 0 to this, less one) |
+| 10..11 | `t` |
+| 12..13 | the bytes of palette that follow: 512, or 0 when pending |
+| 14..15 | zero |
+
+**The palette, 512 bytes:** the 256 entries of Layer 2's first palette in
+order, two bytes each, exactly what the Next's register `0x44` takes:
+`RRRGGGBB`, then the ninth bit (blue's lowest) in bit 0, the other seven
+bits zero.
+
+* Sixteen entries are the Next program's own and keep the value a power-on
+  palette gives them, so its text and frames do not change colour when a
+  palette loads: `0x00`, `0x01`, `0x02`, `0x03`, `0x1C`, `0x1F`, `0x24`,
+  `0x49`, `0x6D`, `0x92`, `0xB6`, `0xC0`, `0xE0`, `0xF0`, `0xFC`, `0xFF`
+  (entry `i` is `RRRGGGBB` = `i`, ninth bit = the OR of its two blue bits).
+  A picture may use them as the colours they are.
+* The 240 others hold the colours the page's pictures use most, among the
+  Next's 512 (each pixel counted as its nearest one); a colour one of the
+  sixteen already shows takes none of them, and entries left over are
+  black.
+* No entry's first byte is `0xE3`: that value is the screen's transparency
+  key, and a pixel of it would show what is behind Layer 2. The pixels of
+  the two colours it stands for count for their nearest neighbour instead
+  (the Spectrum's BRIGHT magenta is shown as 219, 0, 255).
+
+Then one record for each cell from `from` on, in order:
+
+| Bytes | Content |
+|---|---|
+| 0 | the cell, 0 to 11 |
+| 1 | flags: bit 0 the pixels are run-length coded (else raw); bit 7 no picture (the length is 0: the entry has none, or it could not be fetched) |
+| 2..3 | the length of what follows |
+| 4.. | the pixels |
+
+The pixels are palette indices, **column by column from the left, each
+column from its top**: `pw` x `ph` of them, the order the Next's 320x256
+screen stores them in. Each is the index of the nearest palette entry;
+nothing is dithered. Raw, that is `pw` x `ph` bytes. Coded, it is a string
+of runs: a control byte `c`, then for `c` under 128, `c` + 1 pixels as they
+are; for `c` of 128 or more, one byte to repeat `c` - 126 times (2 to 129).
+A run may go on from the foot of a column into the top of the next. A
+picture is sent raw when coding it would make it longer. A picture is
+always the whole `pw` x `ph`: one of another shape is scaled to fit, its
+shape kept, and centred on black (entry `0x00`). PNG, JPEG, GIF (its first
+frame), WebP and BMP files are read, and the 6912 bytes of a ZX Spectrum
+screen.
+
+A full sheet of twelve at 64 by 48 is 20 to 30 KB for real pages
+(16 + 512 + 12 x 4 bytes, and 36,864 of pixels before coding).
+
+**The JSON form** (`&json=1`) says the same without the palette and the
+pixels, for people and scripts:
+
+```
+{"ok": true, "state": "complete", "t": 4660, "page": 1, "pw": 64, "ph": 48,
+ "from": 0, "cells": 12, "fetched": 12, "bytes": 24891,
+ "records": [
+  {"cell": 0, "flags": 1, "length": 2210, "picture": true, "coded": true, "why": ""},
+  {"cell": 1, "flags": 128, "length": 0, "picture": false, "coded": false,
+   "why": "the source lists no picture"},
+  ...]}
+```
+`cells` is the entries on the page, `fetched` the pictures settled so far,
+`bytes` the length of the compact body; `why` says why a cell has no
+picture. Pending, `records` is empty. The list asked with `&json=1` starts
+no picture: only its compact form does.
+
+### `GET /u/item?t=4660&i=0` — one entry, as a detail view shows it
+
+```
+curl "http://localhost/u/item?t=4660&i=0&json=1"
+curl "http://localhost/u/item?t=4660&i=13&w=0" --output item13.bin
+```
+
+What a detail view shows of one entry: its fields, how many pictures it
+has, and its description as lines ready to print on the Next.
+
+| Parameter | Meaning |
+|---|---|
+| `t` | the result token of `/u/list`. Required |
+| `i` | the entry's number in the result, from 0 (record `k` of page `p` of 12 is entry `(p - 1) * 12 + k`; the JSON list gives it as `i`). Required |
+| `w` | the longest the request may wait, 0 to 6 seconds; left out, 6. The Next's browser sends `w=0` |
+
+**Each source is asked for the entry alone**, the way the app's own tabs
+ask when an entry is opened, and that takes a request or more, so the
+answer can be *pending* like a sheet's: a header alone, ask again. The
+bridge starts on it when the entry is first asked for and keeps the answer
+for as long as the result lives.
+
+| Source | Asked | Gives |
+|---|---|---|
+| GetIt | the entry's own record (`/nx/<id>/f/`) | its description, version and date; one picture |
+| ZXDB | the entry (`/entries/<id>`; the request a sheet's thumbnail makes, made once for both) | its description or, without one, its remarks; the whole genre; every screen and inlay |
+| zxArt | the production, its releases, its authors | its description; the names of its groups and authors, which the list has as numbers; its pictures and those its releases add |
+| itch.io | nothing: the library's record came whole with the list, so this is never pending for long and cannot fail | its short text as the description; one picture, its cover |
+
+What a source says nothing about stays as the list has it. A source that
+fails for the entry, or has not answered after 20 seconds, is a
+`502 ERR ZXDB did not answer for this entry (...)`, **never an entry with
+an empty description**; it is named once in the app's console, and asked
+again by a request made 5 seconds later or more.
+
+**Statuses.** As `/u/list`: `200`; `400` a missing or bad `t`, `i` or `w`,
+and an `i` past the result's last entry; `401` the bearer token; `410` the
+result is gone; `501` no catalogue service; `502` the source did not
+answer for this entry, or the service itself failed.
+
+**The body** is `application/octet-stream` with a `Content-Length`, 594
+bytes at most. Numbers of two bytes have the low byte first.
+
+Header, 16 bytes:
+
+| Bytes | Content |
+|---|---|
+| 0..1 | `0x55 0x49` ("UI") |
+| 2 | format version: 1 |
+| 3 | state: 0 the entry follows, 1 pending (nothing follows, ask again) |
+| 4 | flags: bit 0 it has a picture; bit 1 a download is offered (the list's rule); bit 2 favourite (always 0 for now); bit 3 the description was cut to fit |
+| 5 | source: 0 GetIt, 1 ZXDB, 2 zxArt, 3 itch.io |
+| 6 | rating, 0 to 50; 255 = none |
+| 7 | the pictures the entry has, for `/u/pic`'s `k` (0 to 255) |
+| 8 | the description lines that follow, 0 to 10 |
+| 9 | the length of a description line's record: 45 |
+| 10..11 | `t` |
+| 12..13 | `i` |
+| 14..15 | zero |
+
+Then 128 bytes of text fields, each folded to the ROM font, cut to its
+length less one and NUL-filled like a list record's:
+
+| Bytes | Content |
+|---|---|
+| 16..63 | title, 48 bytes |
+| 64..87 | author, 24 bytes |
+| 88..111 | category, 24 bytes: whole here (`Arcade Game: Maze`) |
+| 112..119 | size, 8 bytes |
+| 120..131 | date, 12 bytes: a year, or a date as the source writes it |
+| 132..143 | version, 12 bytes |
+
+Then the description, **as lines ready to print**: each a record of 45
+bytes, 44 characters at most and NULs. The tags a source puts in its text
+are dropped, the text is folded like every field and wrapped at a space (a
+word longer than a line starts one and goes on across the next); ten lines
+at most, and bit 3 of the flags says there was more. An entry with no
+description has no line: 144 bytes.
+
+**The JSON form** (`&json=1`) says the same, with the sources' own text:
+
+```
+{"ok": true, "t": 4660, "i": 0, "state": "complete", "source": "getit",
+ "id": "022dd3", "title": "Santa & The Magic Wagon",
+ "author": "Hi8Bytes - Julien Clauzel", "category": "Game", "size": "364KB",
+ "date": "2026-11-30", "version": "1.2.0", "rating": null, "picture": true,
+ "pictures": 1, "download": true, "description": "Help Santa ...",
+ "lines": ["Help Santa deliver every present before the", "..."],
+ "cut": false, "bytes": 279}
+```
+`description` is the whole text with its tags dropped; `lines` is what the
+compact form carries. Pending, the fields are the list's own and `lines`
+is empty.
+
+### `GET /u/pic?t=4660&i=0&k=0` — one picture of an entry, with its own palette
+
+```
+curl "http://localhost/u/pic?t=4660&i=0&k=0&pw=256&ph=192" --output pic.bin
+curl "http://localhost/u/pic?t=4660&i=0&k=1&json=1"
+```
+
+Picture `k` of entry `i`, scaled to fit `pw` by `ph`, **in the sheet's
+format**: the 16-byte "US" header, 512 bytes of palette under the same
+rules (the sixteen reserved entries, no first byte `0xE3`; the 240 others
+are this picture's own), and one record, cell 0.
+
+| Parameter | Meaning |
+|---|---|
+| `t`, `i` | the entry, as for `/u/item`. Required |
+| `k` | the picture, from 0 (the default) and under the count `/u/item` gave. Picture 0 is the one the sheet's thumbnail is made from |
+| `pw`, `ph` | the size in pixels: 16 to 256 by 16 to 192 (160 by 120 the default, what the Next's detail view asks; 256 by 192 for the whole picture) |
+| `w` | the longest wait, 0 to 6 seconds; left out, 6 |
+
+In the header the page is 0, `from` is 0, the entries are 1, and **a `pw`
+of 256 is written as 0** (the field is a byte). A whole screen sent raw is
+49,152 bytes, which the record's two-byte length still holds. A ZX
+Spectrum screen (a 6912-byte file) asked at 256 by 192 is not scaled: it
+comes out pixel for pixel.
+
+**Pending** as a sheet is: state 1, no palette, no record; ask again. The
+entry's detail is needed first, since it lists the pictures; a `/u/pic`
+asked before `/u/item` starts on it. A picture's file is fetched once: the
+one a sheet already fetched for its thumbnail is not fetched again, nor is
+a picture asked at a second size. A picture that could not be fetched is
+a whole answer whose record is flagged (bit 7, length 0), and is named once
+in the app's console.
+
+**Statuses.** As `/u/item`, and `400` for a bad `k`, `pw` or `ph` and for
+a `k` the entry does not have (`ERR bad k (the entry has 3 picture(s))`).
+
+**The JSON form** (`&json=1`) gives the state, the record's flags and
+length, the length of the compact body and, for a flagged record, why.
+
+### `GET /u/files?t=4660&i=0` — download an entry to this PC, and list its files
+
+```
+curl "http://localhost/u/files?t=4660&i=0&json=1"
+curl "http://localhost/u/files?t=4660&i=0&from=6&n=6&w=0" --output files.bin
+```
+
+The files a download of entry `i` is made of. **The first request starts
+the work on this PC**: the app fetches the entry from its source into its
+own downloads folder, as its own download does, unpacks a zip (the Next
+cannot), and lists what there is. Until that is done the answer says
+*preparing*; then it is the *manifest*, kept for as long as the result
+lives.
+
+| Parameter | Meaning |
+|---|---|
+| `t`, `i` | the entry, as for `/u/item`. Required |
+| `from` | the first file wanted, 0 to 65535 (0 the default) |
+| `n` | how many records at most, 1 to 12 (12 the default; the Next's browser asks 6) |
+| `w` | the longest wait, 0 to 6 seconds; left out, 6 |
+
+**Which entries can be downloaded is the app's decision**, the one its own
+tabs follow and the one the download flag of `/u/list` and `/u/item` shows.
+An entry whose download is not offered is a
+`403 ERR no download is offered for this entry (...)`, here and on
+`/u/file`, whatever else is asked; nothing is fetched for it.
+
+An **itch.io** entry's download is offered when your account can download
+the game through itch.io's API: it holds a download key for it (bought, or
+claimed), or the game is one of your own projects. Two entries are never
+offered, CSpect and ZX Next Remote: the app installs those from its itch.io
+tab, which sets them up. And the offer lasts only while the app stays
+connected to itch.io: disconnected, the flag is off and both routes answer
+the `403`, even for a manifest already made.
+
+**What is downloaded, and where.** Into a folder of the entry's own, named
+after its title, under the app's downloads folder (`downloads` beside the
+app's data): for a GetIt entry, its file, in `downloads/<title>`. Where a
+source lists several files for an entry and the app offers its downloads,
+each is fetched into the one folder, and a file that fails is left out. For
+an itch.io entry it is the newest file your account can list for the game,
+in `downloads/<title> (itch.io <the file's number>)/<author>/<game>/files`:
+the layout of the itch.io tab's own folder, in a folder apart, so what the
+tab installed (in `downloads/itchio`) is neither changed nor listed. A game
+itch.io lists no file of for your account is a failed download, `Nothing to
+download`.
+
+A zip is unpacked beside itself and removed; one that is password
+protected, or would unpack to more than 512 MB or 5000 files, is left as it
+is and listed as a file. The download and its folder are named in the app's
+console when it ends. A download that fails is tried again by a request
+made 5 seconds later or more.
+
+**Statuses.** As `/u/item`, and `403` as above.
+
+**The body** is `application/octet-stream` with a `Content-Length`. Numbers
+of more than one byte have the low byte first.
+
+Header, 16 bytes:
+
+| Bytes | Content |
+|---|---|
+| 0..1 | `0x55 0x46` ("UF") |
+| 2 | format version: 1 |
+| 3 | state: 0 ready (records follow), 1 preparing (nothing follows, ask again), 2 failed (a reason follows) |
+| 4 | preparing: how far, 0 to 100, or 255 when not known (the source gave no length). 100 when ready |
+| 5 | the records that follow |
+| 6 | the length of a record: 136 |
+| 7 | zero |
+| 8..9 | the files in the whole manifest |
+| 10..11 | `t` |
+| 12..15 | the bytes in the whole manifest |
+
+**Failed** is followed by 64 bytes: the reason as a line of text ready to
+print, NUL-ended: `The source did not answer`, `Nothing to download`, `The
+download failed`, `The download took too long` (ten minutes).
+
+**Ready** is followed by one record of 136 bytes for each file from `from`
+on, `n` at most, in the manifest's order, which never changes (the order
+of the files' places in the download's folder). A `from` past the last
+file answers the header alone.
+
+| Bytes | Content |
+|---|---|
+| 0..3 | the file's length |
+| 4..11 | its CRC-32 as eight hexadecimal digits, capitals, no NUL |
+| 12..135 | its path, NUL-ended: 123 characters at most |
+
+* **A path is relative, with `/` between its parts, and its first part is
+  the entry's own folder**: its title, folded, 40 characters at most. So a
+  Next writes each file at its games folder + the path, and makes the
+  folders on the way.
+* **Every part is folded to what FAT and the ROM font take**: the
+  characters 32 to 126 (accents dropped, the copyright sign as `(c)`),
+  none of `\ / : * ? " < > |` (each becomes `_`, and so does a character
+  the font does not have), no dot and no space at either end, never empty.
+  `.` and `..` are never sent as a part.
+* **Two paths that are the same after folding are made distinct**, with
+  `~2`, `~3` before the extension. FAT takes `A` and `a` for one name, so
+  two that differ by their case only are made distinct too, and so is a
+  file named as a folder beside it.
+* **A path longer than 123 characters has its file's name cut**, the
+  extension kept. When its folders alone leave no room for a name, the
+  file goes straight into the entry's own folder. No file is left out for
+  its path.
+* There is no record for a folder, and an empty folder is not made. A link
+  found in a download is neither followed nor listed.
+* A file longer than 8 MB is listed like any other (the Next's browser
+  does not take it, and names it). A file of 4 GB or more is not listed:
+  the record has no length for it.
+
+**The JSON form** (`&json=1`):
+
+```
+{"ok": true, "t": 4660, "i": 0, "state": "ready", "percent": 100,
+ "files": 8, "bytes": 8391670, "from": 0, "reason": "",
+ "records": [
+  {"f": 0, "path": "Santa & The Magic Wagon/santa.nex", "length": 372736,
+   "crc": "7ED5BB32"},
+  ...]}
+```
+`state` is `preparing`, `ready` or `failed`; `f` is the file's number, for
+`/u/file`.
+
+### `GET /u/file?t=4660&i=0&f=0` — one file of a download
+
+```
+curl "http://localhost/u/file?t=4660&i=0&f=0" --output santa.nex
+curl "http://localhost/u/file?t=4660&i=0&f=0&s=3" --output slice3.bin
+```
+
+The bytes of file `f` of that manifest (from 0), whole, as
+`application/octet-stream` with its `Content-Length`; it is read from the
+disk as it is sent, so its size does not matter. With `s`, slice `s` of the
+file instead: the 1024 bytes from `s` x 1024, fewer in the last slice.
+
+| Parameter | Meaning |
+|---|---|
+| `t`, `i` | the entry, as for `/u/files`. Required |
+| `f` | the file's number in the manifest, 0 to 65535. Required |
+| `s` | a slice, 0 to 65535; left out, the whole file |
+| `pad` | filler after the answer, 0 to 8192 bytes (below) |
+
+**No path ever travels in a request.** The route opens the file the
+manifest holds under that number and nothing else, and only if, every link
+followed, it is still inside the download's folder and still the length
+that was listed; otherwise it answers `502` and the file is named in the
+app's console.
+
+**Statuses.** As `/u/files` (the `403` included), and: `409` when no
+manifest is ready for the entry (ask `/u/files` first, until it says
+ready); `400` for an `f` the manifest does not have and for a slice past
+the file's end (an empty file has one slice, slice 0, of no byte).
+
+A Next takes each file whole, compares the CRC-32 of what it wrote with the
+manifest's, and on a mismatch takes the file again slice by slice, up to
+three times. In the app's console only the first and the last slice of a
+file have their line.
+
+### `pad=N` — filler after a streamed answer
+
+```bash
+curl "http://localhost/u/pic?t=4660&i=0&pad=5840" --output pic-padded.bin
+```
+
+`/u/sheet`, `/u/pic` and `/u/file` take `pad`, 0 to 8192 (absent is 0;
+anything else is a `400`): that many zero bytes are sent after the answer
+and counted in its `Content-Length`. An error answer and the JSON form
+carry none; the other routes ignore it.
+
+It exists for the Next's network module. An ESP8266 that hardware flow
+control is holding when this PC closes the connection drops what it had not
+yet handed to the Next: the end of the answer, up to its TCP window of 2920
+bytes. A picture or a file keeps the Next busy for seconds, so the module is
+held, and a picture then stopped short of its box on such a board. With
+filler past the window, what is dropped is filler. The Next asks for
+`pad=5840` where flow control is armed, knows where its answer ends (a
+sheet's last record, a file's length in the manifest) and closes there, so
+it never reads the filler.
+
+Covered by `tests/test_browse_routes.py` (fake catalogues, details,
+pictures and downloads, no network; a download lands in a temporary
+folder) and `tests/test_nextpic.py` (the palette, the fit and the
+coding).
+
+---
+
 ## JSON example
 
 ```
@@ -667,6 +1287,8 @@ curl "http://localhost/rfsize?path=/games&json=1"
 
 * One command runs at a time (the -listen session is serial); concurrent
   HTTP requests queue up. `/status` never blocks behind a transfer.
+  The catalogue routes (`/u/...`) are outside that queue: they never touch
+  the -listen session.
 * The bridge is **plain HTTP with no encryption**, and **unauthenticated
   unless you enable the bearer token** — run it on your own LAN only. See
   **[Security](#security--treat-it-as-a-lan-only-file-server)** above for the

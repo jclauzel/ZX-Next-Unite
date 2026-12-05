@@ -1,0 +1,2263 @@
+"""zxnu_browse.py - the catalogue service behind the HTTP bridge's /u/ routes.
+
+ZX Next Remote's "Unite!" browser asks this PC for what the Unite! tab lists:
+Latest, Random and Search over GetIt, ZXDB and zxArt, and for a Search the
+user's own itch.io library too, while the app is connected to itch.io. This
+module is that list with no widget, no tab and no application object: the
+fetchers and parsers of zxnu_api, the tab's merge rule, a small store of
+results, and the two shapes a page of a result travels in (JSON, and the
+compact records the Next reads). The layouts are documented in
+nextsync/sync/server/HTTP_BRIDGE.md.
+
+    service = BrowseService()
+    snap = service.query("search", "santa")          # {'t', 'state', 'entries', ...}
+    body = service.page_bytes(snap, page=1, n=12)    # 16 + 12 * 96 bytes at most
+    while snap["state"] == "pending":
+        snap = service.query("search", "santa", t=snap["t"])
+    service.prefetch(snap["t"], page=1)              # the pictures, meanwhile
+    got = service.sheet(snap["t"], page=1)           # {'state', 'body', ...}
+    one = service.item(snap["t"], 0)                 # entry 0: its detail
+    pic = service.picture(snap["t"], 0, k=0, pw=160, ph=120)
+    lot = service.files(snap["t"], 0)                # its download: the files
+    one = service.file(snap["t"], 0, f=0)            # {'length', 'chunks', ...}
+
+A source that fails is flagged failed, never shown as an empty answer. The
+service starts no thread until it is asked something, logs nothing and holds
+every result in memory only.
+
+The pictures of a page (its "sheet") are fetched and converted in the
+background, a few at a time, by zxnu_nextpic: one palette for the page and a
+thumbnail for each entry. A picture that is missing or does not come is
+flagged in the sheet and never holds up the others.
+
+The detail of one entry (what its source says when asked for that entry
+alone: a description, a version, its pictures) is asked for in the background
+too, when the entry is first opened, and so is each of its pictures at the
+size the detail view wants.
+
+A download is the app's own, made on this PC when a Next asks for an entry's
+files: fetched into the app's downloads folder, unpacked, then listed (the
+"manifest") and handed out file by file. WHICH entries may be downloaded is
+download_offered's rule, the one the app's tabs follow; it is asked again at
+every request.
+
+itch.io is a source of another kind (ItchioSource): not a catalogue, but what
+the user's own account made, bought or put in a collection, which the app's
+itch.io tab holds once it is connected. It takes part in a Search only, as in
+the Unite! tab, and only while the app is connected: otherwise a result has no
+itch.io at all, neither an entry nor a failure. The service runs on the
+bridge's threads and the tab lives on the UI thread, so the app hands it
+ItchioApp, which reads plain values and calls nothing of Qt. An entry's
+download is offered when the account owns it or made it, CSpect and ZX Next
+Remote left to the itch.io tab, which sets them up.
+
+What is NOT here: itch.io in Latest and Random, and the whole of itch.io's
+site. In the LIST, zxArt's author names stay empty (it carries ids; resolving
+them costs about 1.3 s); the detail of an entry has them.
+"""
+import collections
+import html
+import http.client
+import os
+import random
+import re
+import threading
+import time
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+import zlib
+
+import zxnu_api as api
+import zxnu_config as cfg
+import zxnu_itchio as itch          # no Qt: the itch.io API and its downloads
+import zxnu_nextpic as nextpic
+
+SERVICE_NAME = "unite-browser"
+PROTOCOL = 1
+
+#: The sources in the tab's default order ("GetIt first"), and their numbers
+#: in a compact record.
+SOURCE_CODES = {"getit": 0, "zxdb": 1, "zxart": 2, "itchio": 3}
+SOURCE_ORDER = ("getit", "zxdb", "zxart", "itchio")
+#: The order of the entries that arrive together in a result: GetIt first,
+#: then the account's own itch.io library, then the two archives. A Next
+#: shows twelve entries a page, and the library's matches are the few the
+#: user owns: after ZXDB's and zxArt's twenty each they sat on the last page
+#: (Julien, searching "transfer" for his ZX Next Transfer: page 4 of 4).
+RESULT_ORDER = ("getit", "itchio", "zxdb", "zxart")
+SOURCE_LABELS = {"getit": "GetIt", "zxdb": "ZXDB", "zxart": "zxArt",
+                 "itchio": "itch.io"}
+MODES = ("latest", "random", "search")
+MAX_QUERY_CHARS = 64
+
+# ---- the compact list (see HTTP_BRIDGE.md) ---------------------------------
+LIST_MAGIC = b"UL"
+LIST_VERSION = 1
+LIST_HEADER_LEN = 16
+RECORD_LEN = 96
+TITLE_LEN, AUTHOR_LEN, CATEGORY_LEN, SIZE_LEN = 48, 24, 10, 8
+MAX_PAGE_ENTRIES = 12
+FLAG_PICTURE = 0x01           # the entry has a picture
+FLAG_DOWNLOAD = 0x02          # a download is offered
+FLAG_FAVOURITE = 0x04         # kept for later, always 0
+FLAG_PICTURE_UNKNOWN = 0x08   # one more request tells whether there is one
+NO_RATING = 255
+
+# ---- the sheet of a page: its pictures (zxnu_nextpic has the layout) -------
+SHEET_PW, SHEET_PH = 64, 48   # the thumbnail the Next's 4 x 3 grid shows
+PICTURE_REQUEST_TIMEOUT = 8   # seconds each request of a picture may take
+
+# ---- one entry: its detail record, and one of its pictures by itself -------
+ITEM_MAGIC = b"UI"
+ITEM_VERSION = 1
+ITEM_HEADER_LEN = 16
+ITEM_CATEGORY_LEN, ITEM_DATE_LEN, ITEM_VERSION_LEN = 24, 12, 12
+ITEM_FIELDS_LEN = 128         # title, author, category, size, date, version
+LINE_LEN = 45                 # a description line: 44 characters and a NUL
+MAX_LINES = 10
+FLAG_CUT = 0x08               # the description was longer than its lines
+PIC_PW, PIC_PH = 160, 120     # the picture the Next's detail view shows
+DETAIL_REQUEST_TIMEOUT = 10   # seconds each request of a detail may take
+
+# ---- a download: its manifest, and its files one by one --------------------
+FILES_MAGIC = b"UF"
+FILES_VERSION = 1
+FILES_HEADER_LEN = 16
+FILE_RECORD_LEN = 136         # length 4, CRC-32 as 8 digits, path 124
+FILE_PATH_LEN = 124           # a path: 123 characters at most and a NUL
+REASON_LEN = 64               # why a download failed: a line and a NUL
+STATE_READY, STATE_PREPARING, STATE_FAILED = 0, 1, 2
+PERCENT_UNKNOWN = 255
+SLICE_LEN = 1024              # a slice of /u/file
+FOLDER_NAME_MAX = 40          # the entry's own folder on the Next
+DOWNLOAD_REQUEST_TIMEOUT = 60  # seconds each request of a download may take
+#: What a path's part may not hold on FAT. fold_text has already left only
+#: the ROM font's characters, where '?' stands for what it does not have.
+FAT_REFUSES = '\\/:*?"<>|'
+
+
+class BrowseError(Exception):
+    """A question the service refuses. `http_status` is what a route answers:
+    400 (a bad mode, a search too short), 410 (a result that is gone) or
+    502 (a source that did not answer for an entry). `log` is a line for
+    the app's console the first time a failure is handed out, else ''."""
+
+    def __init__(self, http_status, message, log=""):
+        super().__init__(message)
+        self.http_status = int(http_status)
+        self.log = log
+
+
+# ---------------------------------------------------------------------------
+# Text for the Next
+# ---------------------------------------------------------------------------
+
+# Code points, so this file stays ASCII: single quotes and primes, double
+# quotes and guillemets, hyphens and dashes and the minus sign, the fraction
+# slash (what NFKD makes of a one-half sign).
+_FOLD = {}
+for _to, _points in (
+        ("'", (0x2018, 0x2019, 0x201A, 0x201B, 0x2032)),
+        ('"', (0x201C, 0x201D, 0x201E, 0x201F, 0x2033, 0x00AB, 0x00BB)),
+        ("-", (0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2015, 0x2212)),
+        ("/", (0x2044,))):
+    for _point in _points:
+        _FOLD[chr(_point)] = _to
+COPYRIGHT = chr(0x00A9)       # the ZX ROM font draws it as character 127
+
+
+def fold_text(text, capacity=None):
+    """`text` in the characters the Next's ROM font has (32..126, and 127 for
+    the copyright sign): compatibility-decomposed, combining marks dropped,
+    typographic quotes and dashes as their ASCII twins, every other character
+    as '?', runs of white space as one space, no space at either end. Cut to
+    `capacity` characters when given - no ellipsis, no space left at the cut.
+    """
+    out = []
+    for ch in unicodedata.normalize("NFKD", "" if text is None else str(text)):
+        if unicodedata.combining(ch):
+            continue
+        if ch == COPYRIGHT:
+            out.append("\x7f")
+        elif ch.isspace():
+            out.append(" ")
+        else:
+            ch = _FOLD.get(ch, ch)
+            out.append(ch if 32 <= ord(ch) <= 126 else "?")
+    folded = " ".join("".join(out).split())
+    if capacity is not None:
+        folded = folded[:max(0, int(capacity))].rstrip()
+    return folded
+
+
+def _field(text, length):
+    """`text` folded into a field of `length` bytes that always ends with a
+    NUL: at most length - 1 characters, the rest NUL bytes."""
+    raw = fold_text(text, length - 1).encode("latin-1", "replace")
+    return raw + bytes(length - len(raw))
+
+
+def _field_words(text, length):
+    """_field for a short label the Next shows whole (the category): a text
+    too long for the field is cut after its last whole word that fits, so
+    'Arcade Game' in ten bytes is 'Arcade', not 'Arcade Ga'. A first word
+    too long by itself is cut like any field."""
+    folded = fold_text(text)
+    if len(folded) > length - 1:
+        whole = folded[:length].rpartition(" ")[0].rstrip(" :,;-/")
+        folded = whole or folded
+    return _field(folded, length)
+
+
+def plain_text(value):
+    """A description as plain text: the tags a source may put in it are
+    dropped the way the app's own detail view drops them (a line break, a
+    paragraph and a list item start a new line), the entities decoded."""
+    raw = "" if value is None else str(value)
+    raw = re.sub(r"<br\s*/?>|</?(p|div)(\s[^>]*)?>|</li\s*>", "\n", raw,
+                 flags=re.IGNORECASE)
+    raw = re.sub(r"<li(\s[^>]*)?>", "\n- ", raw, flags=re.IGNORECASE)
+    raw = html.unescape(re.sub(r"<[^>]+>", "", raw))
+    return re.sub(r"\n\s*\n+", "\n", raw).strip()
+
+
+def wrap_text(text, width=LINE_LEN - 1, lines=MAX_LINES):
+    """`text` folded for the Next (fold_text: one paragraph) and wrapped at
+    a space into lines of `width` characters at most; a word longer than a
+    line starts one and is cut across the next. Returns (the first `lines`
+    lines, whether there were more)."""
+    out, line = [], ""
+    for word in fold_text(text).split(" "):
+        while word:
+            if not line:
+                line, word = word[:width], word[width:]
+            elif len(line) + 1 + len(word) <= width:
+                line, word = line + " " + word, ""
+            else:
+                out.append(line)
+                line = ""
+    if line:
+        out.append(line)
+    return out[:lines], len(out) > lines
+
+
+# ---------------------------------------------------------------------------
+# One entry, the same keys for every source
+# ---------------------------------------------------------------------------
+
+def _year(value):
+    try:
+        year = int(str(value).strip()[:4] or 0)
+    except ValueError:
+        return 0
+    return year if 0 < year <= 0xFFFF else 0
+
+
+def _rating(value):
+    """Tenths of a star on a 0..5 scale (0..50), or None."""
+    if value in (None, "", 0, "0"):
+        return None
+    try:
+        return max(0, min(50, int(round(float(value) * 10))))
+    except (TypeError, ValueError):
+        return None
+
+
+def clean_entry(source, entry):
+    """What a result keeps of a source's entry: every key present, every type
+    as the layouts want it. `has_picture` is True, False, or None when one
+    more request must be made to know. An itch.io entry keeps three keys
+    more, which its source has no request to ask again by: 'url' (its page:
+    the account's download is found by it), 'description' (the record's
+    short text) and 'download' (whether its search found one to offer)."""
+    has = entry.get("has_picture")
+    rating = entry.get("rating")
+    out = {
+        "source": source,
+        "id": str(entry.get("id") or ""),
+        "title": str(entry.get("title") or ""),
+        "author": str(entry.get("author") or ""),
+        "category": str(entry.get("category") or ""),
+        "size": str(entry.get("size") or ""),
+        "year": _year(entry.get("year")),
+        "rating": None if rating is None else max(0, min(50, int(rating))),
+        "picture_url": entry.get("picture_url") or None,
+        "has_picture": None if has is None else bool(has),
+    }
+    if source == "itchio":
+        out.update(url=str(entry.get("url") or ""),
+                   description=str(entry.get("description") or ""),
+                   download=bool(entry.get("download")))
+    return out
+
+
+def download_offered(source):
+    """Whether the app's own tab offers a download for this source. Read from
+    zxnu_config each time it is asked: the value is the app's to change.
+    itch.io has no rule for the whole source: an entry has its own (see
+    itchio_download_offered, and BrowseService._offers)."""
+    if source == "getit":
+        return True
+    if source == "zxdb":
+        return bool(cfg.ZX_NEXT_UNITE_ZXDB_ENABLE_DOWNLOAD_BUTTONS)
+    if source == "zxart":
+        return bool(cfg.ZX_NEXT_UNITE_ZXART_ENABLE_DOWNLOAD_BUTTONS)
+    return False
+
+
+# ---------------------------------------------------------------------------
+# The real sources. The tab's own requests are closures inside its pane
+# builders, so each is written again here and names where it comes from.
+# ---------------------------------------------------------------------------
+
+class GetItSource:
+    """zxnext.uk (zxnu_getit_pane.py: getit_run_search, getit_on_random)."""
+
+    @staticmethod
+    def _list(query="", offset=0):
+        path = "/f?s=" + (urllib.parse.quote(query.lower()) if query else "")
+        if offset > 0:
+            path += f"&o={offset}"
+        entries, total, _page, _pages = api.getit_parse_file_list(
+            api.getit_fetch(path))
+        return entries, total
+
+    @staticmethod
+    def _plain(e):
+        # The picture's address follows from the id. Whether a picture is
+        # there is learnt by fetching it: like the tab, say yes until then.
+        return {"id": e.get("id"), "title": e.get("title"),
+                "author": e.get("author"), "category": e.get("category"),
+                "size": e.get("size"),
+                "picture_url": f"{cfg.GETIT_BASE_URL}/nx/{e.get('id')}/i/",
+                "has_picture": True}
+
+    def latest(self):
+        return [self._plain(e) for e in self._list()[0]]
+
+    def search(self, query):
+        return [self._plain(e) for e in self._list(query)[0]]
+
+    def random(self):
+        first, total = self._list()
+        size = cfg.GETIT_PAGE_SIZE
+        pages = max(1, (total + size - 1) // size) if total else 1
+        page = random.randint(1, pages)
+        entries = (self._list(offset=(page - 1) * size)[0] if page > 1
+                   else list(first))
+        random.shuffle(entries)
+        return [self._plain(e) for e in entries]
+
+
+class ZxdbSource:
+    """api.zxinfo.dk (zxnu_zxdb_pane.py: zxdb_run_search in "games" mode,
+    zxdb_run_random, zxdb_run_latest)."""
+
+    #: The browse request with a slash before the query. The pane asks
+    #: "/search?..." and, on 2026-12-04, the API answered that with its
+    #: catch-all text (HTTP 200, not JSON); "/search/?..." answers the list.
+    LATEST_PATH = "/search/?"
+
+    @staticmethod
+    def _params(sort):
+        return urllib.parse.urlencode({
+            "size": str(cfg.ZXDB_PAGE_SIZE), "offset": "0", "mode": "compact",
+            "sort": sort, "contenttype": "SOFTWARE"})
+
+    @staticmethod
+    def _plain(e):
+        # The picture is one more request per entry (GET /entries/<id>).
+        return {"id": e.get("id"), "title": e.get("title"),
+                "author": e.get("author"), "category": e.get("genre"),
+                "year": e.get("year"), "picture_url": None,
+                "has_picture": None}
+
+    def _ask(self, path):
+        return [self._plain(e)
+                for e in api.zxdb_parse_search(api.zxdb_fetch_json(path))[0]]
+
+    def latest(self):
+        return self._ask(self.LATEST_PATH + self._params("date_desc"))
+
+    def search(self, query):
+        return self._ask(f"/search/titles/{urllib.parse.quote(query)}?"
+                         + self._params("rel_desc"))
+
+    def random(self):
+        return self._ask(f"/entries/random/{cfg.ZXDB_PAGE_SIZE}")
+
+
+class ZxartSource:
+    """zxart.ee (zxnu_zxart_pane.py: zxart_run_search in "prods" mode,
+    zxart_on_random, _zxart_has_image)."""
+
+    @staticmethod
+    def _page(offset=0):
+        path = (f"/export:zxProd/language:{cfg._zxart_lang()}/start:{offset}"
+                f"/limit:{cfg.ZXART_PAGE_SIZE}/order:date,desc")
+        return api.zxart_parse_prod_list(api.zxart_fetch_json(path))
+
+    @staticmethod
+    def _plain(e):
+        src = e.get("_source") or {}
+        urls = [u for u in (src.get("imagesUrls") or []) if u]
+        # Names only when the list itself has them (it usually has ids).
+        names = [str(n) for key in ("groups", "authors")
+                 for n in (src.get(key) or []) if isinstance(n, str) and n]
+        return {"id": e.get("id"), "title": e.get("title"),
+                "author": ", ".join(names), "category": e.get("genre"),
+                "year": e.get("year"), "rating": _rating(src.get("votes")),
+                "picture_url": urls[0] if urls else None,
+                "has_picture": bool(urls)}
+
+    def latest(self):
+        return [self._plain(e) for e in self._page()[0]]
+
+    def search(self, query):
+        return [self._plain(e) for e in api.zxart_client_search(query)[0]]
+
+    def random(self):
+        _first, total = self._page()
+        size = cfg.ZXART_PAGE_SIZE
+        pages = max(1, (max(1, int(total or 1)) + size - 1) // size)
+        entries = self._page((random.randint(1, pages) - 1) * size)[0]
+        random.shuffle(entries)
+        return [self._plain(e) for e in entries]
+
+
+# ---------------------------------------------------------------------------
+# itch.io: the user's own library, held by the app's itch.io tab
+# ---------------------------------------------------------------------------
+
+class ItchioApp:
+    """What the app holds of itch.io now, for ItchioSource, read from plain
+    values alone. `state` is the dict of the app window's own attributes
+    (vars(window), taken once, on the UI thread) and `settings` the app's
+    configuration dictionary.
+
+    The itch.io tab (zxnu_itchio_pane.py) keeps these in the window, from
+    the UI thread: _itchio_connected; _itchio_cross_search (there only when
+    the tab was built); _itchio_library, the games of the account (None
+    until they are loaded, and again after each Connect); and
+    _itchio_collections, _itchio_owned and _itchio_created, loaded when it
+    connects. It puts a new value in each and never changes one in place,
+    so a read from another thread sees the old one or the new one whole.
+
+    This is called on the service's threads. It reads those two
+    dictionaries and copies what it finds; it calls no method of the window
+    or of a widget, touches no signal and waits for nothing."""
+
+    KEYS = ("id", "title", "url", "cover_url", "author", "short_text",
+            "classification")
+
+    def __init__(self, state, settings):
+        self._state, self._settings = state, settings
+
+    def key(self):
+        """The account's API key while the app is connected to itch.io,
+        else '' (the rule of the MCP server's catalog_sources: the tab is
+        built, and connected)."""
+        state = self._state
+        if not (state.get("_itchio_connected")
+                and callable(state.get("_itchio_cross_search"))):
+            return ""
+        return str(self._settings.get(cfg.SETTING_ITCHIO_API_KEY, "")
+                   or "").strip()
+
+    def library(self):
+        """None while the app is not connected to itch.io, else a copy of
+        what it holds: {'key', 'games' (the library's records, the KEYS of
+        each; None while the app has not loaded them), 'collections' (what
+        zxnu_itchio.library_games takes) and 'owned' (the ids of the games
+        the account holds a download key for, or made)}."""
+        key = self.key()
+        if not key:
+            return None
+        state = self._state
+        games = state.get("_itchio_library")
+        owned = {str(i) for i in list(state.get("_itchio_owned") or ())}
+        owned.update(str(g["id"])
+                     for g in list(state.get("_itchio_created") or ())
+                     if isinstance(g, dict) and g.get("id"))
+        return {"key": key,
+                "games": None if games is None else [
+                    {k: g.get(k) for k in self.KEYS}
+                    for g in list(games) if isinstance(g, dict)],
+                "collections": [
+                    dict(c) for c in list(state.get("_itchio_collections")
+                                          or ()) if isinstance(c, dict)],
+                "owned": owned}
+
+
+def itchio_set_up_by_the_app(game):
+    """Whether an itch.io entry is one the app installs from its itch.io
+    tab only, where it sets it up (emulator detection, the plugin offer,
+    the update checks): CSpect and ZX Next Remote. The rule of the MCP
+    server's catalog_download (zxnu_mcp_ops.py), which refuses them."""
+    text = (str(game.get("url") or "") + " "
+            + str(game.get("title") or "")).lower()
+    return "cspect" in text or itch.is_zxnextremote_entry(game)
+
+
+def itchio_download_offered(game, owned):
+    """Whether the download of a game of the account's library is offered:
+    the account holds a download key for it or made it (its id is in
+    `owned`), which is what zxnu_itchio.list_installable_uploads can list,
+    and the app does not set it up itself. A game the account neither owns
+    nor made is not offered: the app's tab falls back to itch-dl for those,
+    which reads itch.io's pages and runs for as long as it likes."""
+    return (str(game.get("id") or "") in owned
+            and bool(game.get("url")) and not itchio_set_up_by_the_app(game))
+
+
+class ItchioSource:
+    """The user's own itch.io library, as the itch.io tab searches it
+    (zxnu_itchio_pane.py: _itchio_cross_search): what the account made,
+    bought or put in a collection, never itch.io's whole site. Search only:
+    the Unite! tab's Latest and Random leave itch.io out.
+
+    `app` says what the app holds (ItchioApp, or anything with its key()
+    and library()). While it is not connected the source takes no part in a
+    result (takes_part): it is absent, not empty and not failed.
+
+    When the app is connected and has not loaded the library yet (the tab
+    loads it in the background right after it connects, or at its first
+    search), this asks itch.io for it as the tab would, on the thread a
+    source is asked on, and keeps nothing: the app's own copy is the one
+    read once it is there. That request failing is this source failing."""
+
+    def __init__(self, app):
+        self._app = app
+
+    def key(self):
+        try:
+            return str(self._app.key() or "").strip()
+        except Exception:               # noqa: BLE001 - not connected
+            return ""
+
+    def takes_part(self, mode):
+        return mode == "search" and bool(self.key())
+
+    def latest(self):
+        return []
+
+    def random(self):
+        return []
+
+    def search(self, query):
+        """The games whose title or author holds `query`, whatever the
+        case: the tab's own rule, in the library's order."""
+        held = self._app.library()
+        if not held:
+            return []                   # disconnected since it was asked
+        games = held.get("games")
+        if games is None:
+            games = itch.library_games(held["key"],
+                                       held.get("collections") or [])
+        q = str(query or "").strip().lower()
+        owned = held.get("owned") or ()
+        out = []
+        for g in games:
+            if not isinstance(g, dict) or not (
+                    q in str(g.get("title") or "").lower()
+                    or q in str(g.get("author") or "").lower()):
+                continue
+            cover = str(g.get("cover_url") or "").strip()
+            out.append({"id": g.get("id"), "title": g.get("title"),
+                        "author": g.get("author"),
+                        "category": g.get("classification"),
+                        "picture_url": cover or None,
+                        "has_picture": bool(cover), "url": g.get("url"),
+                        "description": g.get("short_text"),
+                        "download": itchio_download_offered(g, owned)})
+        return out
+
+    def download(self, entry, root, progress=None):
+        """What fetch_download does for the other sources, for an entry of
+        this one: the account's own download, made through zxnu_itchio as
+        the MCP server's catalog_download makes it. The newest file the
+        account can list for the game (list_installable_uploads: with its
+        download key, or as its maker) is fetched by download_owned_upload
+        into a folder of the entry's own under `root`,
+        '<title> (itch.io <the file's number>)', where it lands as in the
+        itch.io tab's folder: <author>/<game>/files/<name>. A zip is
+        unpacked there and removed, like every other download. Returns
+        that 'files' folder: what the Next is to get, and nothing else.
+
+        Not the itch.io tab's own folder (downloads/itchio): what the tab
+        installs there is its own, every version side by side, and a
+        manifest lists a folder whole. Raises DownloadError when there is
+        nothing the account can download, else what the request raises."""
+        key = self.key()
+        game = {"id": entry.get("id"), "title": entry.get("title"),
+                "url": entry.get("url")}
+        if (not key or not entry.get("download") or not game["url"]
+                or itchio_set_up_by_the_app(game)):
+            raise DownloadError("Nothing to download")
+        # Where download_owned_upload writes, under the folder it is given:
+        # <author>/<game>/files, both read from the page's address. One
+        # that would climb out of that folder is refused before anything
+        # is asked or made.
+        where = tuple(itch._author_slug_from_url(game["url"])) + ("files",)
+        if not _inside(root, os.path.join(root, *where)):
+            raise DownloadError("Nothing to download")
+        listed = itch.list_installable_uploads(game, key)
+        if listed is None or not listed[2]:
+            raise DownloadError("Nothing to download")
+        _game_id, key_id, uploads = listed
+        upload = dict(uploads[0])
+        # Only the base name: what itch.io says must not choose the folder.
+        name = os.path.basename(str(upload.get("filename") or "")
+                                .replace("\\", "/"))
+        if name in ("", ".", ".."):
+            name = "file.bin"
+        upload["filename"] = name
+        title = _tab_folder_name(entry.get("title"))[:FOLDER_NAME_MAX]
+        number = re.sub(r"[^A-Za-z0-9_-]", "_", str(upload.get("id")))
+        own = _own_folder(root, f"{title.rstrip('. ')} (itch.io {number})",
+                          str(entry.get("id") or ""))
+        files = os.path.join(own, *where)
+        itch.download_owned_upload(game, key, own, upload, key_id,
+                                   progress_cb=progress)
+        path = os.path.join(files, name)
+        if not os.path.isfile(path):
+            raise RuntimeError("itch.io's file is not where it was put "
+                               f"({path})")
+        from zxnu_mcp import unpack_downloaded_archives     # stdlib only
+        unpack_downloaded_archives(files, [path])
+        return files
+
+
+def default_sources():
+    return {"getit": GetItSource(), "zxdb": ZxdbSource(),
+            "zxart": ZxartSource()}
+
+
+#: ZXDB's own record of an entry, as the app's parser reads it: id -> (when,
+#: detail). A sheet's thumbnail and the detail view ask for the same record,
+#: one after the other; it is asked for once.
+_ZXDB_ENTRIES = collections.OrderedDict()
+_ZXDB_ENTRIES_LOCK = threading.Lock()
+ZXDB_ENTRY_TTL = 600.0
+ZXDB_ENTRY_MAX = 128
+
+
+def _zxdb_entry(entry_id, timeout):
+    """GET /entries/<id> through zxdb_parse_game_detail (zxnu_zxdb_pane.py:
+    _zxdb_thumb_fetch, zxdb_on_row_selected), kept ten minutes."""
+    entry_id = str(entry_id or "")
+    now = time.monotonic()
+    with _ZXDB_ENTRIES_LOCK:
+        kept = _ZXDB_ENTRIES.get(entry_id)
+        if kept is not None and now - kept[0] < ZXDB_ENTRY_TTL:
+            return kept[1]
+    detail = api.zxdb_parse_game_detail(api.zxdb_fetch_json(
+        f"/entries/{urllib.parse.quote(entry_id)}", timeout=timeout))
+    with _ZXDB_ENTRIES_LOCK:
+        _ZXDB_ENTRIES[entry_id] = (now, detail)
+        _ZXDB_ENTRIES.move_to_end(entry_id)
+        while len(_ZXDB_ENTRIES) > ZXDB_ENTRY_MAX:
+            _ZXDB_ENTRIES.popitem(last=False)
+    return detail
+
+
+def _zxdb_pictures(detail):
+    """The addresses of a ZXDB entry's pictures, in the order the app's own
+    viewer shows them."""
+    shots = detail.get("screenshots") or []
+    if not shots and detail.get("screenshot_url"):
+        shots = [{"url": detail["screenshot_url"]}]
+    return [s["url"] for s in shots if isinstance(s, dict) and s.get("url")]
+
+
+def _zxart_detail(entry, timeout):
+    """zxArt's record of a production, the way its tab loads one
+    (zxnu_zxart_pane.py: _zxart_load_prod): the production, its releases
+    (for the pictures they add) and the names of its authors and groups,
+    which the list carries as numbers. Only the first request must answer:
+    without the others the pictures and the names are fewer."""
+    pid = urllib.parse.quote(str(entry.get("id") or ""))
+    found = (api.zxart_fetch_json(
+        f"/export:zxProd/language:{cfg._zxart_lang()}/filter:zxProdId={pid}",
+        timeout=timeout).get("responseData") or {}).get("zxProd") or []
+    prod = found[0] if found and isinstance(found[0], dict) else {}
+    pictures = [u for u in (prod.get("imagesUrls") or []) if u]
+    try:
+        releases = (api.zxart_fetch_json(
+            f"/action:filter/export:zxRelease/filter:zxProdId={pid}",
+            timeout=timeout).get("responseData") or {}).get("zxRelease") or []
+    except Exception:                   # noqa: BLE001 - fewer pictures
+        releases = []
+    for release in releases:
+        if isinstance(release, dict):
+            for key in ("inlays", "ads", "instructions"):
+                pictures.extend(u for u in (release.get(key) or []) if u)
+    names = {}
+    try:
+        rows = (api.zxart_fetch_json(
+            f"/export:author/filter:zxProdId={pid}/limit:200/",
+            timeout=timeout).get("responseData") or {}).get("author") or []
+        names = {int(a["id"]): str(a.get("title") or "")
+                 for a in rows if isinstance(a, dict) and a.get("id")}
+    except Exception:                   # noqa: BLE001 - one by one, below
+        pass
+    authors = []
+    for info in prod.get("authorsInfo") or []:
+        if isinstance(info, dict) and info.get("authorId"):
+            try:
+                key = int(info["authorId"])
+            except (TypeError, ValueError):
+                continue
+            authors.append(names.get(key)
+                           or api._zxart_resolve_author_name(key))
+    groups = api._zxart_resolve_group_names(prod.get("groupsIds") or [])
+    return {"title": prod.get("title"),
+            "author": ", ".join(n for n in [groups] + authors if n),
+            "date": prod.get("year"),
+            "description": prod.get("description"),
+            "pictures": list(dict.fromkeys(pictures))}
+
+
+def fetch_detail(entry, timeout=DETAIL_REQUEST_TIMEOUT):
+    """What the app's own detail view shows of an entry beyond its line of
+    the list, asked of its source the way the tab asks: a dict with some of
+    'title', 'author', 'category', 'size', 'date', 'version', 'description'
+    and 'pictures' (the addresses of its pictures; the first is the one
+    fetch_picture gives). A key left out, or empty, is one the source says
+    nothing new about: the service keeps the list's own value.
+
+    * GetIt: GET /nx/<id>/f/ (getit_parse_detail): DESC, VER, DATE, and one
+      picture, the one its address is made from.
+    * ZXDB: GET /entries/<id> (zxdb_parse_game_detail): the description or
+      the remarks, the whole genre, every screen and inlay.
+    * zxArt: see _zxart_detail.
+    * itch.io: nothing is asked. The library's record came whole with the
+      list: its short text is the description (what the MCP server's
+      catalog_detail gives), and its cover, the list's own picture, is its
+      one picture.
+
+    Raises what the request raises."""
+    source, entry_id = entry.get("source"), str(entry.get("id") or "")
+    if source == "itchio":
+        text = entry.get("description")
+        return {"description": text} if text else {}
+    if source == "getit":
+        d = api.getit_parse_detail(api.getit_fetch(
+            f"/nx/{urllib.parse.quote(entry_id)}/f/", timeout=timeout))
+        url = entry.get("picture_url")
+        return {"title": d.get("TITL"), "author": d.get("AUTH"),
+                "size": d.get("FSIZ"), "date": d.get("DATE"),
+                "version": d.get("VER"), "description": d.get("DESC"),
+                "pictures": [url] if url else []}
+    if source == "zxdb":
+        d = _zxdb_entry(entry_id, timeout)
+        return {"title": d.get("title"),
+                "author": d.get("authors") or d.get("publishers"),
+                "category": d.get("genre"), "date": d.get("year"),
+                "description": d.get("description") or d.get("remarks"),
+                "pictures": _zxdb_pictures(d)}
+    if source == "zxart":
+        return _zxart_detail(entry, timeout)
+    return {}
+
+
+def fetch_picture(entry, url=None, timeout=PICTURE_REQUEST_TIMEOUT):
+    """The bytes of a picture of an entry as its source serves it: the one
+    at `url` (one of fetch_detail's), or with no `url` the entry's main
+    picture; None when the source lists none. The requests are the ones the
+    tabs' own thumbnails make (zxnu_getit_pane.py, _zxdb_thumb_fetch in
+    zxnu_zxdb_pane.py, zxnu_zxart_pane.py, _itchio_thumb_fetch in
+    zxnu_itchio_pane.py: an itch.io entry's picture is its cover). A ZXDB
+    entry does not carry its picture's address: one more request (GET
+    /entries/<id>) tells it, and whether there is one at all. Raises what
+    the request raises."""
+    source = entry.get("source")
+    url = url or entry.get("picture_url")
+    if source == "zxdb" and not url:
+        urls = _zxdb_pictures(_zxdb_entry(entry.get("id"), timeout))
+        url = urls[0] if urls else None
+    if not url:
+        return None
+    if source in ("getit", "itchio"):
+        # These two tabs send no User-Agent of their own here.
+        return api._http_fetch_bytes_with_retry(url, timeout=timeout)
+    if source == "zxdb":
+        return api._http_fetch_bytes_with_retry(
+            url, headers={"User-Agent": cfg.ZXDB_USER_AGENT}, timeout=timeout)
+    return api._http_fetch_bytes_with_retry(
+        api.zxart_safe_url(url),
+        headers={"User-Agent": cfg.ZXART_USER_AGENT}, timeout=timeout)
+
+
+# ---------------------------------------------------------------------------
+# A download: the files on this PC, and their paths on the Next
+# ---------------------------------------------------------------------------
+
+class DownloadError(Exception):
+    """A download that cannot be made, for a reason the Next prints as it
+    is: a line of 63 characters at most ("Nothing to download")."""
+
+
+def default_downloads_root():
+    """The app's own downloads folder, where its tabs and its MCP server
+    put what they fetch."""
+    return os.path.join(cfg.ZXNU_DATA_ROOT, cfg.DOWNLOADS_ROOT_DIRNAME)
+
+
+def _inside(folder, path):
+    """Whether `path` is under `folder` once every link of both is
+    followed; the folder itself is not."""
+    try:
+        root = os.path.normcase(os.path.realpath(folder))
+        real = os.path.normcase(os.path.realpath(path))
+        return real != root and os.path.commonpath([root, real]) == root
+    except (OSError, ValueError):       # another drive, a name no OS takes
+        return False
+
+
+def fold_name(name):
+    """One part of a path as FAT and the Next's ROM font take it: folded
+    like any text (32 to 126; the copyright sign as "(c)"), the characters
+    FAT refuses and those the font does not have as '_', no dot and no
+    space at either end, never empty. So never '.' or '..'."""
+    text = fold_text(str("" if name is None else name).replace(COPYRIGHT,
+                                                               "(c)"))
+    text = "".join("_" if ch in FAT_REFUSES or not 32 <= ord(ch) <= 126
+                   else ch for ch in text)
+    return text.strip(". ") or "_"
+
+
+def _short_name(name, room, tag=""):
+    """A file's name in `room` characters at most, `tag` put before its
+    extension ('~2'): the extension is kept, the rest is cut."""
+    if not tag and len(name) <= room:
+        return name
+    stem, dot, ext = name.rpartition(".")
+    if not dot or not stem or len(ext) > 8:
+        stem, ext = name, ""
+    else:
+        ext = "." + ext
+    stem = stem[:max(1, room - len(ext) - len(tag))].rstrip(". ") or "_"
+    return stem + tag + ext
+
+
+def manifest_paths(title, files):
+    """The path the Next is to write each file of a download at. `files`
+    holds, in the manifest's order, the parts of each file's path under the
+    download's folder on this PC; `title` names the entry.
+
+    A path is relative, '/' between its parts; the first part is the
+    entry's own folder (its title through fold_name, FOLDER_NAME_MAX
+    characters at most) and every other part is the PC's, through
+    fold_name. Two files whose paths are the same after that - FAT takes
+    'A' and 'a' for one name - are made distinct with '~2', '~3' before
+    the extension, and so is a file named as a folder beside it. A path is
+    123 characters at most: one that is longer has its file's name cut
+    (extension kept), and when its folders alone leave no room for a name
+    the file goes straight into the entry's own folder. No file is ever
+    left out."""
+    top = fold_name(title)[:FOLDER_NAME_MAX].rstrip(". ") or "_"
+    folded = [[top] + [fold_name(part) for part in parts] for parts in files]
+    folders = {"/".join(parts[:depth]).lower()
+               for parts in folded for depth in range(1, len(parts))}
+    taken, out = set(), []
+    for parts in folded:
+        room = FILE_PATH_LEN - 2 - len("/".join(parts[:-1]))
+        if room < 16:
+            parts = [top, parts[-1]]
+            room = FILE_PATH_LEN - 2 - len(top)
+        name, n = _short_name(parts[-1], room), 1
+        while True:
+            path = "/".join(parts[:-1] + [name])
+            if path.lower() not in taken and path.lower() not in folders:
+                break
+            n += 1
+            name = _short_name(parts[-1], room, f"~{n}")
+        taken.add(path.lower())
+        out.append(path)
+    return out
+
+
+def _crc32_of(path):
+    crc = 0
+    with open(path, "rb") as handle:
+        while True:
+            piece = handle.read(1 << 20)
+            if not piece:
+                return f"{crc & 0xFFFFFFFF:08X}"
+            crc = zlib.crc32(piece, crc)
+
+
+def build_manifest(folder, title):
+    """Every file under `folder` (a download, on this PC) as the Next is to
+    take it: [(the file here, its path there, its length, its CRC-32 as
+    eight capital digits)], in the order of their places under the folder,
+    which is the manifest's and never changes. A folder is not listed, so
+    an empty one is not made on the Next. A link is neither followed nor
+    listed: nothing outside the folder is read. A file of 4 GB or more has
+    no length the record can hold, and is left out."""
+    root = os.path.realpath(folder)
+    found = []
+    for where, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(where, d))]
+        for name in names:
+            path = os.path.join(where, name)
+            if (os.path.islink(path) or not os.path.isfile(path)
+                    or not _inside(root, path)):
+                continue
+            length = os.path.getsize(path)
+            if length <= 0xFFFFFFFF:
+                parts = tuple(os.path.relpath(path, root).split(os.sep))
+                found.append((parts, path, length))
+    found.sort(key=lambda f: ([part.lower() for part in f[0]], f[0]))
+    if len(found) > 0xFFFF:
+        raise DownloadError("Too many files to list")
+    paths = manifest_paths(title, [f[0] for f in found])
+    return [(path, there, length, _crc32_of(path))
+            for (_parts, path, length), there in zip(found, paths)]
+
+
+def stream_bytes(url, headers=None, timeout=DOWNLOAD_REQUEST_TIMEOUT,
+                 progress=None):
+    """(Content-Disposition, body) of one GET, read piece by piece:
+    `progress(done, total)` is called as it comes, total 0 when the server
+    gives no length. No retry: see _fetch_telling."""
+    request = urllib.request.Request(url, headers=headers or {})
+    with urllib.request.urlopen(request, timeout=timeout) as answer:
+        try:
+            total = int(answer.headers.get("Content-Length") or 0)
+        except ValueError:
+            total = 0
+        pieces, done = [], 0
+        while True:
+            piece = answer.read(65536)
+            if not piece:
+                break
+            pieces.append(piece)
+            done += len(piece)
+            if progress is not None:
+                progress(done, total)
+        return (answer.headers.get("Content-Disposition") or "",
+                b"".join(pieces))
+
+
+def _fetch_telling(progress):
+    """What getit_download_entry takes as `fetch`: the request read piece
+    by piece, so that the download says how far it is; when that fails,
+    the app's own request, which tries again as the tabs' downloads do."""
+    def fetch(url, headers=None, timeout=DOWNLOAD_REQUEST_TIMEOUT):
+        try:
+            return stream_bytes(url, headers, timeout, progress)
+        except (OSError, http.client.HTTPException):
+            progress(0, 0)
+            return api._http_fetch_with_cd_retry(url, headers=headers,
+                                                 timeout=timeout)
+    return fetch
+
+
+def _own_folder(root, name, entry_id):
+    """The folder a download is put in, under `root`: the name its tab
+    gives it, or one made of the entry's id when that name would not stay
+    under `root` ('..')."""
+    folder = os.path.join(root, name) if name not in ("", ".", "..") else root
+    if not _inside(root, folder):
+        folder = os.path.join(
+            root, re.sub(r"[^A-Za-z0-9_-]", "_", entry_id) or "download")
+    os.makedirs(folder, exist_ok=True)
+    return folder
+
+
+def _tab_folder_name(title):
+    """The folder the ZXDB and zxArt tabs put an entry in (their
+    zxdb_sanitize_folder and zxart_sanitize_folder: one rule)."""
+    name = (title or "").strip().lower()
+    for ch in '<>:"/\\|?*':
+        name = name.replace(ch, "")
+    return " ".join(name.split()) or "untitled"
+
+
+def fetch_download(entry, root, progress=None,
+                   timeout=DOWNLOAD_REQUEST_TIMEOUT):
+    """Do for an entry what the app's own download does for its source, with
+    no widget: fetch its file(s) into a folder of the entry's own under
+    `root` (the app's downloads folder), unpack a zip (the Next cannot),
+    and return that folder. `progress(done, total)` is told how far it is:
+    bytes of the file when there is one and its length is known (total 0
+    when it is not), files when there are several.
+
+    * GetIt: the entry's record for its title and its file's name, then
+      getit_download_entry into <root>/<title> - what "Send using NextSync"
+      and the MCP server's catalog_download do.
+    * ZXDB: every file the entry lists (its tapes, snapshots, disks and
+      additions), each fetched into <root>/<title in lower case> as
+      _zxdb_send_to_path does. A file that fails is left out; when all
+      fail, the download has.
+    * zxArt: the file of every release of the production, the same way
+      (_zxart_send_to_path).
+    * itch.io: not here. It takes the account's key, which its source
+      holds: the service asks ItchioSource.download instead.
+
+    WHETHER an entry may be downloaded is not decided here: the service
+    asks download_offered before it calls this. Raises DownloadError when
+    there is nothing to fetch, else what the request raises."""
+    progress = progress or (lambda done, total: None)
+    source, entry_id = entry.get("source"), str(entry.get("id") or "")
+    if source == "getit":
+        detail = api.getit_parse_detail(api.getit_fetch(
+            f"/nx/{urllib.parse.quote(entry_id)}/f/"))
+        title, link = detail.get("TITL", ""), detail.get("LINK", "")
+        if not (title or link):
+            raise DownloadError("Nothing to download")
+        folder = _own_folder(
+            root, api.getit_safe_folder_name(title or link, entry_id), entry_id)
+        files = [api.getit_download_entry(
+            entry_id, folder, os.path.basename(link) if link else "",
+            timeout=timeout, fetch=_fetch_telling(progress))]
+    elif source in ("zxdb", "zxart"):
+        if source == "zxdb":
+            detail = _zxdb_entry(entry_id, DETAIL_REQUEST_TIMEOUT)
+            wanted, get = detail.get("downloads") or [], api.zxdb_fetch_bytes
+            title = detail.get("title") or entry.get("title")
+        else:
+            releases = (api.zxart_fetch_json(
+                "/action:filter/export:zxRelease/filter:zxProdId="
+                + urllib.parse.quote(entry_id)).get("responseData")
+                or {}).get("zxRelease") or []
+            wanted = [{"url": r.get("file"), "filename": r.get("fileName")}
+                      for r in releases if isinstance(r, dict)]
+            title, get = entry.get("title"), api.zxart_fetch_bytes
+        wanted = api._filter_download_urls(
+            [w for w in wanted if isinstance(w, dict) and w.get("url")])
+        if not wanted:
+            raise DownloadError("Nothing to download")
+        folder = _own_folder(root, _tab_folder_name(title), entry_id)
+        files, failed = [], None
+        for done, item in enumerate(wanted):
+            progress(done, len(wanted))
+            # Only the base name: what a source says must not choose the
+            # folder.
+            name = os.path.basename(str(
+                item.get("filename")
+                or urllib.parse.urlparse(item["url"]).path
+            ).replace("\\", "/"))
+            if name in ("", ".", ".."):
+                name = "file.bin"
+            try:
+                data = get(item["url"], timeout=timeout)
+            except Exception as exc:    # noqa: BLE001 - the others go on
+                failed = exc
+                continue
+            path = os.path.join(folder, name)
+            with open(path, "wb") as handle:
+                handle.write(data)
+            files.append(path)
+        if not files:
+            raise failed
+    else:
+        raise DownloadError("Nothing to download")
+    progress(1, 1)
+    from zxnu_mcp import unpack_downloaded_archives     # stdlib only
+    unpack_downloaded_archives(folder, files)
+    return folder
+
+
+# ---------------------------------------------------------------------------
+# The service
+# ---------------------------------------------------------------------------
+
+class _Result:
+    """One Latest, Random or Search: what each source said so far."""
+
+    def __init__(self, token, mode, query, names, now):
+        self.token = token
+        self.mode = mode
+        self.query = query
+        self.key = (mode, query.lower())
+        self.created = now
+        self.last_used = now
+        self.state = {name: "pending" for name in names}
+        self.errors = {}
+        self.told = set()          # sources whose failure was handed out
+        self.arrived = {}          # name -> entries not numbered yet
+        self.entries = []          # numbered: the index is the place here
+        self.first_ok = None       # when the first source answered
+        self.sheets = {}           # (page, n, pw, ph) -> _Sheet
+        self.items = {}            # entry number -> _Item
+        self.pics = {}             # (entry number, k, pw, ph) -> _Sheet
+        self.files = collections.OrderedDict()   # (number, k) -> file bytes
+        self.files_bytes = 0
+        self.downloads = {}        # entry number -> _Download
+
+    @property
+    def complete(self):
+        return "pending" not in self.state.values()
+
+
+class _Picture:
+    """Picture `k` of the entry numbered `index`, at one size. `url` is its
+    address, or None for the entry's main picture (the fetcher finds it).
+    `state` goes from 'queued' to 'fetching' to 'ok' (rgb holds it) or
+    'none' (why says why not; `failed` when it should have been there)."""
+
+    __slots__ = ("result", "entry", "index", "k", "url", "pw", "ph", "state",
+                 "rgb", "why", "failed", "started")
+
+    def __init__(self, result, entry, index, pw, ph, k=0, url=None):
+        self.result, self.entry, self.index = result, entry, index
+        self.k, self.url, self.pw, self.ph = k, url, pw, ph
+        self.state, self.rgb, self.why, self.started = "queued", None, "", 0.0
+        self.failed = False
+
+    @property
+    def settled(self):
+        return self.state in ("ok", "none")
+
+    def missing(self, why, failed=True):
+        self.state, self.why, self.failed = "none", why, failed
+
+
+class _Sheet:
+    """The pictures of one page of a result at one size: one _Picture a
+    cell, then `made` (zxnu_nextpic.make_sheet's) once all are settled.
+    With `single`, one picture by itself (make_picture's), for /u/pic."""
+
+    def __init__(self, pw, ph, pictures, now, single=False):
+        self.pw, self.ph, self.pictures = pw, ph, pictures
+        self.single = single
+        self.made = None
+        self.error = ""            # why it could not be made
+        self.told = False          # its failed pictures were handed out
+        self.last_used = now
+
+
+class _Item:
+    """The detail of one entry: 'pending' while its source is asked, then
+    'ok' (detail holds it) or 'failed' (why says why)."""
+
+    def __init__(self, entry, now):
+        self.entry = entry
+        self.state, self.detail, self.why = "pending", None, ""
+        self.started = self.ended = now
+        self.told = False          # its failure was handed out
+
+
+class _Download:
+    """The download of one entry: 'preparing' while it is fetched, unpacked
+    and listed, then 'ready' (`files` holds the manifest, see
+    build_manifest) or 'failed' (`reason` for the Next, `why` for the
+    console)."""
+
+    def __init__(self, entry, now):
+        self.entry = entry
+        self.state, self.percent = "preparing", PERCENT_UNKNOWN
+        self.folder, self.files, self.total = "", [], 0
+        self.reason = self.why = ""
+        self.started = self.ended = now
+        self.told = False          # its end was handed out
+
+    def fail(self, reason, why, now):
+        self.state, self.reason, self.why, self.ended = "failed", reason, why, now
+
+
+class BrowseService:
+    """Latest, Random and Search over the catalogues, for the bridge's /u/
+    routes. `sources` maps a name of SOURCE_CODES to an object with
+    latest(), random() and search(q), or to a callable taking (mode, q);
+    each returns a list of dicts (see clean_entry). The default is the real
+    GetIt, ZXDB and zxArt. A source may also have takes_part(mode): False
+    leaves it out of a result of that mode, with no entry and no failure;
+    and download(entry, root, progress), its own way to make a download.
+    `itchio` is what the app holds of itch.io (see ItchioApp): given, the
+    account's library is one more source (ItchioSource), for Search alone
+    and while the app is connected; not given, there is no itch.io at all.
+    `pictures` is a callable taking an entry, and
+    for another picture than its main one the picture's address too, and
+    returning the bytes of the picture file, or None when there is none;
+    the default is fetch_picture. `details` is a callable taking an entry
+    and returning its detail (see fetch_detail, the default). `downloads`
+    is a callable taking an entry, a folder and a progress callback, which
+    fetches the entry into a folder of its own under that folder and
+    returns it (see fetch_download, the default); `downloads_root` is that
+    folder, the app's own downloads folder when not given."""
+
+    MAX_RESULTS = 8            # results held; the least recently used goes
+    RESULT_TTL = 600.0         # seconds a result outlives its last use
+    JOIN_WINDOW = 60.0         # a same question this young is not asked again
+    HOLD_FIRST = 6.0           # query() waits this long for a first answer
+    HOLD_AFTER = 2.0           # and this long once a source has answered
+    SOURCE_TIMEOUT = 30.0      # a source this late has failed
+    PICTURE_WORKERS = 4        # pictures fetched at the same time
+    PICTURE_TIMEOUT = 10.0     # a picture this late is flagged as missing
+    MAX_SHEETS = 12            # sheets held for one result; the least used goes
+    ITEM_TIMEOUT = 20.0        # a detail this late has failed
+    ITEM_RETRY = 5.0           # a failed detail is asked for again after this
+    MAX_PICTURES = 12          # single pictures held for one result
+    FILES_BYTES = 4 << 20      # picture files kept for one result, so that a
+    #                            picture asked at another size is not fetched
+    #                            again (the thumbnail, then the detail view's)
+    DOWNLOAD_TIMEOUT = 600.0   # a download this long has failed
+    DOWNLOAD_RETRY = 5.0       # a failed download is tried again after this
+
+    def __init__(self, sources=None, clock=time.monotonic, first_token=None,
+                 pictures=None, details=None, downloads=None,
+                 downloads_root=None, itchio=None):
+        sources = default_sources() if sources is None else dict(sources)
+        if itchio is not None and "itchio" not in sources:
+            sources["itchio"] = ItchioSource(itchio)
+        unknown = sorted(set(sources) - set(SOURCE_CODES))
+        if unknown:
+            raise ValueError("unknown source(s): " + ", ".join(unknown))
+        self._sources = {n: sources[n] for n in SOURCE_ORDER if n in sources}
+        self._clock = clock
+        self._cond = threading.Condition()
+        self._results = {}         # token -> _Result
+        self._token = (int(first_token) - 1 if first_token
+                       else random.randrange(0xFFFF))
+        self._pictures = pictures
+        self._details = details
+        self._downloads = downloads
+        self._downloads_root = downloads_root
+        self._queue = collections.deque()      # _Picture waiting for a worker
+        self._fetching = []                    # _Picture being fetched
+
+    # ---- identity -----------------------------------------------------
+    @property
+    def version(self):
+        return str(cfg.ZX_NEXT_UNITE_VERSION)
+
+    def hello(self):
+        return {"service": SERVICE_NAME, "protocol": PROTOCOL,
+                "version": self.version}
+
+    # ---- the store ----------------------------------------------------
+    def _new_token(self):
+        for _ in range(0xFFFF):
+            self._token = self._token % 0xFFFF + 1          # 1..65535
+            if self._token not in self._results:
+                return self._token
+        raise BrowseError(503, "no result token is free")
+
+    def _forget_old(self, now):
+        for token in [t for t, r in self._results.items()
+                      if now - r.last_used > self.RESULT_TTL]:
+            del self._results[token]
+
+    def _taking_part(self, mode):
+        """The names of the sources a question of `mode` is put to: every
+        source, less one whose takes_part(mode) says no (itch.io for Latest
+        and Random, and while the app is not connected to it). Such a
+        source is not in the result at all: no entry, no state, no bit."""
+        names = []
+        for name, source in self._sources.items():
+            part = getattr(source, "takes_part", None)
+            try:
+                if part is None or part(mode):
+                    names.append(name)
+            except Exception:           # noqa: BLE001 - it cannot say: out
+                pass
+        return names
+
+    def _start(self, mode, query, now, names):
+        while len(self._results) >= self.MAX_RESULTS:
+            oldest = min(self._results.values(), key=lambda r: r.last_used)
+            del self._results[oldest.token]
+        result = _Result(self._new_token(), mode, query, names, now)
+        self._results[result.token] = result
+        for name in names:
+            threading.Thread(
+                target=self._work,
+                args=(result, name, self._sources[name], mode, query),
+                daemon=True, name=f"zxnu-browse-{name}").start()
+        return result
+
+    def _work(self, result, name, source, mode, query):
+        entries, error = None, ""
+        try:
+            if hasattr(source, mode):
+                fn = getattr(source, mode)
+                raw = fn(query) if mode == "search" else fn()
+            else:
+                raw = source(mode, query)
+            entries = [clean_entry(name, e) for e in (raw or [])
+                       if isinstance(e, dict)]
+        except Exception as exc:        # noqa: BLE001 - a failed question is
+            error = f"{type(exc).__name__}: {exc}"   # never read as an answer
+        with self._cond:
+            if result.state.get(name) != "pending":
+                return                  # too late: it was given up on
+            if entries is None:
+                result.state[name] = "failed"
+                result.errors[name] = error
+            else:
+                result.state[name] = "ok"
+                result.arrived[name] = entries
+                if result.first_ok is None:
+                    result.first_ok = self._clock()
+            self._cond.notify_all()
+
+    def _give_up_on_late(self, result, now):
+        if now - result.created < self.SOURCE_TIMEOUT:
+            return
+        for name, state in result.state.items():
+            if state == "pending":
+                result.state[name] = "failed"
+                result.errors[name] = (
+                    f"no answer after {self.SOURCE_TIMEOUT:g} s")
+
+    @staticmethod
+    def _number(result):
+        """Give an index to everything that arrived since the last answer:
+        the sources in RESULT_ORDER, then, among THESE entries only, the
+        ones known to have no picture last. An index, once given out, is
+        never given to another entry."""
+        fresh = []
+        for name in RESULT_ORDER:
+            fresh.extend(result.arrived.pop(name, ()))
+        result.entries.extend(
+            [e for e in fresh if e["has_picture"] is not False]
+            + [e for e in fresh if e["has_picture"] is False])
+
+    def _snapshot(self, result):
+        self._number(result)
+        fresh = {n: result.errors[n] for n in result.errors
+                 if n not in result.told}
+        result.told.update(fresh)
+        return {"t": result.token, "mode": result.mode, "q": result.query,
+                "state": "complete" if result.complete else "pending",
+                "sources": dict(result.state), "errors": dict(result.errors),
+                "new_errors": fresh, "entries": list(result.entries)}
+
+    # ---- the one question ---------------------------------------------
+    def query(self, mode, q="", t=None, hold=None):
+        """Start a result, or read one again by its token `t`.
+
+        Returns a snapshot: {'t', 'mode', 'q', 'state' ('complete' or
+        'pending'), 'sources' {name: 'ok' | 'failed' | 'pending'}, 'errors'
+        {name: text}, 'new_errors' (the failures not handed out before),
+        'entries' [...]}. A pending snapshot holds what has arrived; ask
+        again with its `t`. Entries keep their place from one snapshot of a
+        result to the next.
+
+        The call waits for the sources: HOLD_FIRST seconds at most while
+        none has answered, HOLD_AFTER seconds at most from the first answer
+        (or from the call, when one had answered before it). `hold` lowers
+        both limits; 0 never waits. Raises BrowseError (400, 410)."""
+        mode = (mode or "").strip().lower()
+        query = " ".join(str(q or "").split())
+        if t is None or mode:
+            if mode not in MODES:
+                raise BrowseError(400, f"bad mode '{mode}' (want latest, "
+                                       "random or search)")
+        with self._cond:
+            started = self._clock()
+            self._forget_old(started)
+            if t is not None:
+                result = self._results.get(t) if isinstance(t, int) else None
+                if result is None:
+                    raise BrowseError(410, "result expired")
+            else:
+                if mode != "search":
+                    query = ""
+                elif len(query) < cfg.SEARCH_MIN_CHARS:
+                    raise BrowseError(400, "a search needs "
+                                      f"{cfg.SEARCH_MIN_CHARS} characters at least")
+                elif len(query) > MAX_QUERY_CHARS:
+                    raise BrowseError(400, "a search takes "
+                                      f"{MAX_QUERY_CHARS} characters at most")
+                names = self._taking_part(mode)
+                result = None if mode == "random" else self._joinable(
+                    (mode, query.lower()), started, names)
+                if result is None:
+                    result = self._start(mode, query, started, names)
+            result.last_used = started
+            first = self.HOLD_FIRST if hold is None else min(
+                self.HOLD_FIRST, max(0.0, float(hold)))
+            after = self.HOLD_AFTER if hold is None else min(
+                self.HOLD_AFTER, max(0.0, float(hold)))
+            while True:
+                now = self._clock()
+                self._give_up_on_late(result, now)
+                if result.complete:
+                    break
+                limit = started + first
+                if result.first_ok is not None:
+                    limit = min(limit, max(started, result.first_ok) + after)
+                if now >= limit:
+                    break
+                wake = min(limit, result.created + self.SOURCE_TIMEOUT)
+                self._cond.wait(max(0.01, min(0.5, wake - now)))
+            result.last_used = self._clock()
+            return self._snapshot(result)
+
+    def _joinable(self, key, now, names):
+        """A result of the same question made less than JOIN_WINDOW ago. One
+        that ended with a failed source is not joined: asking again is how a
+        user retries. Nor is one that was put to other sources than `names`,
+        those the question would be put to now (the app connected to
+        itch.io, or left it, in between)."""
+        best = None
+        for result in self._results.values():
+            if result.key != key or now - result.created >= self.JOIN_WINDOW:
+                continue
+            if "failed" in result.state.values() or list(result.state) != names:
+                continue
+            if best is None or result.created > best.created:
+                best = result
+        return best
+
+    # ---- whether an entry's download is offered -----------------------
+    def _itchio_key(self):
+        """The account's API key while the app is connected to itch.io,
+        else '' (and '' for a service with no itch.io)."""
+        key = getattr(self._sources.get("itchio"), "key", None)
+        try:
+            return str(key() or "").strip() if callable(key) else ""
+        except Exception:               # noqa: BLE001 - not connected
+            return ""
+
+    def _offers(self, entries):
+        """For each of `entries`, whether its download is offered now: its
+        source's rule (download_offered), and for an itch.io entry what its
+        search found (see itchio_download_offered) for as long as the app
+        stays connected to itch.io. Asked at every request."""
+        connected, out = None, []
+        for entry in entries:
+            if entry["source"] != "itchio":
+                out.append(download_offered(entry["source"]))
+                continue
+            if connected is None:
+                connected = bool(self._itchio_key())
+            out.append(connected and bool(entry.get("download")))
+        return out
+
+    # ---- a page of a snapshot, in its two shapes ----------------------
+    @staticmethod
+    def _slice(snap, page, n):
+        page, n = int(page), int(n)
+        if not 1 <= n <= MAX_PAGE_ENTRIES:
+            raise BrowseError(400, f"bad n (want 1..{MAX_PAGE_ENTRIES})")
+        if page < 1:
+            raise BrowseError(400, "bad page (want 1 or more)")
+        total = len(snap["entries"])
+        pages = max(1, (total + n - 1) // n)
+        first = (page - 1) * n
+        return first, snap["entries"][first:first + n], pages, total
+
+    def page_json(self, snap, page=1, n=MAX_PAGE_ENTRIES):
+        """The page as the dict the route sends with &json=1. Text is the
+        source's own, not folded."""
+        first, rows, pages, total = self._slice(snap, page, n)
+        offers = self._offers(rows)
+        return {
+            "ok": True, "state": snap["state"], "t": snap["t"],
+            "page": int(page), "pages": pages, "total": total,
+            "sources": dict(snap["sources"]),
+            "entries": [{
+                "i": first + k, "source": e["source"], "id": e["id"],
+                "title": e["title"], "author": e["author"],
+                "category": e["category"], "size": e["size"],
+                "year": e["year"], "rating": e["rating"],
+                "picture": e["has_picture"],
+                "download": offers[k],
+            } for k, e in enumerate(rows)]}
+
+    def page_bytes(self, snap, page=1, n=MAX_PAGE_ENTRIES):
+        """The page as the compact body: a 16-byte header, then one 96-byte
+        record per entry."""
+        _first, rows, pages, total = self._slice(snap, page, n)
+
+        def bits(state):
+            return sum(1 << SOURCE_CODES[name]
+                       for name, s in snap["sources"].items() if s == state)
+
+        out = bytearray(LIST_MAGIC)
+        out += bytes((LIST_VERSION, 0 if snap["state"] == "complete" else 1,
+                      len(rows), min(int(page), 255), min(pages, 255),
+                      bits("failed")))
+        out += min(total, 0xFFFF).to_bytes(2, "little")
+        out += int(snap["t"]).to_bytes(2, "little")
+        out += bytes((bits("pending"), RECORD_LEN, 0, 0))
+        for e, offered in zip(rows, self._offers(rows)):
+            flags = ((FLAG_PICTURE if e["has_picture"] else 0)
+                     | (FLAG_DOWNLOAD if offered else 0)
+                     | (FLAG_PICTURE_UNKNOWN if e["has_picture"] is None else 0))
+            out += bytes((flags, SOURCE_CODES[e["source"]],
+                          NO_RATING if e["rating"] is None else e["rating"], 0))
+            out += _field(e["title"], TITLE_LEN)
+            out += _field(e["author"], AUTHOR_LEN)
+            out += _field_words(e["category"], CATEGORY_LEN)
+            out += _field(e["size"], SIZE_LEN)
+            out += e["year"].to_bytes(2, "little")
+        return bytes(out)
+
+    # ---- the sheet of a page: its pictures ----------------------------
+    @staticmethod
+    def _sheet_args(page, n, pw, ph, first=0):
+        try:
+            page, n, pw, ph, first = (int(page), int(n), int(pw), int(ph),
+                                      int(first))
+        except (TypeError, ValueError):
+            raise BrowseError(400, "a sheet's numbers must be whole") from None
+        if not 1 <= n <= MAX_PAGE_ENTRIES:
+            raise BrowseError(400, f"bad n (want 1..{MAX_PAGE_ENTRIES})")
+        if page < 1:
+            raise BrowseError(400, "bad page (want 1 or more)")
+        if not nextpic.MIN_W <= pw <= nextpic.MAX_W:
+            raise BrowseError(
+                400, f"bad pw (want {nextpic.MIN_W}..{nextpic.MAX_W})")
+        if not nextpic.MIN_H <= ph <= nextpic.MAX_H:
+            raise BrowseError(
+                400, f"bad ph (want {nextpic.MIN_H}..{nextpic.MAX_H})")
+        if not 0 <= first < MAX_PAGE_ENTRIES:
+            raise BrowseError(400, f"bad from (want 0..{MAX_PAGE_ENTRIES - 1})")
+        return page, n, pw, ph, first
+
+    def _sheet_for(self, result, page, n, pw, ph):
+        """The sheet of that page of `result`, started when there is none
+        or when the page holds more entries than the one there was made
+        for (a pending result grows at its end). The pictures the older one
+        fetched are not fetched again. Call with the lock held."""
+        now = self._clock()
+        key = (page, n, pw, ph)
+        first = (page - 1) * n
+        entries = result.entries[first:first + n]
+        sheet = result.sheets.get(key)
+        if sheet is not None and len(sheet.pictures) == len(entries):
+            sheet.last_used = now
+            return sheet
+        pictures = list(sheet.pictures) if sheet is not None else []
+        for entry in entries[len(pictures):]:
+            picture = _Picture(result, entry, first + len(pictures), pw, ph)
+            if entry["has_picture"] is False:
+                picture.missing("the source lists no picture", failed=False)
+            else:
+                self._queue.append(picture)
+            pictures.append(picture)
+        sheet = _Sheet(pw, ph, pictures, now)
+        if not pictures:           # an empty page: nothing to fetch or keep
+            sheet.made = nextpic.make_sheet([], pw, ph)
+            return sheet
+        result.sheets[key] = sheet
+        while len(result.sheets) > self.MAX_SHEETS:
+            del result.sheets[min(
+                (k for k in result.sheets if k != key),
+                key=lambda k: result.sheets[k].last_used)]
+        self._pump()
+        threading.Thread(target=self._sheet_work, args=(sheet,), daemon=True,
+                         name="zxnu-browse-sheet").start()
+        return sheet
+
+    def _pump(self):
+        """Give up on the pictures that are too late, then start the queued
+        ones while a worker is free. Giving up frees the worker's place: a
+        picture that never comes does not hold up the ones behind it. Call
+        with the lock held."""
+        now = time.monotonic()
+        for picture in [p for p in self._fetching
+                        if now - p.started >= self.PICTURE_TIMEOUT]:
+            self._fetching.remove(picture)
+            picture.missing(f"no picture after {self.PICTURE_TIMEOUT:g} s")
+        while self._queue and len(self._fetching) < self.PICTURE_WORKERS:
+            picture = self._queue.popleft()
+            if self._results.get(picture.result.token) is not picture.result:
+                picture.missing("the result is gone", failed=False)
+                continue
+            picture.state, picture.started = "fetching", now
+            self._fetching.append(picture)
+            threading.Thread(target=self._picture_work, args=(picture,),
+                             daemon=True, name="zxnu-browse-picture").start()
+
+    def _picture_work(self, picture):
+        result, key = picture.result, (picture.index, picture.k)
+        with self._cond:
+            data = result.files.get(key)        # fetched for another size
+        rgb, why, failed, fetched = None, "", True, None
+        try:
+            if data is None:
+                fetch = self._pictures or fetch_picture
+                data = fetched = (fetch(dict(picture.entry))
+                                  if picture.url is None
+                                  else fetch(dict(picture.entry), picture.url))
+            if not data:
+                why, failed = "the source lists no picture", False
+            else:
+                rgb = nextpic.thumbnail(data, picture.pw, picture.ph)
+                if rgb is None:
+                    why = f"not a picture ({len(data)} bytes)"
+        except Exception as exc:        # noqa: BLE001 - a picture that fails
+            why = f"{type(exc).__name__}: {exc}"    # is flagged, no more
+        with self._cond:
+            if picture.state == "fetching":     # else it was given up on
+                self._fetching.remove(picture)
+                if rgb is None:
+                    picture.missing(why, failed)
+                else:
+                    picture.rgb, picture.state = rgb, "ok"
+                    if fetched:
+                        self._keep_file(result, key, fetched)
+            self._pump()
+            self._cond.notify_all()
+
+    def _keep_file(self, result, key, data):
+        """Keep a picture's file with its result, the oldest going when the
+        result holds FILES_BYTES; a file a quarter of that is not kept."""
+        if len(data) > self.FILES_BYTES // 4 or key in result.files:
+            return
+        result.files[key] = data
+        result.files_bytes += len(data)
+        while result.files_bytes > self.FILES_BYTES:
+            _key, old = result.files.popitem(last=False)
+            result.files_bytes -= len(old)
+
+    def _sheet_work(self, sheet):
+        with self._cond:
+            while True:
+                self._pump()
+                if all(p.settled for p in sheet.pictures):
+                    break
+                self._cond.wait(0.25)
+            thumbs = [p.rgb for p in sheet.pictures]
+        made, error = None, ""
+        try:
+            if sheet.single:
+                made = nextpic.make_picture(thumbs[0], sheet.pw, sheet.ph)
+            else:
+                made = nextpic.make_sheet(thumbs, sheet.pw, sheet.ph)
+        except Exception as exc:        # noqa: BLE001 - said to who asks
+            error = f"{type(exc).__name__}: {exc}"
+        with self._cond:
+            sheet.made, sheet.error = made, error
+            if sheet.single:            # its pixels are in `made` now
+                sheet.pictures[0].rgb = None
+            self._cond.notify_all()
+
+    @staticmethod
+    def _untold(sheet, where):
+        """One line for the app's console naming the pictures of a finished
+        sheet that should have come and did not, in a list; an empty list
+        when there is none or when the line was handed out before. A
+        picture its source does not list is not named: nothing failed.
+        Call with the lock held."""
+        if sheet.told:
+            return []
+        sheet.told = True
+        lost = [f"{'' if sheet.single else f'cell {cell} '}"
+                f"({p.entry['source']} {p.entry['id']}: {p.why[:120]})"
+                for cell, p in enumerate(sheet.pictures) if p.failed]
+        return [f"{where}: no picture for " + ", ".join(lost)] if lost else []
+
+    def prefetch(self, t, page=1, n=MAX_PAGE_ENTRIES, pw=SHEET_PW,
+                 ph=SHEET_PH):
+        """Start fetching and converting the pictures of that page of the
+        result `t`, so that its sheet is ready when it is asked for. Never
+        waits and never raises: False when there is nothing to start (an
+        unknown `t`, a bad number, a page with no entry)."""
+        try:
+            page, n, pw, ph, _first = self._sheet_args(page, n, pw, ph)
+            with self._cond:
+                result = self._results.get(t) if isinstance(t, int) else None
+                if result is None:
+                    return False
+                return bool(self._sheet_for(result, page, n, pw, ph).pictures)
+        except Exception:               # noqa: BLE001 - a prefetch is a hint
+            return False
+
+    def sheet(self, t, page=1, n=MAX_PAGE_ENTRIES, pw=SHEET_PW, ph=SHEET_PH,
+              first=0, hold=None):
+        """The pictures of one page of the result `t`: a thumbnail of `pw`
+        by `ph` for each entry, and one palette for them all.
+
+        Returns {'t', 'state' ('complete' or 'pending'), 'page', 'pw', 'ph',
+        'from', 'cells' (the entries on the page), 'fetched' (the pictures
+        settled so far), 'records' [{'cell', 'flags', 'length', 'why'}],
+        'new_errors' and 'body', the bytes /u/sheet answers}. Pending, the
+        body is a header alone and there is no record: ask again. Complete,
+        there is a record for each cell from `first` on; a cell whose entry
+        has no picture, or whose picture did not come, is flagged and its
+        `why` says so. `new_errors` is one line naming the pictures that
+        could not be fetched, the first time a finished sheet is handed
+        out; an empty list every other time.
+
+        The page is the one /u/list numbers (`page`, `n`), as the lists
+        handed out so far know it. The work starts with the first call (or
+        with prefetch) and goes on between calls. A finished sheet is kept
+        while the result lives, so the palette of a page does not change -
+        unless the page has grown since (a pending result): then a new
+        sheet is made, with a palette of its own. (A result holds
+        MAX_SHEETS sheets; past that the least recently used is dropped,
+        and made again from the sources if it is asked for.)
+
+        The call waits for the sheet HOLD_FIRST seconds at most; `hold`
+        lowers that, 0 never waits. Raises BrowseError (400, 410)."""
+        page, n, pw, ph, first = self._sheet_args(page, n, pw, ph, first)
+        with self._cond:
+            result, limit = self._held(t, hold)
+            while True:
+                sheet = self._sheet_for(result, page, n, pw, ph)
+                now = self._clock()
+                if sheet.made is not None or sheet.error or now >= limit:
+                    break
+                self._cond.wait(max(0.01, min(0.5, limit - now)))
+            result.last_used = self._clock()
+            if sheet.error:
+                raise RuntimeError("the sheet could not be made: "
+                                   + sheet.error)
+            out = {"t": result.token, "state": "pending", "page": page,
+                   "pw": pw, "ph": ph, "from": first,
+                   "cells": len(sheet.pictures),
+                   "fetched": sum(1 for p in sheet.pictures if p.settled),
+                   "records": [], "new_errors": []}
+            if sheet.made is None:
+                out["body"] = nextpic.pending_bytes(
+                    result.token, page, pw, ph, first, len(sheet.pictures))
+                return out
+            out["state"] = "complete"
+            out["new_errors"] = self._untold(
+                sheet, f"t={result.token} page {page}")
+            out["records"] = [
+                {"cell": cell, "flags": flags, "length": len(pixels),
+                 "why": sheet.pictures[cell].why}
+                for cell, (flags, pixels) in enumerate(sheet.made["cells"])
+                if cell >= first]
+            out["body"] = nextpic.sheet_bytes(sheet.made, result.token, page,
+                                              first)
+            return out
+
+    @staticmethod
+    def sheet_json(got):
+        """What sheet() returned as the dict the route sends with &json=1:
+        the same facts, without the palette and the pixels."""
+        return {
+            "ok": True, "state": got["state"], "t": got["t"],
+            "page": got["page"], "pw": got["pw"], "ph": got["ph"],
+            "from": got["from"], "cells": got["cells"],
+            "fetched": got["fetched"], "bytes": len(got["body"]),
+            "records": [{
+                "cell": r["cell"], "flags": r["flags"], "length": r["length"],
+                "picture": not r["flags"] & nextpic.FLAG_NO_PICTURE,
+                "coded": bool(r["flags"] & nextpic.FLAG_CODED),
+                "why": r["why"],
+            } for r in got["records"]]}
+
+    def _held(self, t, hold):
+        """The result `t`, marked as used, and the time until which a call
+        may wait for its answer: HOLD_FIRST seconds, or `hold` when that is
+        less (0 never waits). 410 for a `t` nobody holds. Call with the
+        lock held."""
+        started = self._clock()
+        self._forget_old(started)
+        result = self._results.get(t) if isinstance(t, int) else None
+        if result is None:
+            raise BrowseError(410, "result expired")
+        result.last_used = started
+        return result, started + (self.HOLD_FIRST if hold is None else min(
+            self.HOLD_FIRST, max(0.0, float(hold))))
+
+    # ---- one entry: its detail, and one of its pictures by itself -----
+    @staticmethod
+    def _index(result, i):
+        try:
+            i = int(i)
+        except (TypeError, ValueError):
+            raise BrowseError(400, "bad i (want a whole number)") from None
+        if not 0 <= i < min(len(result.entries), 0x10000):
+            raise BrowseError(
+                400, f"bad i (the result has {len(result.entries)} entries)")
+        return i
+
+    @staticmethod
+    def _detail_of(entry, raw):
+        """An entry's detail with every key: what the source said (see
+        fetch_detail), and the list's own value where it said nothing."""
+        raw = raw if isinstance(raw, dict) else {}
+
+        def text(key, kept=""):
+            value = raw.get(key)
+            value = "" if value is None else " ".join(str(value).split())
+            return value or str(kept or "")
+
+        pictures = raw.get("pictures")
+        if pictures is None:
+            pictures = [entry.get("picture_url")]
+        return {"title": text("title", entry["title"]),
+                "author": text("author", entry["author"]),
+                "category": text("category", entry["category"]),
+                "size": text("size", entry["size"]),
+                "date": text("date", entry["year"]),
+                "version": text("version"),
+                "description": plain_text(raw.get("description")),
+                "pictures": [str(u) for u in pictures if u][:255]}
+
+    def _item_for(self, result, i):
+        """The detail of entry `i` of `result`, its source asked when it
+        was not yet, or when it failed ITEM_RETRY seconds ago or more. One
+        that has not answered after ITEM_TIMEOUT seconds has failed. Call
+        with the lock held."""
+        now = time.monotonic()
+        item = result.items.get(i)
+        if (item is not None and item.state == "pending"
+                and now - item.started >= self.ITEM_TIMEOUT):
+            item.state, item.ended = "failed", now
+            item.why = f"no answer after {self.ITEM_TIMEOUT:g} s"
+        if item is None or (item.state == "failed"
+                            and now - item.ended >= self.ITEM_RETRY):
+            item = result.items[i] = _Item(result.entries[i], now)
+            threading.Thread(target=self._item_work, args=(item,),
+                             daemon=True, name="zxnu-browse-item").start()
+        return item
+
+    def _item_work(self, item):
+        detail, why = None, ""
+        try:
+            detail = self._detail_of(
+                item.entry, (self._details or fetch_detail)(dict(item.entry)))
+        except Exception as exc:        # noqa: BLE001 - a failed question is
+            why = f"{type(exc).__name__}: {exc}"     # never read as an answer
+        with self._cond:
+            if item.state == "pending":         # else it was given up on
+                item.detail, item.why = detail, why
+                item.state = "failed" if detail is None else "ok"
+                item.ended = time.monotonic()
+            self._cond.notify_all()
+
+    @staticmethod
+    def _item_failed(result, i, item):
+        """The refusal for a detail its source did not give: a 502 that
+        names the source, with a line for the console the first time."""
+        entry = item.entry
+        log = "" if item.told else (
+            f"t={result.token} entry {i}: {entry['source']} {entry['id']} "
+            f"gave no detail ({item.why[:200]})")
+        item.told = True
+        return BrowseError(
+            502, f"{SOURCE_LABELS[entry['source']]} did not answer for this "
+                 f"entry ({item.why[:120]})", log)
+
+    def item(self, t, i, hold=None):
+        """What the detail view shows of entry `i` of the result `t` (its
+        number in the result, from 0): the list's line, and what its source
+        says more when asked for that entry alone (see fetch_detail).
+
+        Returns {'t', 'i', 'state' ('complete' or 'pending'), 'source',
+        'id', 'title', 'author', 'category', 'size', 'date', 'version',
+        'rating', 'picture', 'pictures' (how many picture() can give),
+        'download', 'description' (the source's text, tags dropped),
+        'lines' (it, folded and wrapped for the Next: MAX_LINES lines of 44
+        characters at most), 'cut' (whether there was more) and 'body', the
+        bytes /u/item answers}. Pending, the body is a header alone: ask
+        again.
+
+        The source is asked by the first call, in the background, and its
+        answer is kept while the result lives. The call waits for it
+        HOLD_FIRST seconds at most; `hold` lowers that, 0 never waits.
+        Raises BrowseError: 400 (an `i` the result does not have), 410, and
+        502 when the source did not answer (it is asked again by a call
+        made ITEM_RETRY seconds later or more)."""
+        with self._cond:
+            result, limit = self._held(t, hold)
+            i = self._index(result, i)
+            while True:
+                item = self._item_for(result, i)
+                now = self._clock()
+                if item.state != "pending" or now >= limit:
+                    break
+                self._cond.wait(max(0.01, min(0.5, limit - now)))
+            result.last_used = self._clock()
+            if item.state == "failed":
+                raise self._item_failed(result, i, item)
+            entry, done = item.entry, item.state == "ok"
+            detail = item.detail if done else self._detail_of(
+                entry, {"pictures": []})
+            lines, cut = wrap_text(detail["description"])
+            out = {"t": result.token, "i": i,
+                   "state": "complete" if done else "pending",
+                   "source": entry["source"], "id": entry["id"],
+                   "title": detail["title"], "author": detail["author"],
+                   "category": detail["category"], "size": detail["size"],
+                   "date": detail["date"], "version": detail["version"],
+                   "rating": entry["rating"],
+                   "picture": (bool(detail["pictures"]) if done
+                               else bool(entry["has_picture"])),
+                   "pictures": len(detail["pictures"]),
+                   "download": self._offers([entry])[0],
+                   "description": detail["description"],
+                   "lines": lines, "cut": cut}
+            out["body"] = self._item_bytes(out)
+            return out
+
+    @staticmethod
+    def _item_bytes(out):
+        """The compact body: a 16-byte header, then, unless it is pending,
+        128 bytes of fields and a 45-byte record for each line."""
+        pending = out["state"] != "complete"
+        flags = ((FLAG_PICTURE if out["picture"] else 0)
+                 | (FLAG_DOWNLOAD if out["download"] else 0)
+                 | (FLAG_CUT if out["cut"] else 0))
+        body = bytearray(ITEM_MAGIC)
+        body += bytes((ITEM_VERSION, 1 if pending else 0, flags,
+                       SOURCE_CODES[out["source"]],
+                       NO_RATING if out["rating"] is None else out["rating"],
+                       out["pictures"], len(out["lines"]), LINE_LEN))
+        body += out["t"].to_bytes(2, "little") + out["i"].to_bytes(2, "little")
+        body += bytes(2)
+        if pending:
+            return bytes(body)
+        body += _field(out["title"], TITLE_LEN)
+        body += _field(out["author"], AUTHOR_LEN)
+        body += _field(out["category"], ITEM_CATEGORY_LEN)
+        body += _field(out["size"], SIZE_LEN)
+        body += _field(out["date"], ITEM_DATE_LEN)
+        body += _field(out["version"], ITEM_VERSION_LEN)
+        for line in out["lines"]:       # folded already: not to fold twice
+            raw = line.encode("latin-1", "replace")
+            body += raw + bytes(LINE_LEN - len(raw))
+        return bytes(body)
+
+    @staticmethod
+    def item_json(got):
+        """What item() returned as the dict the route sends with &json=1."""
+        out = {"ok": True}
+        out.update((k, v) for k, v in got.items() if k != "body")
+        out["bytes"] = len(got["body"])
+        return out
+
+    def _pic_for(self, result, i, k, pw, ph, item):
+        """Picture `k` of entry `i` at that size, started when it was not
+        yet. Call with the lock held, the entry's detail known."""
+        now = self._clock()
+        key = (i, k, pw, ph)
+        job = result.pics.get(key)
+        if job is not None:
+            job.last_used = now
+            return job
+        picture = _Picture(result, item.entry, i, pw, ph, k,
+                           item.detail["pictures"][k])
+        self._queue.append(picture)
+        job = result.pics[key] = _Sheet(pw, ph, [picture], now, single=True)
+        while len(result.pics) > self.MAX_PICTURES:
+            del result.pics[min(
+                (old for old in result.pics if old != key),
+                key=lambda old: result.pics[old].last_used)]
+        self._pump()
+        threading.Thread(target=self._sheet_work, args=(job,), daemon=True,
+                         name="zxnu-browse-pic").start()
+        return job
+
+    def picture(self, t, i, k=0, pw=PIC_PW, ph=PIC_PH, hold=None):
+        """Picture `k` of entry `i` of the result `t`, scaled to fit `pw`
+        by `ph` (up to 256 by 192), with a palette of its own. `k` counts
+        from 0 and stays under the 'pictures' item() gives; picture 0 is
+        the one a sheet's thumbnail is made from.
+
+        Returns {'t', 'i', 'k', 'state' ('complete' or 'pending'), 'pw',
+        'ph', 'flags', 'length', 'why', 'new_errors' and 'body', the bytes
+        /u/pic answers: a sheet of one cell}. Pending, the body is a header
+        alone: ask again. A picture that did not come is a record flagged
+        as a sheet's is, and `new_errors` names it once.
+
+        The entry's detail is needed first (it lists the pictures), and is
+        asked for as item() asks; then the picture is fetched, unless a
+        sheet or another size already fetched its file. The answer is kept
+        with the result (MAX_PICTURES of them). The call waits HOLD_FIRST
+        seconds at most; `hold` lowers that, 0 never waits. Raises
+        BrowseError: 400 (an `i` or a `k` that is not there), 410, 502."""
+        try:
+            k, pw, ph = int(k), int(pw), int(ph)
+        except (TypeError, ValueError):
+            raise BrowseError(400, "a picture's numbers must be whole") from None
+        if not 0 <= k <= 255:
+            raise BrowseError(400, "bad k (want 0..255)")
+        if not nextpic.MIN_W <= pw <= nextpic.PIC_MAX_W:
+            raise BrowseError(
+                400, f"bad pw (want {nextpic.MIN_W}..{nextpic.PIC_MAX_W})")
+        if not nextpic.MIN_H <= ph <= nextpic.PIC_MAX_H:
+            raise BrowseError(
+                400, f"bad ph (want {nextpic.MIN_H}..{nextpic.PIC_MAX_H})")
+        with self._cond:
+            result, limit = self._held(t, hold)
+            i = self._index(result, i)
+            while True:
+                item, job = self._item_for(result, i), None
+                if item.state == "failed":
+                    break
+                if item.state == "ok":
+                    count = len(item.detail["pictures"])
+                    if k >= count:
+                        raise BrowseError(400, "bad k (the entry has "
+                                          f"{count} picture(s))")
+                    job = self._pic_for(result, i, k, pw, ph, item)
+                    if job.made is not None or job.error:
+                        break
+                now = self._clock()
+                if now >= limit:
+                    break
+                self._cond.wait(max(0.01, min(0.5, limit - now)))
+            result.last_used = self._clock()
+            if item.state == "failed":
+                raise self._item_failed(result, i, item)
+            if job is not None and job.error:
+                raise RuntimeError("the picture could not be made: "
+                                   + job.error)
+            out = {"t": result.token, "i": i, "k": k, "state": "pending",
+                   "pw": pw, "ph": ph, "flags": 0, "length": 0, "why": "",
+                   "new_errors": []}
+            if job is None or job.made is None:
+                out["body"] = nextpic.picture_pending_bytes(
+                    result.token, pw, ph)
+                return out
+            flags, pixels = job.made["cells"][0]
+            out.update(state="complete", flags=flags, length=len(pixels),
+                       why=job.pictures[0].why,
+                       new_errors=self._untold(
+                           job, f"t={result.token} entry {i} picture {k}"))
+            out["body"] = nextpic.picture_bytes(job.made, result.token)
+            return out
+
+    @staticmethod
+    def picture_json(got):
+        """What picture() returned as the dict the route sends with
+        &json=1: the same facts, without the palette and the pixels."""
+        return {"ok": True, "state": got["state"], "t": got["t"],
+                "i": got["i"], "k": got["k"], "pw": got["pw"],
+                "ph": got["ph"], "flags": got["flags"],
+                "length": got["length"], "bytes": len(got["body"]),
+                "picture": (got["state"] == "complete"
+                            and not got["flags"] & nextpic.FLAG_NO_PICTURE),
+                "coded": bool(got["flags"] & nextpic.FLAG_CODED),
+                "why": got["why"]}
+
+    # ---- a download: its manifest, and its files one by one -----------
+    def _offered(self, entry):
+        """Refuse (403) an entry whose download the app's own tab does not
+        offer (see _offers). Asked at every call, of the manifest and of
+        each file, so that nothing a caller sends gets round it."""
+        if not self._offers([entry])[0]:
+            raise BrowseError(403, "no download is offered for this entry "
+                              f"({SOURCE_LABELS[entry['source']]})")
+
+    def _download_for(self, result, i):
+        """The download of entry `i` of `result`, started when it was not
+        yet, or when it failed DOWNLOAD_RETRY seconds ago or more. Call
+        with the lock held, the entry's download known to be offered."""
+        now = time.monotonic()
+        job = result.downloads.get(i)
+        if (job is not None and job.state == "preparing"
+                and now - job.started >= self.DOWNLOAD_TIMEOUT):
+            job.fail("The download took too long",
+                     f"not done after {self.DOWNLOAD_TIMEOUT:g} s", now)
+        if job is None or (job.state == "failed"
+                           and now - job.ended >= self.DOWNLOAD_RETRY):
+            job = result.downloads[i] = _Download(result.entries[i], now)
+            threading.Thread(target=self._download_work, args=(job,),
+                             daemon=True, name="zxnu-browse-download").start()
+        return job
+
+    def _download_work(self, job):
+        root = self._downloads_root or default_downloads_root()
+
+        def progress(done, total):
+            job.percent = (max(0, min(100, done * 100 // total))
+                           if total and total > 0 else PERCENT_UNKNOWN)
+
+        folder, files, reason, why = "", [], "", ""
+        try:
+            os.makedirs(root, exist_ok=True)
+            # The fetcher this service was given; else the source's own way
+            # (itch.io's, which holds the account's key); else the module's.
+            fetch = self._downloads or getattr(
+                self._sources.get(job.entry["source"]), "download",
+                None) or fetch_download
+            folder = fetch(dict(job.entry), root, progress)
+            # The manifest lists a folder whole: it must be the entry's
+            # own, never the downloads folder itself or one outside it.
+            if not folder or not os.path.isdir(folder) or not _inside(
+                    root, folder):
+                raise RuntimeError("the download is not a folder of its "
+                                   f"own under {root}")
+            files = build_manifest(
+                folder, job.entry["title"] or job.entry["id"])
+            if not files:
+                raise DownloadError("Nothing to download")
+        except DownloadError as exc:
+            reason = why = str(exc)
+        except Exception as exc:        # noqa: BLE001 - said to the Next
+            reason = ("The source did not answer" if isinstance(exc, (
+                urllib.error.URLError, TimeoutError, ConnectionError,
+                http.client.HTTPException)) else "The download failed")
+            why = f"{type(exc).__name__}: {exc}"
+        with self._cond:
+            if job.state == "preparing":        # else it was given up on
+                now = time.monotonic()
+                if reason:
+                    job.fail(reason, why, now)
+                else:
+                    job.folder, job.files = folder, files
+                    job.total = sum(f[2] for f in files)
+                    job.state, job.percent, job.ended = "ready", 100, now
+            self._cond.notify_all()
+
+    def files(self, t, i, first=0, n=MAX_PAGE_ENTRIES, hold=None):
+        """The files a download of entry `i` of the result `t` is made of.
+        The first call starts the download on this PC, in the background
+        (see fetch_download), into the app's downloads folder.
+
+        Returns {'t', 'i', 'state' ('preparing', 'ready' or 'failed'),
+        'percent' (how far it is, 0 to 100, or 255 when that is not
+        known), 'files' and 'bytes' (of the whole manifest), 'from',
+        'reason' (a failure, as a line for the Next), 'records' [{'f',
+        'path', 'length', 'crc'}], 'news' and 'body', the bytes /u/files
+        answers}. Ready, the records are the files from `first` on, `n` at
+        the most; `f` is a file's number, for file(); `path` is where the
+        Next writes it (see manifest_paths). `news` is a line for the
+        console the first time the download's end is handed out.
+
+        The manifest is kept while the result lives. A download that
+        failed is tried again by a call made DOWNLOAD_RETRY seconds later
+        or more. The call waits HOLD_FIRST seconds at most; `hold` lowers
+        that, 0 never waits. Raises BrowseError: 400, 403 (the app does
+        not offer this entry's download), 410."""
+        try:
+            first, n = int(first), int(n)
+        except (TypeError, ValueError):
+            raise BrowseError(400, "a manifest's numbers must be whole") from None
+        if not 0 <= first <= 0xFFFF:
+            raise BrowseError(400, "bad from (want 0..65535)")
+        if not 1 <= n <= MAX_PAGE_ENTRIES:
+            raise BrowseError(400, f"bad n (want 1..{MAX_PAGE_ENTRIES})")
+        with self._cond:
+            result, limit = self._held(t, hold)
+            i = self._index(result, i)
+            entry = result.entries[i]
+            self._offered(entry)
+            while True:
+                job = self._download_for(result, i)
+                now = self._clock()
+                if job.state != "preparing" or now >= limit:
+                    break
+                self._cond.wait(max(0.01, min(0.5, limit - now)))
+            result.last_used = self._clock()
+            out = {"t": result.token, "i": i, "state": job.state,
+                   "percent": job.percent, "files": len(job.files),
+                   "bytes": job.total, "from": first, "reason": job.reason,
+                   "records": [], "news": []}
+            if job.state == "ready":
+                out["records"] = [
+                    {"f": f, "path": there, "length": length, "crc": crc}
+                    for f, (_here, there, length, crc)
+                    in enumerate(job.files) if first <= f < first + n]
+            if job.state != "preparing" and not job.told:
+                job.told = True
+                who = f"{entry['source']} {entry['id']}"
+                out["news"] = [
+                    f"t={result.token} entry {i}: {who} downloaded to "
+                    f"{job.folder} ({len(job.files)} file(s), {job.total:,} "
+                    "bytes)" if job.state == "ready" else
+                    f"t={result.token} entry {i}: the download of {who} "
+                    f"failed ({job.why[:200]})"]
+            out["body"] = self._files_bytes(out)
+            return out
+
+    @staticmethod
+    def _files_bytes(out):
+        """The compact body: a 16-byte header, then the reason (64 bytes)
+        of a failure, or a 136-byte record for each file."""
+        state = {"ready": STATE_READY, "preparing": STATE_PREPARING,
+                 "failed": STATE_FAILED}[out["state"]]
+        body = bytearray(FILES_MAGIC)
+        body += bytes((FILES_VERSION, state, out["percent"],
+                       len(out["records"]), FILE_RECORD_LEN, 0))
+        body += min(out["files"], 0xFFFF).to_bytes(2, "little")
+        body += out["t"].to_bytes(2, "little")
+        body += min(out["bytes"], 0xFFFFFFFF).to_bytes(4, "little")
+        if state == STATE_FAILED:
+            body += _field(out["reason"], REASON_LEN)
+        for record in out["records"]:
+            path = record["path"].encode("ascii")
+            body += record["length"].to_bytes(4, "little")
+            body += record["crc"].encode("ascii")
+            body += path + bytes(FILE_PATH_LEN - len(path))
+        return bytes(body)
+
+    @staticmethod
+    def files_json(got):
+        """What files() returned as the dict the route sends with &json=1."""
+        out = {"ok": True}
+        out.update((k, v) for k, v in got.items() if k not in ("body", "news"))
+        return out
+
+    def file(self, t, i, f, s=None):
+        """The bytes of file `f` of the manifest of entry `i` (see files()),
+        whole, or with `s` its slice `s`: the SLICE_LEN bytes from
+        s * SLICE_LEN, fewer in the last one.
+
+        Returns {'t', 'i', 'f', 's', 'path', 'crc', 'length' (of what is
+        given), 'of' (the whole file's), 'last' (the whole file, or its
+        last slice) and 'chunks', an iterator of the bytes, read from the
+        disk as it is consumed}.
+
+        No path comes in: the file is the one the manifest holds under that
+        number, and it is opened only if, every link followed, it is still
+        inside the download's folder and still the length that was listed.
+        Raises BrowseError: 400 (an `f` or a slice that is not there), 403
+        (see files()), 409 (no manifest is ready for this entry: ask
+        files() first), 410, 502 (the file is not what was listed)."""
+        try:
+            f, s = int(f), None if s is None else int(s)
+        except (TypeError, ValueError):
+            raise BrowseError(400, "a file's numbers must be whole") from None
+        if not 0 <= f <= 0xFFFF:
+            raise BrowseError(400, "bad f (want 0..65535)")
+        if s is not None and not 0 <= s <= 0xFFFF:
+            raise BrowseError(400, "bad s (want 0..65535)")
+        with self._cond:
+            result, _limit = self._held(t, 0)
+            i = self._index(result, i)
+            self._offered(result.entries[i])
+            job = result.downloads.get(i)
+            if job is None or job.state != "ready":
+                raise BrowseError(409, "the manifest is not ready: ask "
+                                  "/u/files for this entry first")
+            if f >= len(job.files):
+                raise BrowseError(
+                    400, f"bad f (the manifest has {len(job.files)} file(s))")
+            here, there, length, crc = job.files[f]
+            folder, token = job.folder, result.token
+        slices = max(1, -(-length // SLICE_LEN))
+        if s is not None and s >= slices:
+            raise BrowseError(400, f"bad s (file {f} has {slices} slice(s))")
+
+        def gone(what):
+            text = f"file {f} of this download {what}"
+            return BrowseError(502, text, f"t={token} entry {i}: {text} "
+                                          f"({here})")
+
+        if not _inside(folder, here) or not os.path.isfile(here):
+            raise gone("is no longer in its folder")
+        try:
+            handle = open(here, "rb")
+        except OSError as exc:
+            raise gone(f"cannot be read ({exc.strerror or exc})") from None
+        if os.fstat(handle.fileno()).st_size != length:
+            handle.close()
+            raise gone("has changed since it was listed")
+        start = 0 if s is None else s * SLICE_LEN
+        size = length if s is None else min(SLICE_LEN, length - start)
+        return {"t": token, "i": i, "f": f, "s": s, "path": there,
+                "crc": crc, "length": size, "of": length,
+                "last": s is None or s == slices - 1,
+                "chunks": self._read(handle, start, size)}
+
+    @staticmethod
+    def _read(handle, start, size):
+        try:
+            handle.seek(start)
+            while size > 0:
+                piece = handle.read(min(65536, size))
+                if not piece:
+                    break
+                size -= len(piece)
+                yield piece
+        finally:
+            handle.close()
