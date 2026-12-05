@@ -50,9 +50,17 @@ KEY_BYTE = 0xE3
 #: power-on palette gives them (entry i is RRRGGGBB = i), so text and frames
 #: do not change colour when a sheet's palette loads. A picture may use them
 #: as the colours they are.
-RESERVED = (0x00, 0x01, 0x02, 0x03, 0x1C, 0x1F, 0x24, 0x49,
-            0x6D, 0x92, 0xB6, 0xC0, 0xE0, 0xF0, 0xFC, 0xFF)
-#: The 240 entries a sheet's own colours go to, in the order they are given.
+#:
+#: NINETEEN SINCE 9.7.82 (sixteen until then): 0x0C, 0x60 and 0x6C joined
+#: them, a dark green, a dark red and a dark amber. ZX Next Remote 1.19.1
+#: paints each title of its grid on a small "sky" - black, then those three
+#: and the blue 0x02 - and a white letter is not read on the bright red,
+#: yellow and green the sixteen had. Nothing changes on the wire: a sheet
+#: carries all 256 entries, so a Next of any version loads what it is given,
+#: and a page's pictures have 237 colours of their own where they had 240.
+RESERVED = (0x00, 0x01, 0x02, 0x03, 0x0C, 0x1C, 0x1F, 0x24, 0x49, 0x60,
+            0x6C, 0x6D, 0x92, 0xB6, 0xC0, 0xE0, 0xF0, 0xFC, 0xFF)
+#: The 237 entries a sheet's own colours go to, in the order they are given.
 FREE = tuple(i for i in range(256) if i not in RESERVED)
 
 _LEVEL = tuple(round(v * 255 / 7) for v in range(8))     # a level as 0..255

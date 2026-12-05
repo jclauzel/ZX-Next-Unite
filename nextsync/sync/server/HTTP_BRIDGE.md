@@ -707,6 +707,28 @@ curl "http://localhost/u/list?mode=search&q=santa&page=2" --output page2.bin
 | `n` | entries a page, 1 to 12 (the default) |
 | `t` | a result token from an earlier answer: read THAT result again |
 | `w` | the longest the request may wait for the sources, 0 to 6 seconds; left out, the limits under **Pending** |
+| `src` | since 9.7.82: ONE source alone for a new question, `getit`, `zxdb`, `zxart` or `itchio`. Left out (or `all`, `unite`): every source, as before. Ignored when `t` is given: a result keeps the sources it was started with |
+
+**One source alone (`src`, 9.7.82).** The Next's browser walks the sources
+with its **U** key: Unite! (every source), GetIt, ZXDB, zxArt, itch.io.
+
+```
+curl "http://localhost/u/list?mode=latest&src=getit&json=1"
+curl "http://localhost/u/list?mode=latest&src=itchio&json=1"
+```
+* `getit`, `zxdb`, `zxart`: that catalogue's Latest, Random or Search, as
+  its own tab shows them.
+* `itchio`: your own library, and alone it answers Latest and Random too.
+  **Latest is the whole library**, the games your account owns or made
+  first (those whose download is offered), then the ones that are only in a
+  collection; Random is the library shuffled; Search is its matches. While
+  the app is not connected to itch.io the answer is
+  `502 ERR itch.io: not connected in ZX-Next-Unite`.
+* An unknown name is a `400` (`bad src`).
+* Byte 14 of the compact header says which source the result was asked of
+  (below), and the JSON form has `"src"`. A bridge older than 9.7.82
+  ignores the parameter, answers with every source and leaves that byte 0:
+  that is how a Next tells.
 
 **Results and tokens.** The first request (no `t`) asks the catalogues and
 makes a *result*; every answer carries its token `t`, a number from 1 to
@@ -780,7 +802,8 @@ Header:
 | 10..11 | `t` |
 | 12 | the sources still PENDING, the same bits |
 | 13 | the length of a record: 96 |
-| 14..15 | zero |
+| 14 | since 9.7.82: the one source the result was asked of (`src`), 1 GetIt, 2 ZXDB, 3 zxArt, 4 itch.io; 0 for every source (and always 0 before 9.7.82) |
+| 15 | zero |
 
 Record:
 
@@ -899,16 +922,20 @@ order, two bytes each, exactly what the Next's register `0x44` takes:
 `RRRGGGBB`, then the ninth bit (blue's lowest) in bit 0, the other seven
 bits zero.
 
-* Sixteen entries are the Next program's own and keep the value a power-on
+* Nineteen entries are the Next program's own and keep the value a power-on
   palette gives them, so its text and frames do not change colour when a
-  palette loads: `0x00`, `0x01`, `0x02`, `0x03`, `0x1C`, `0x1F`, `0x24`,
-  `0x49`, `0x6D`, `0x92`, `0xB6`, `0xC0`, `0xE0`, `0xF0`, `0xFC`, `0xFF`
-  (entry `i` is `RRRGGGBB` = `i`, ninth bit = the OR of its two blue bits).
-  A picture may use them as the colours they are.
-* The 240 others hold the colours the page's pictures use most, among the
-  Next's 512 (each pixel counted as its nearest one); a colour one of the
-  sixteen already shows takes none of them, and entries left over are
-  black.
+  palette loads: `0x00`, `0x01`, `0x02`, `0x03`, `0x0C`, `0x1C`, `0x1F`,
+  `0x24`, `0x49`, `0x60`, `0x6C`, `0x6D`, `0x92`, `0xB6`, `0xC0`, `0xE0`,
+  `0xF0`, `0xFC`, `0xFF` (entry `i` is `RRRGGGBB` = `i`, ninth bit = the OR
+  of its two blue bits). A picture may use them as the colours they are.
+  Sixteen until 9.7.82: `0x0C`, `0x60` and `0x6C`, a dark green, a dark red
+  and a dark amber, are what ZX Next Remote 1.19.1 paints behind the titles
+  of its grid. A sheet carries all 256 entries, so a Next of any version
+  loads what it is given.
+* The 237 others (240 until 9.7.82) hold the colours the page's pictures
+  use most, among the Next's 512 (each pixel counted as its nearest one); a
+  colour one of the nineteen already shows takes none of them, and entries
+  left over are black.
 * No entry's first byte is `0xE3`: that value is the screen's transparency
   key, and a pixel of it would show what is behind Layer 2. The pixels of
   the two colours it stands for count for their nearest neighbour instead
@@ -1059,7 +1086,7 @@ curl "http://localhost/u/pic?t=4660&i=0&k=1&json=1"
 
 Picture `k` of entry `i`, scaled to fit `pw` by `ph`, **in the sheet's
 format**: the 16-byte "US" header, 512 bytes of palette under the same
-rules (the sixteen reserved entries, no first byte `0xE3`; the 240 others
+rules (the nineteen reserved entries, no first byte `0xE3`; the 237 others
 are this picture's own), and one record, cell 0.
 
 | Parameter | Meaning |

@@ -515,8 +515,15 @@ def itchio_download_offered(game, owned):
 class ItchioSource:
     """The user's own itch.io library, as the itch.io tab searches it
     (zxnu_itchio_pane.py: _itchio_cross_search): what the account made,
-    bought or put in a collection, never itch.io's whole site. Search only:
-    the Unite! tab's Latest and Random leave itch.io out.
+    bought or put in a collection, never itch.io's whole site. Search only
+    when every source is asked: the Unite! tab's Latest and Random leave
+    itch.io out.
+
+    ASKED ALONE (`src=itchio`, 9.7.82: the Next's U key walks the sources)
+    it answers all three: Latest is the whole library, what the account
+    owns or made first - "his list of purchased / owned software", Julien's
+    words for what the Next shows when it comes to itch.io - and Random is
+    that library shuffled. ready() says whether it can be asked alone.
 
     `app` says what the app holds (ItchioApp, or anything with its key()
     and library()). While it is not connected the source takes no part in a
@@ -540,11 +547,22 @@ class ItchioSource:
     def takes_part(self, mode):
         return mode == "search" and bool(self.key())
 
+    def ready(self):
+        """Asked alone, it answers once the app is connected to itch.io."""
+        return bool(self.key())
+
     def latest(self):
-        return []
+        """Asked alone: the whole library, the games the account owns or
+        made (those whose download is offered) before the ones that are
+        only in a collection, each group in the library's order."""
+        games = self.search("")
+        return ([g for g in games if g["download"]]
+                + [g for g in games if not g["download"]])
 
     def random(self):
-        return []
+        games = self.search("")
+        random.shuffle(games)
+        return games
 
     def search(self, query):
         """The games whose title or author holds `query`, whatever the
@@ -1070,10 +1088,11 @@ def fetch_download(entry, root, progress=None,
 class _Result:
     """One Latest, Random or Search: what each source said so far."""
 
-    def __init__(self, token, mode, query, names, now):
+    def __init__(self, token, mode, query, names, now, src=""):
         self.token = token
         self.mode = mode
         self.query = query
+        self.src = src             # "" = every source, else the one asked
         self.key = (mode, query.lower())
         self.created = now
         self.last_used = now
@@ -1259,11 +1278,11 @@ class BrowseService:
                 pass
         return names
 
-    def _start(self, mode, query, now, names):
+    def _start(self, mode, query, now, names, src=""):
         while len(self._results) >= self.MAX_RESULTS:
             oldest = min(self._results.values(), key=lambda r: r.last_used)
             del self._results[oldest.token]
-        result = _Result(self._new_token(), mode, query, names, now)
+        result = _Result(self._new_token(), mode, query, names, now, src)
         self._results[result.token] = result
         for name in names:
             threading.Thread(
@@ -1325,13 +1344,22 @@ class BrowseService:
                  if n not in result.told}
         result.told.update(fresh)
         return {"t": result.token, "mode": result.mode, "q": result.query,
+                "src": result.src,
                 "state": "complete" if result.complete else "pending",
                 "sources": dict(result.state), "errors": dict(result.errors),
                 "new_errors": fresh, "entries": list(result.entries)}
 
     # ---- the one question ---------------------------------------------
-    def query(self, mode, q="", t=None, hold=None):
+    def query(self, mode, q="", t=None, hold=None, src=""):
         """Start a result, or read one again by its token `t`.
+
+        `src` (9.7.82) puts a NEW question to one source alone: 'getit',
+        'zxdb', 'zxart' or 'itchio'; '' (or 'all', 'unite') is every source
+        that takes part, as before. Alone, itch.io answers Latest and
+        Random too (ItchioSource), and a source that cannot be asked - the
+        app not connected to itch.io - is a 502 that says so, where among
+        the others it is simply absent. A result read again by its token
+        keeps the sources it was started with, whatever `src` says.
 
         Returns a snapshot: {'t', 'mode', 'q', 'state' ('complete' or
         'pending'), 'sources' {name: 'ok' | 'failed' | 'pending'}, 'errors'
@@ -1346,10 +1374,28 @@ class BrowseService:
         both limits; 0 never waits. Raises BrowseError (400, 410)."""
         mode = (mode or "").strip().lower()
         query = " ".join(str(q or "").split())
+        src = str(src or "").strip().lower()
+        if src in ("all", "unite"):
+            src = ""
         if t is None or mode:
             if mode not in MODES:
                 raise BrowseError(400, f"bad mode '{mode}' (want latest, "
                                        "random or search)")
+        if t is None and src:
+            if src not in SOURCE_CODES:
+                raise BrowseError(400, f"bad src '{src}' (want one of "
+                                       f"{', '.join(SOURCE_ORDER)}, or none)")
+            # A source this service does not have (itch.io, in a service
+            # made without the app) reads as one that is not connected.
+            ready = getattr(self._sources.get(src), "ready", None)
+            try:
+                able = src in self._sources and (ready is None or bool(ready()))
+            except Exception:           # noqa: BLE001 - it cannot say: no
+                able = False
+            if not able:
+                raise BrowseError(
+                    502, f"{SOURCE_LABELS.get(src, src)}: not connected in "
+                         "ZX-Next-Unite")
         with self._cond:
             started = self._clock()
             self._forget_old(started)
@@ -1366,11 +1412,11 @@ class BrowseService:
                 elif len(query) > MAX_QUERY_CHARS:
                     raise BrowseError(400, "a search takes "
                                       f"{MAX_QUERY_CHARS} characters at most")
-                names = self._taking_part(mode)
+                names = [src] if src else self._taking_part(mode)
                 result = None if mode == "random" else self._joinable(
                     (mode, query.lower()), started, names)
                 if result is None:
-                    result = self._start(mode, query, started, names)
+                    result = self._start(mode, query, started, names, src)
             result.last_used = started
             first = self.HOLD_FIRST if hold is None else min(
                 self.HOLD_FIRST, max(0.0, float(hold)))
@@ -1452,6 +1498,7 @@ class BrowseService:
         offers = self._offers(rows)
         return {
             "ok": True, "state": snap["state"], "t": snap["t"],
+            "src": snap.get("src") or "",
             "page": int(page), "pages": pages, "total": total,
             "sources": dict(snap["sources"]),
             "entries": [{
@@ -1478,7 +1525,14 @@ class BrowseService:
                       bits("failed")))
         out += min(total, 0xFFFF).to_bytes(2, "little")
         out += int(snap["t"]).to_bytes(2, "little")
-        out += bytes((bits("pending"), RECORD_LEN, 0, 0))
+        # Byte 14 (9.7.82): the one source the result was asked of, as its
+        # code + 1, or 0 for every source. A Next that asked for one reads
+        # it back: a bridge older than `src=` ignores the parameter and
+        # answers with every source, and sends a 0 here.
+        alone = snap.get("src") or ""
+        out += bytes((bits("pending"), RECORD_LEN,
+                      SOURCE_CODES[alone] + 1 if alone in SOURCE_CODES else 0,
+                      0))
         for e, offered in zip(rows, self._offers(rows)):
             flags = ((FLAG_PICTURE if e["has_picture"] else 0)
                      | (FLAG_DOWNLOAD if offered else 0)

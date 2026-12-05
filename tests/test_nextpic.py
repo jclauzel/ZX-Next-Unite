@@ -27,9 +27,11 @@ from zxnu_media import zxscr_qimage_from_bytes                                  
 
 ok = True
 LEVEL = [round(v * 255 / 7) for v in range(8)]          # a 3-bit level as a display shows it
-# The sixteen entries of the user interface, as docs/PROTOCOL.md of ZXNextRemote lists them.
-DOCUMENTED = (0x00, 0x01, 0x02, 0x03, 0x1C, 0x1F, 0x24, 0x49, 0x6D, 0x92, 0xB6, 0xC0, 0xE0, 0xF0,
-              0xFC, 0xFF)
+# The nineteen entries of the user interface, as docs/PROTOCOL.md of ZXNextRemote lists them
+# (sixteen until 9.7.82: 0x0C, 0x60 and 0x6C are the dark tints of the grid's titles).
+DOCUMENTED = (0x00, 0x01, 0x02, 0x03, 0x0C, 0x1C, 0x1F, 0x24, 0x49, 0x60, 0x6C, 0x6D, 0x92, 0xB6,
+              0xC0, 0xE0, 0xF0, 0xFC, 0xFF)
+NFREE = 256 - len(DOCUMENTED)                           # 237: the entries a page's colours go to
 
 
 def check(name, cond, detail=""):
@@ -103,7 +105,7 @@ def runs_of(code):
 
 
 # 300 colours of the Next, none of them black, a reserved entry's or a key's: plenty for a page
-# that wants more than 240.
+# that wants more than its 237.
 KEYS = {(7, 0, 6), (7, 0, 7)}
 SHOWN = {(i >> 5, (i >> 2) & 7, ((i & 3) << 1) | (1 if i & 3 else 0)) for i in RESERVED}
 MANY = [(r, g, b) for r in range(8) for g in range(8) for b in range(8)
@@ -149,9 +151,9 @@ def phase_code():
 
 
 def phase_palette():
-    print("=== the palette: sixteen reserved entries, 240 for the page, never 0xE3 ===")
-    check("the reserved entries are the sixteen of the document", RESERVED == DOCUMENTED
-          and len(FREE) == 240 and not set(FREE) & set(RESERVED) and len(set(FREE)) == 240)
+    print("=== the palette: nineteen reserved entries, 237 for the page, never 0xE3 ===")
+    check("the reserved entries are the nineteen of the document", RESERVED == DOCUMENTED
+          and len(FREE) == NFREE and not set(FREE) & set(RESERVED) and len(set(FREE)) == NFREE)
     # A page of 260 colours, each used once less than the one before: 260 pixels of the first,
     # one of the last (33930 pixels of the page's 12 * 3072), and black after them.
     flat = [MANY[k] for k in range(260) for _ in range(260 - k)]
@@ -169,8 +171,8 @@ def phase_palette():
           [(i, pal[2 * i], pal[2 * i + 1]) for i in RESERVED])
     check("the second byte of every entry is 0 or 1", set(pal[1::2]) <= {0, 1})
     check("no entry's first byte is 0xE3", 0xE3 not in pal[0::2])
-    check("the 240 free entries hold the page's 240 most used colours, the most used first",
-          [back["palette"][i] for i in FREE] == MANY[:240],
+    check("the 237 free entries hold the page's 237 most used colours, the most used first",
+          [back["palette"][i] for i in FREE] == MANY[:NFREE],
           [back["palette"][i] for i in FREE][:3])
     check("the same pictures give the same bytes again",
           sheet_bytes(make_sheet(thumbs, 64, 48), 1) == sheet_bytes(sheet, 1))
@@ -181,14 +183,14 @@ def phase_palette():
         for y in range(48):
             for x in range(64):
                 want, got = part[y * 64 + x], shown(back, rec, x, y)
-                if want in MANY[:240] or want == (0, 0, 0):
+                if want in MANY[:NFREE] or want == (0, 0, 0):
                     wrong += want != got
                 else:
-                    counted[want] += got in MANY[240:]
+                    counted[want] += got in MANY[NFREE:]
     check("a colour that has an entry is shown exactly", wrong == 0, wrong)
     check("a colour left out is shown as a colour that has one", not any(counted.values()))
 
-    # The colours a reserved entry shows take none of the 240.
+    # The colours a reserved entry shows take none of the 237.
     stripes = [(0, 0, 0), (7, 7, 7), (7, 0, 0), (0, 7, 0), (0, 0, 3), (2, 2, 3)]
     back, rec = one(thumbnail(png(64, 48, lambda x, y: rgb8(stripes[x * 6 // 64])), 64, 48))
     used = sorted(set(rec["pixels"]))
