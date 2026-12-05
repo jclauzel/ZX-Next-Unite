@@ -659,8 +659,9 @@ Prints the reference above in one screen — handy straight on a Next:
 ## The catalogue routes (`/u/...`)
 
 These routes are for **ZX Next Remote's Unite! browser**: a Next asks this PC
-what the app's Unite! tab lists (GetIt, ZXDB and zxArt) and shows it on its
-own screen. They are of another kind than every route above:
+what the app's Unite! tab lists (GetIt, ZXDB and zxArt, and for a search
+your own itch.io library too, while the app is connected to itch.io) and
+shows it on its own screen. They are of another kind than every route above:
 
 * they act on **the PC's catalogues**, never on a Next's card, and they
   **need no Next connected** (a session selector's value is not looked at).
@@ -675,7 +676,10 @@ own screen. They are of another kind than every route above:
   `501 ERR this bridge has no catalogue service`.
 
 `/u/hello`, `/u/list`, `/u/sheet`, `/u/item`, `/u/pic`, `/u/files` and
-`/u/file` are here since 9.7.81. itch.io is not among the sources yet.
+`/u/file` are here since 9.7.81. itch.io is among the sources **for a
+search only**, as in the Unite! tab, and it is **your own library** (what
+your account made, bought or put in a collection), never the whole of
+itch.io: see **itch.io** under `/u/list`.
 
 ### `GET /u/hello` — is the catalogue service there?
 
@@ -727,13 +731,30 @@ both waits, and `w=0` answers at once with what there is: the Next's browser
 reads a pending result again that way, a second after the last answer,
 because it hears no key while a request is on its way.
 
-**Order.** The Unite! tab's default: GetIt, then ZXDB, then zxArt, and the
-entries known to have no picture last. An entry keeps the number it was
-first given, so what arrives after an answer was given out is listed after
-everything in that answer: a pending search can end with a late source's
-entries behind those of a source that normally follows it, and that late
-source's entries without a picture are the last of its own batch, not of the
-whole list.
+**Order.** GetIt first, then the account's own itch.io library (a Search
+only), then ZXDB, then zxArt, and the entries known to have no picture last.
+The library comes before the two archives because a Next shows twelve
+entries a page and the library's matches are the few the user owns: behind
+twenty of ZXDB's and twenty of zxArt's they were on the last page. An entry keeps the
+number it was first given, so what arrives after an answer was given out is
+listed after everything in that answer: a pending search can end with a late
+source's entries behind those of a source that normally follows it, and that
+late source's entries without a picture are the last of its own batch, not
+of the whole list.
+
+**itch.io.** A `search` also lists the games of your itch.io library whose
+title or author's name holds the search text, whatever the case: the rule
+of the app's itch.io tab, over the library that tab holds once it is
+connected (Connect in the itch.io tab, with your API key). `latest` and
+`random` never list itch.io, as in the Unite! tab. While the app is **not
+connected** to itch.io (or has no itch.io tab) a search has **no itch.io at
+all**: no entry, no failed bit, no pending bit, and no `itchio` among the
+JSON form's `sources`; it is not an error. Connected, itch.io is a source
+like the others: if the app has not loaded the library yet (it does so in
+the background right after it connects) the bridge asks itch.io for it, and
+if that fails itch.io is flagged as failed, never shown as an empty library.
+A search made while the app was not connected is not joined by one made once
+it is.
 
 **Statuses.** `200`; `400` a bad `mode`, a search too short or too long, a
 bad `n`, `page` or `t` (`ERR ...`, or the JSON error shape with `&json=1`);
@@ -771,7 +792,7 @@ Record:
 | 3 | zero |
 | 4..51 | title, 48 bytes |
 | 52..75 | author, 24 bytes |
-| 76..85 | category, 10 bytes (GetIt's category, ZXDB's and zxArt's genre) |
+| 76..85 | category, 10 bytes (GetIt's category, ZXDB's and zxArt's genre, itch.io's kind: `game`, `tool`...) |
 | 86..93 | size, 8 bytes, as the source writes it (`364KB`), else empty |
 | 94..95 | year, 0 = none |
 
@@ -781,8 +802,9 @@ draws: accents are dropped (`é` becomes `e`), typographic quotes and dashes
 become `'`, `"` and `-`, the copyright sign becomes character 127 (where that
 font has it), any other character outside 32..126 becomes `?`, and runs of
 white space become one space. The download flag follows what the app's own
-tabs offer. zxArt's list carries no author name, so that field is empty for
-zxArt entries for now.
+tabs offer; for an itch.io entry, see `/u/files`. An itch.io entry's
+picture is its cover. zxArt's list carries no author name, so that field is
+empty for zxArt entries for now.
 
 **The JSON form** (`&json=1`) says the same, with the sources' own text
 (not folded, not cut):
@@ -798,7 +820,10 @@ zxArt entries for now.
 ```
 `i` is the entry's number in the result, from 0. `state` is `complete` or
 `pending`; a source is `ok`, `failed` or `pending`; `picture` is `true`,
-`false`, or `null` when one more request is needed to know.
+`false`, or `null` when one more request is needed to know. `sources` names
+the sources this result was put to: `"itchio"` is among them, and `source`
+is `"itchio"` for its entries, only for a search made while the app was
+connected to itch.io.
 
 ### `GET /u/sheet?t=4660` — the pictures of a page, ready for the Next's screen
 
@@ -958,6 +983,7 @@ for as long as the result lives.
 | GetIt | the entry's own record (`/nx/<id>/f/`) | its description, version and date; one picture |
 | ZXDB | the entry (`/entries/<id>`; the request a sheet's thumbnail makes, made once for both) | its description or, without one, its remarks; the whole genre; every screen and inlay |
 | zxArt | the production, its releases, its authors | its description; the names of its groups and authors, which the list has as numbers; its pictures and those its releases add |
+| itch.io | nothing: the library's record came whole with the list, so this is never pending for long and cannot fail | its short text as the description; one picture, its cover |
 
 What a source says nothing about stays as the list has it. A source that
 fails for the entry, or has not answered after 20 seconds, is a
@@ -1090,11 +1116,25 @@ An entry whose download is not offered is a
 `403 ERR no download is offered for this entry (...)`, here and on
 `/u/file`, whatever else is asked; nothing is fetched for it.
 
+An **itch.io** entry's download is offered when your account can download
+the game through itch.io's API: it holds a download key for it (bought, or
+claimed), or the game is one of your own projects. Two entries are never
+offered, CSpect and ZX Next Remote: the app installs those from its itch.io
+tab, which sets them up. And the offer lasts only while the app stays
+connected to itch.io: disconnected, the flag is off and both routes answer
+the `403`, even for a manifest already made.
+
 **What is downloaded, and where.** Into a folder of the entry's own, named
 after its title, under the app's downloads folder (`downloads` beside the
 app's data): for a GetIt entry, its file, in `downloads/<title>`. Where a
 source lists several files for an entry and the app offers its downloads,
-each is fetched into the one folder, and a file that fails is left out.
+each is fetched into the one folder, and a file that fails is left out. For
+an itch.io entry it is the newest file your account can list for the game,
+in `downloads/<title> (itch.io <the file's number>)/<author>/<game>/files`:
+the layout of the itch.io tab's own folder, in a folder apart, so what the
+tab installed (in `downloads/itchio`) is neither changed nor listed. A game
+itch.io lists no file of for your account is a failed download, `Nothing to
+download`.
 
 A zip is unpacked beside itself and removed; one that is password
 protected, or would unpack to more than 512 MB or 5000 files, is left as it

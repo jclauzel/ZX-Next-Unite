@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 import zlib
@@ -32,6 +33,7 @@ from PySide6.QtGui import QImage                                   # noqa: E402
 import zxnu_api                                                    # noqa: E402
 import zxnu_browse                                                 # noqa: E402
 import zxnu_config                                                 # noqa: E402
+import zxnu_itchio                                                 # noqa: E402
 from zxnu_browse import BrowseError, BrowseService, fold_text      # noqa: E402
 from zxnu_http_bridge import BRIDGE_TOKEN_HEADER, NextSyncHttpBridge   # noqa: E402
 from zxnu_nextpic import RESERVED, decode_sheet                    # noqa: E402
@@ -2429,6 +2431,509 @@ def phase_download_rule():
         bridge.stop()
 
 
+# ---- itch.io: the user's own library, as the app's itch.io tab holds it -----
+ITCH_COVER = "https://img.itch.zone/aW1n/{}.png"
+ITCH_TEXT = "Move files to and from a Next over Wi-Fi."
+
+
+def itchio_games():
+    """A library as zxnu_itchio.library_games makes it. 1001 and 1003 are the
+    two the app sets up from its itch.io tab; 1004 has no cover and matches
+    "transfer" by its author's name only."""
+    def game(gid, title, url, author, text="", kind="game", cover=True):
+        return {"id": gid, "title": title, "url": url,
+                "cover_url": ITCH_COVER.format(gid) if cover else "", "author": author,
+                "short_text": text, "classification": kind, "min_price": 0,
+                "_fav_source": "itchio", "source": "itchio"}
+    return [game("1001", "CSpect", "https://mdf200.itch.io/cspect", "mdf200", "An emulator.", "tool"),
+            game("1002", "ZX Next Transfer", "https://jclauzel.itch.io/zxnexttransfer", "Hi8Bytes",
+                 ITCH_TEXT, "tool"),
+            game("1003", "ZX Next Remote", zxnu_config.ZXNEXTREMOTE_ITCH_URL, "Hi8Bytes",
+                 "Drive a Next from a PC.", "tool"),
+            game("1004", "Wanted", "https://someone.itch.io/wanted", "Transfer Studio", cover=False),
+            game("1005", "Night Drive", "https://someone.itch.io/night-drive", "Someone", "A game.")]
+
+
+class FakeItchApp:
+    """What the app holds of itch.io, in the shape zxnu_browse.ItchioApp gives
+    it: `on` is whether the app is connected, `games` None is a library it
+    has not loaded yet, `owned` the ids the account has a download for.
+    `asked` counts the times the library was read."""
+
+    def __init__(self, games, owned=(), on=True, collections=()):
+        self.games, self.owned, self.on = games, set(owned), on
+        self.collections, self.asked = list(collections), 0
+
+    def key(self):
+        return "the-key" if self.on else ""
+
+    def library(self):
+        self.asked += 1
+        if not self.on:
+            return None
+        games = self.games
+        return {"key": "the-key", "owned": set(self.owned),
+                "games": None if games is None else [dict(g) if isinstance(g, dict) else g for g in games],
+                "collections": [dict(c) for c in self.collections]}
+
+
+def itch_details(entry):
+    """The real detail fetcher for an itch.io entry (it asks nothing), this
+    file's fake for every other."""
+    return (REAL_FETCH_DETAIL if entry["source"] == "itchio" else DEFAULT_DETAILS)(entry)
+
+
+def itch_service(app, **kw):
+    """One GetIt entry, one zxArt entry with no picture, and the itch.io
+    library `app` holds; the first token is 0x2000."""
+    src = {"getit": FakeSource(getit_entries()[:1]), "zxart": FakeSource(zxart_entries()[1:2])}
+    kw.setdefault("pictures", FakePictures())
+    kw.setdefault("details", itch_details)
+    kw.setdefault("downloads", FakeDownloads())
+    kw.setdefault("downloads_root", new_root())
+    return BrowseService(sources=src, first_token=0x2000, itchio=app, **kw), src
+
+
+def phase_itchio():
+    print("=== itch.io: the user's library in a Search, and only while the app is connected ===")
+    app = FakeItchApp(itchio_games() + ["junk"], owned=("1001", "1002", "1003"))
+    pics = FakePictures()
+    service, _src = itch_service(app, pictures=pics)
+    downs = service._downloads
+    logs = []
+    bridge = start(P_MAIN, service, log=logs.append)
+    saved_fetch = zxnu_api._http_fetch_bytes_with_retry
+    try:
+        # ---- the list: GetIt's Santa, ZX Next Transfer, then the two with no picture, the library's
+        # ---- Wanted before zxArt's entry (RESULT_ORDER: GetIt, the library, ZXDB, zxArt) ----
+        st, body, _ = http(P_MAIN, "/u/list?mode=search&q=transfer")
+        t = int.from_bytes(body[10:12], "little")
+        recs = records_of(body)
+        # UL, version 1, complete, 4 records, page 1 of 1, no failure, 4 entries, t, nothing pending.
+        check("a search lists the library's matches with the catalogues': 4 entries, complete, no "
+              "source failed, none pending",
+              st == 200 and body[:16] == bytes((0x55, 0x4C, 1, 0, 4, 1, 1, 0, 4, 0, 0x00, 0x20, 0, 96,
+                                                0, 0)), (st, body[:16].hex()))
+        check("right after GetIt's entries, source 3: a cover is a picture, a game the account "
+              "owns a download (0x03)",
+              recs[0][1] == 0 and recs[1] == record(0x03, 3, 255, b"ZX Next Transfer", b"Hi8Bytes", b"tool"),
+              recs[1])
+        check("a game found by its author's name; no cover, so it is among the entries with no "
+              "picture, the library's before zxArt's; not owned, so no download (0x00)",
+              recs[3][1] == 2 and recs[2] == record(0x00, 3, 255, b"Wanted", b"Transfer Studio", b"game"),
+              recs[2])
+        j = json.loads(http(P_MAIN, f"/u/list?t={t}&json=1")[1])
+        check("JSON: itch.io among the sources",
+              j["sources"] == {"getit": "ok", "zxart": "ok", "itchio": "ok"} and j["total"] == 4
+              and j["state"] == "complete", j["sources"])
+        check("JSON: the entry, with the same keys as any other's",
+              j["entries"][1] == {"i": 1, "source": "itchio", "id": "1002", "title": "ZX Next Transfer",
+                                  "author": "Hi8Bytes", "category": "tool", "size": "", "year": 0,
+                                  "rating": None, "picture": True, "download": True}
+              and j["entries"][2]["source"] == "itchio" and j["entries"][2]["picture"] is False
+              and j["entries"][2]["download"] is False and j["entries"][3]["source"] == "zxart",
+              j["entries"][1])
+
+        # ---- its picture: the cover, through the sheet like any other ----
+        check("the page's sheet is made", sheet_ready(P_MAIN, t))
+        j = json.loads(http(P_MAIN, f"/u/sheet?t={t}&json=1")[1])
+        check("the sheet: the cover is fetched as any picture is; an entry with no cover is flagged "
+              "and nothing is asked for it",
+              [r["picture"] for r in j["records"]] == [True, True, False, False]
+              and j["records"][3]["why"] == "the source lists no picture"
+              and sorted(pics.calls) == ["022dd3", "1002"]
+              and [e["picture_url"] for e in pics.entries if e["id"] == "1002"] == [ITCH_COVER.format("1002")],
+              (j["records"], pics.calls))
+        asked = []
+
+        def fetch_bytes(url, **kw):
+            asked.append((url, (kw.get("headers") or {}).get("User-Agent"), kw.get("timeout")))
+            return b"the cover"
+
+        zxnu_api._http_fetch_bytes_with_retry = fetch_bytes
+        got = REAL_FETCH_PICTURE({"source": "itchio", "id": "1002", "picture_url": ITCH_COVER.format("1002")})
+        check("the real picture fetcher asks for the cover as the itch.io tab does, with no User-Agent "
+              "of its own",
+              got == b"the cover"
+              and asked == [(ITCH_COVER.format("1002"), None, zxnu_browse.PICTURE_REQUEST_TIMEOUT)], asked)
+        check("no cover: no picture, and nothing is asked",
+              REAL_FETCH_PICTURE({"source": "itchio", "id": "1004", "picture_url": None}) is None
+              and len(asked) == 1)
+        zxnu_api._http_fetch_bytes_with_retry = saved_fetch
+
+        # ---- its detail: the library's record, nothing asked of itch.io ----
+        st, body, _ = http(P_MAIN, f"/u/item?t={t}&i=1")
+        # UI, version 1, the entry follows, a picture and a download, itch.io, no rating, 1 picture,
+        # 1 line of 45, t, i = 1, zero.
+        check("/u/item: the header, byte for byte",
+              st == 200 and body[:16] == bytes((0x55, 0x49, 1, 0, 0x03, 3, 255, 1, 1, 45, 0x00, 0x20,
+                                                1, 0, 0, 0)), (st, body[:16].hex()))
+        check("/u/item: title, author and type from the library's record; its short text is the description",
+              item_fields(body) == [field(b"ZX Next Transfer", 48), field(b"Hi8Bytes", 24),
+                                    field(b"tool", 24), bytes(8), bytes(12), bytes(12)]
+              and item_lines(body) == [field(ITCH_TEXT.encode(), 45)], body[16:])
+        j = json.loads(http(P_MAIN, f"/u/item?t={t}&i=1&json=1")[1])
+        check("/u/item, the JSON form",
+              j == {"ok": True, "t": t, "i": 1, "state": "complete", "source": "itchio", "id": "1002",
+                    "title": "ZX Next Transfer", "author": "Hi8Bytes", "category": "tool", "size": "",
+                    "date": "", "version": "", "rating": None, "picture": True, "pictures": 1,
+                    "download": True, "description": ITCH_TEXT, "lines": [ITCH_TEXT], "cut": False,
+                    "bytes": 16 + 128 + 45}, j)
+        j = json.loads(http(P_MAIN, f"/u/item?t={t}&i=2&json=1")[1])
+        check("/u/item: a record with no cover and no text has no picture and no line",
+              j["state"] == "complete" and j["pictures"] == 0 and j["picture"] is False
+              and j["description"] == "" and j["lines"] == [] and j["download"] is False
+              and j["author"] == "Transfer Studio" and j["bytes"] == 144, j)
+        j = json.loads(http(P_MAIN, f"/u/pic?t={t}&i=1&k=0&json=1")[1])
+        check("/u/pic: picture 0 is the cover", j["state"] == "complete" and j["picture"] is True, j)
+        st, body, _ = http(P_MAIN, f"/u/pic?t={t}&i=1&k=1")
+        check("/u/pic: the cover is its one picture",
+              st == 400 and body == b"ERR bad k (the entry has 1 picture(s))\n", (st, body))
+
+        # ---- the matching rule: the itch.io tab's ----
+        def found(q):
+            got = json.loads(http(P_MAIN, "/u/list?mode=search&json=1&q=" + urllib.parse.quote(q))[1])
+            return [(e["title"], e["download"]) for e in got["entries"] if e["source"] == "itchio"]
+
+        check("the words anywhere in the title, whatever the case",
+              found("CSPECT") == [("CSpect", False)] and found("ext tra") == [("ZX Next Transfer", True)],
+              (found("CSPECT"), found("ext tra")))
+        check("or anywhere in the author's name; in the library's order; spaces around are not counted",
+              found("hi8b") == found("  next ") == [("ZX Next Transfer", True), ("ZX Next Remote", False)],
+              (found("hi8b"), found("  next ")))
+        j = json.loads(http(P_MAIN, "/u/list?mode=search&q=xyzzy&json=1")[1])
+        check("nothing matches: itch.io answered, with no entry",
+              j["sources"]["itchio"] == "ok" and found("xyzzy") == [] and j["total"] == 2, j["sources"])
+
+        # ---- which entries may be downloaded ----
+        for q, i, what in (("cspect", 1, "CSpect, though the account owns it"),
+                           ("next", 2, "ZX Next Remote, though the account owns it"),
+                           ("transfer", 2, "a game the account does not own")):
+            body = http(P_MAIN, f"/u/list?mode=search&q={q}")[1]
+            tq = int.from_bytes(body[10:12], "little")
+            st, refused, _ = http(P_MAIN, f"/u/files?t={tq}&i={i}")
+            check(f"{what}: no download flag in the list nor in the item, a 403 on /u/files and "
+                  "/u/file, nothing fetched",
+                  records_of(body)[i][1] == 3 and records_of(body)[i][0] & 0x02 == 0
+                  and http(P_MAIN, f"/u/item?t={tq}&i={i}")[1][4] & 0x02 == 0
+                  and st == 403 and refused == b"ERR no download is offered for this entry (itch.io)\n"
+                  and http(P_MAIN, f"/u/file?t={tq}&i={i}&f=0")[0] == 403 and downs.calls == [],
+                  (records_of(body)[i][:2], st, refused, downs.calls))
+        st, body, _ = http(P_MAIN, f"/u/files?t={t}&i=1")
+        check("a game the account owns: its manifest, like any entry's",
+              st == 200 and body[3] == 0 and downs.calls == ["1002"]
+              and file_records(body) == [(14, crc_of(b"one small file"), "ZX Next Transfer/file.bin")],
+              (st, file_records(body), downs.calls))
+        j = json.loads(http(P_MAIN, f"/u/files?t={t}&i=1&json=1")[1])
+        check("/u/files, the JSON form",
+              j == {"ok": True, "t": t, "i": 1, "state": "ready", "percent": 100, "files": 1, "bytes": 14,
+                    "from": 0, "reason": "",
+                    "records": [{"f": 0, "path": "ZX Next Transfer/file.bin", "length": 14,
+                                 "crc": crc_of(b"one small file")}]}, j)
+        st, data, _ = http(P_MAIN, f"/u/file?t={t}&i=1&f=0")
+        check("/u/file: its file", st == 200 and data == b"one small file", (st, data))
+
+        # ---- Latest and Random have no itch.io ----
+        read = app.asked
+        for mode in ("latest", "random"):
+            st, body, _ = http(P_MAIN, f"/u/list?mode={mode}")
+            j = json.loads(http(P_MAIN, f"/u/list?mode={mode}&json=1")[1])
+            check(f"{mode}: no itch.io - no entry, no state, no bit - and the library is not read",
+                  st == 200 and body[3] == 0 and body[7] == 0 and body[12] == 0 and body[4] == 2
+                  and all(r[1] != 3 for r in records_of(body))
+                  and j["sources"] == {"getit": "ok", "zxart": "ok"} and app.asked == read,
+                  (body[:16].hex(), j["sources"], app.asked - read))
+
+        # ---- not connected: absent, not empty and not failed ----
+        app.on = False
+        st, body, _ = http(P_MAIN, "/u/list?mode=search&q=transfer")
+        t_off = int.from_bytes(body[10:12], "little")
+        j = json.loads(http(P_MAIN, f"/u/list?t={t_off}&json=1")[1])
+        check("not connected: a search has no itch.io at all - no entry, not failed, not pending, "
+              "nothing in the log",
+              st == 200 and body[3] == 0 and body[7] == 0 and body[12] == 0 and body[4] == 2
+              and j["sources"] == {"getit": "ok", "zxart": "ok"}
+              and not [ln for ln in logs if "itchio" in ln and "did not answer" in ln],
+              (body[:16].hex(), j["sources"]))
+        check("it is a result of its own: the one made while connected is not joined", t_off != t)
+        check("disconnected since: the download flag is off in the list and in the item, and both "
+              "routes are a 403, even with the manifest made",
+              records_of(http(P_MAIN, f"/u/list?t={t}&w=0")[1])[1][0] == 0x01
+              and http(P_MAIN, f"/u/item?t={t}&i=1")[1][4] == 0x01
+              and http(P_MAIN, f"/u/files?t={t}&i=1&w=0")[0] == 403
+              and http(P_MAIN, f"/u/file?t={t}&i=1&f=0")[0] == 403 and downs.calls == ["1002"])
+        app.on = True
+        body = http(P_MAIN, "/u/list?mode=search&q=transfer")[1]
+        check("connected again: the same search joins the result made with itch.io, not the one "
+              "made without, and the download is offered again",
+              int.from_bytes(body[10:12], "little") == t and body[4] == 4
+              and records_of(body)[1][0] == 0x03
+              and http(P_MAIN, f"/u/files?t={t}&i=1&w=0")[0] == 200, body[:16].hex())
+    finally:
+        zxnu_api._http_fetch_bytes_with_retry = saved_fetch
+        bridge.stop()
+
+    class Broken:
+        def key(self):
+            raise RuntimeError("the app is closing")
+
+        library = key
+
+    snap = BrowseService(sources={"getit": FakeSource([])}, itchio=Broken()).query("search", "transfer")
+    check("an app that cannot say whether it is connected: no itch.io either",
+          snap["sources"] == {"getit": "ok"} and snap["state"] == "complete", snap["sources"])
+    check("a service given no itch.io has none",
+          "itchio" not in BrowseService(sources={})._sources
+          and "itchio" not in zxnu_browse.default_sources())
+
+    # ---- a library the app has not loaded yet ----
+    asked, broken = [], []
+    saved = zxnu_itchio.library_games
+
+    def library_games(key, collections, **_kw):
+        asked.append((key, collections))
+        if broken:
+            raise OSError("no network")
+        return itchio_games()
+
+    try:
+        zxnu_itchio.library_games = library_games
+        shelves = [{"id": "77", "title": "Next things", "count": 3}]
+        lazy = FakeItchApp(None, owned=("1002",), collections=shelves)
+        service = BrowseService(sources={"getit": FakeSource(getit_entries()[:1])}, itchio=lazy)
+        snap = service.query("search", "transfer")
+        check("a library the app has not loaded yet is asked of itch.io as its tab asks: the "
+              "account's key, its collections",
+              asked == [("the-key", shelves)] and snap["sources"] == {"getit": "ok", "itchio": "ok"}
+              and [(e["id"], e["download"]) for e in snap["entries"] if e["source"] == "itchio"]
+              == [("1002", True), ("1004", False)], (asked, snap["sources"]))
+        lazy.games = itchio_games()[:1]
+        snap = service.query("search", "cspect")
+        check("once the app has loaded it, the app's own copy is read and itch.io is not asked",
+              len(asked) == 1 and [e["id"] for e in snap["entries"] if e["source"] == "itchio"] == ["1001"],
+              asked)
+        lazy.games = None
+        broken.append(1)
+        snap = service.query("search", "wanted")
+        body = service.page_bytes(snap)
+        check("that request failing is itch.io FAILED (bit 3), never an empty library; the others "
+              "are listed",
+              snap["state"] == "complete" and snap["sources"] == {"getit": "ok", "itchio": "failed"}
+              and body[7] == 0x08 and body[12] == 0 and body[4] == 1
+              and snap["new_errors"] == {"itchio": "OSError: no network"}, (snap["sources"], body[:16].hex()))
+    finally:
+        zxnu_itchio.library_games = saved
+
+
+def phase_itchio_download():
+    print("=== itch.io: the account's own download, through zxnu_itchio (faked: no network) ===")
+    games = itchio_games()
+    games.append(dict(games[4], id="1006", title="Lost Night", url="https://someone.itch.io/lost-night"))
+    games.append(dict(games[4], id="1007", title="Night Climb",
+                      url="https://a.itch.io/..\\..\\..\\zxnu-bt-climb"))
+    app = FakeItchApp(games, owned=("1002", "1005", "1006", "1007"))
+    # What the account can list for a game: (the game's number, its download key or None for a
+    # game it made, the files, the newest first), or None.
+    listed = {"1002": (9002, 77, [{"id": 501, "filename": "..\\..\\zxnt-1.8.0.zip", "size": 1},
+                                  {"id": 400, "filename": "zxnt-1.7.0.zip"}]),
+              "1005": (9005, None, [{"id": 502, "filename": "night.nex"}]),
+              "1006": None, "1007": None}
+    held = {501: zip_of({"zxnt.nex": b"the program", "docs/manual.txt": b"how"}), 502: b"a game"}
+    asked = []
+
+    def list_installable_uploads(game, key):
+        asked.append(("list", dict(game), key))
+        return listed[game["id"]]
+
+    def download_api_upload(upload_id, key_id, key, dest_path, log_cb=None, progress_cb=None):
+        asked.append(("fetch", upload_id, key_id, key))
+        progress_cb(len(held[upload_id]), len(held[upload_id]))
+        with open(dest_path, "wb") as f:
+            f.write(held[upload_id])
+
+    root = new_root()
+    service, _src = itch_service(app, downloads=None, downloads_root=root)
+    logs = []
+    bridge = start(P_MAIN, service, log=logs.append)
+    saved = (zxnu_itchio.list_installable_uploads, zxnu_itchio._download_api_upload)
+    try:
+        zxnu_itchio.list_installable_uploads = list_installable_uploads
+        zxnu_itchio._download_api_upload = download_api_upload
+        t = int.from_bytes(http(P_MAIN, "/u/list?mode=search&q=transfer")[1][10:12], "little")
+        st, body, _ = http(P_MAIN, f"/u/files?t={t}&i=1")
+        check("a game the account owns: the newest file it can list, its zip unpacked - the manifest "
+              "is what the zip held, under the entry's title",
+              st == 200 and body[3] == 0 and file_records(body) == [
+                  (3, crc_of(b"how"), "ZX Next Transfer/docs/manual.txt"),
+                  (11, crc_of(b"the program"), "ZX Next Transfer/zxnt.nex")], (st, file_records(body)))
+        check("asked as the app's own download asks: the files the account can list for the game, "
+              "then the first, with its download key",
+              asked == [("list", {"id": "1002", "title": "ZX Next Transfer",
+                                  "url": "https://jclauzel.itch.io/zxnexttransfer"}, "the-key"),
+                        ("fetch", 501, 77, "the-key")], asked)
+        there = os.path.join(root, "zx next transfer (itch.io 501)", "jclauzel", "zxnexttransfer", "files")
+        check("into a folder of the entry's own under the downloads folder, laid out as the itch.io "
+              "tab's; a name that climbs is its base name, the zip is gone; not the tab's own folder",
+              os.listdir(root) == ["zx next transfer (itch.io 501)"]
+              and sorted(os.listdir(there)) == ["docs", "zxnt.nex"], (os.listdir(root), there))
+        st, data, _ = http(P_MAIN, f"/u/file?t={t}&i=1&f=1")
+        check("/u/file: one of its files", st == 200 and data == b"the program", (st, data))
+        check("the bridge's log says where it was put, once",
+              [ln for ln in logs if "downloaded to" in ln] == [
+                  f"HTTP bridge: /u/files: t={t} entry 1: itchio 1002 downloaded to {there} "
+                  "(2 file(s), 14 bytes)"], [ln for ln in logs if "downloaded" in ln])
+
+        del asked[:]
+        body = http(P_MAIN, "/u/list?mode=search&q=night")[1]
+        t = int.from_bytes(body[10:12], "little")
+        check("three games of the library, each with the download flag",
+              [(r[1], r[0]) for r in records_of(body)] == [(0, 3), (3, 3), (3, 3), (3, 3), (2, 0)],
+              [(r[1], r[0]) for r in records_of(body)])
+        st, body, _ = http(P_MAIN, f"/u/files?t={t}&i=1")
+        check("a game the account made (no download key), a file that is no archive: that one file",
+              st == 200 and body[3] == 0 and file_records(body) == [(6, crc_of(b"a game"),
+                                                                    "Night Drive/night.nex")]
+              and asked[-1] == ("fetch", 502, None, "the-key"), (st, file_records(body), asked))
+        st, body, _ = http(P_MAIN, f"/u/files?t={t}&i=2")
+        check("a game itch.io lists no file of for this account: nothing to download, said to the Next",
+              st == 200 and body[3] == 2 and body[16:] == field(b"Nothing to download", 64)
+              and asked[-1][0] == "list" and asked[-1][1]["id"] == "1006", (st, body[:40], asked))
+        before = len(asked)
+        st, body, _ = http(P_MAIN, f"/u/files?t={t}&i=3")
+        check("a page address that climbs out of the entry's folder: nothing to download, and "
+              "nothing is fetched or written",
+              st == 200 and body[3] == 2 and body[16:] == field(b"Nothing to download", 64)
+              and not [a for a in asked[before:] if a[0] == "fetch"]
+              and (os.sep != "\\" or len(asked) == before)
+              and sorted(os.listdir(root)) == ["night drive (itch.io 502)", "zx next transfer (itch.io 501)"]
+              and not os.path.exists(os.path.join(os.path.dirname(TMP), "zxnu-bt-climb")),
+              (st, body[:40], asked[before:], os.listdir(root)))
+
+        # ---- the source's own guard, whatever the service asked ----
+        source, before, kept = service._sources["itchio"], len(asked), sorted(os.listdir(root))
+        for what, entry in (
+                ("an entry its search did not flag", {"id": "1002", "title": "ZX Next Transfer",
+                                                      "url": "https://jclauzel.itch.io/zxnexttransfer",
+                                                      "download": False}),
+                ("CSpect", {"id": "1001", "title": "CSpect", "url": "https://mdf200.itch.io/cspect",
+                            "download": True}),
+                ("a page whose address holds 'cspect'", {"id": "9", "title": "An emulator",
+                                                         "url": "https://x.itch.io/my-CSpect-build",
+                                                         "download": True}),
+                ("ZX Next Remote", {"id": "1003", "title": "Something else",
+                                    "url": zxnu_config.ZXNEXTREMOTE_ITCH_URL + "/", "download": True}),
+                ("an entry with no page", {"id": "1", "title": "x", "url": "", "download": True})):
+            try:
+                source.download(entry, root)
+                check(f"the source refuses {what}", False)
+            except zxnu_browse.DownloadError:
+                check(f"the source refuses {what}", len(asked) == before and sorted(os.listdir(root)) == kept)
+        app.on = False
+        try:
+            source.download({"id": "1005", "title": "Night Drive", "download": True,
+                             "url": "https://someone.itch.io/night-drive"}, root)
+            check("and any entry once the app is no longer connected", False)
+        except zxnu_browse.DownloadError:
+            check("and any entry once the app is no longer connected", len(asked) == before)
+        check("the app's rule, as the MCP server's catalog_download has it: CSpect by its name or its "
+              "address, ZX Next Remote by its page alone",
+              zxnu_browse.itchio_set_up_by_the_app({"title": "cspect plugin", "url": "https://a.itch.io/p"})
+              and zxnu_browse.itchio_set_up_by_the_app({"title": "x", "url": zxnu_config.CSPECT_ITCH_URL})
+              and not zxnu_browse.itchio_set_up_by_the_app({"title": "ZX Next Remote",
+                                                            "url": "https://fan.itch.io/zxnextremote"})
+              and not zxnu_browse.itchio_set_up_by_the_app({"title": "ZX Next Transfer",
+                                                            "url": "https://jclauzel.itch.io/zxnexttransfer"}))
+        owned = zxnu_browse.itchio_download_offered
+        check("offered: owned or made, with a page, and not one of those two",
+              owned({"id": 7, "url": "https://a.itch.io/g", "title": "G"}, {"7"})
+              and not owned({"id": "7", "url": "https://a.itch.io/g", "title": "G"}, {"8"})
+              and not owned({"id": "7", "url": "", "title": "G"}, {"7"})
+              and not owned({"id": "7", "url": zxnu_config.CSPECT_ITCH_URL, "title": "CSpect"}, {"7"}))
+    finally:
+        zxnu_itchio.list_installable_uploads, zxnu_itchio._download_api_upload = saved
+        bridge.stop()
+
+
+def phase_itchio_app():
+    print("=== what the app hands the service of itch.io: plain values, read and copied ===")
+
+    class Watched(dict):
+        """A dictionary that notes the keys read from it."""
+        read = ()
+
+        def get(self, key, default=None):
+            self.read += (key,)
+            return super().get(key, default)
+
+    class Widget:
+        """Anything of Qt the window holds: to touch it from here is the fault."""
+
+        def __getattribute__(self, name):
+            raise AssertionError(f"a widget was touched ({name})")
+
+    called = []
+    library = itchio_games() + ["junk"]
+    library[0]["_pixmap"] = Widget()                    # what a tab may hang on a record
+    shelves = [{"id": "77", "title": "Next things", "count": 3}]
+    state = Watched({"_itchio_connected": False, "_itchio_library": library,
+                     "_itchio_collections": shelves + ["junk"], "_itchio_owned": {"1001", 1002},
+                     "_itchio_created": [{"id": 1003, "title": "ZX Next Remote"}, {"title": "no id"}, None],
+                     "_itchio_cross_search": lambda *a: called.append(a),
+                     "itchio_gallery_view": Widget(), "itchio_search_input": Widget()})
+    settings = Watched({zxnu_config.SETTING_ITCHIO_API_KEY: "  the-key \n", "other": Widget()})
+    app = zxnu_browse.ItchioApp(state, settings)
+    check("not connected: no key, no library", app.key() == "" and app.library() is None)
+    state["_itchio_connected"] = True
+    got = app.library()
+    check("connected: the saved key, stripped; the ids the account owns and those it made, as text; "
+          "the collections, copied",
+          app.key() == got["key"] == "the-key" and got["owned"] == {"1001", "1002", "1003"}
+          and got["collections"] == shelves and got["collections"][0] is not shelves[0], got)
+    check("the games: a copy of each record's own seven values, nothing a tab hung on it, junk left out",
+          [g["id"] for g in got["games"]] == ["1001", "1002", "1003", "1004", "1005"]
+          and all(tuple(g) == zxnu_browse.ItchioApp.KEYS for g in got["games"])
+          and got["games"][1] == {"id": "1002", "title": "ZX Next Transfer",
+                                  "url": "https://jclauzel.itch.io/zxnexttransfer",
+                                  "cover_url": ITCH_COVER.format("1002"), "author": "Hi8Bytes",
+                                  "short_text": ITCH_TEXT, "classification": "tool"}, got["games"][:2])
+    got["games"][1]["title"] = "changed"
+    del got["games"][2:]
+    check("what it gives is the caller's: the app's own list and records are as they were",
+          len(library) == 6 and library[1]["title"] == "ZX Next Transfer" and len(app.library()["games"]) == 5)
+    box = []
+    worker = threading.Thread(target=lambda: box.append(app.library()))
+    worker.start()
+    worker.join(10)
+    check("the same from another thread", box and box[0]["owned"] == {"1001", "1002", "1003"}
+          and len(box[0]["games"]) == 5)
+    snap = BrowseService(sources={}, itchio=app).query("search", "TRANSFER")
+    check("a service over it finds the library's entries, the owned one with its download",
+          snap["sources"] == {"itchio": "ok"}
+          and [(e["id"], e["download"], e["has_picture"]) for e in snap["entries"]]
+          == [("1002", True, True), ("1004", False, False)], snap["entries"])
+    state["_itchio_library"] = None
+    check("a library not loaded yet is None, not an empty list", app.library()["games"] is None
+          and app.library()["collections"] == shelves)
+    del state["_itchio_created"]
+    check("an account that made nothing", app.library()["owned"] == {"1001", "1002"})
+    settings[zxnu_config.SETTING_ITCHIO_API_KEY] = "  "
+    check("connected with no key saved: as not connected", app.key() == "" and app.library() is None)
+    settings[zxnu_config.SETTING_ITCHIO_API_KEY] = "the-key"
+    del state["_itchio_cross_search"]
+    check("no itch.io tab was built (itch-dl is not installed): as not connected, whatever the flag says",
+          app.key() == "" and app.library() is None
+          and not zxnu_browse.ItchioSource(app).takes_part("search"))
+    names = {"_itchio_connected", "_itchio_cross_search", "_itchio_library", "_itchio_collections",
+             "_itchio_owned", "_itchio_created"}
+    check("it read six values of the window and one setting, and called nothing",
+          set(state.read) == names and set(settings.read) == {zxnu_config.SETTING_ITCHIO_API_KEY}
+          and called == [], (sorted(set(state.read)), set(settings.read), called))
+    source = zxnu_browse.ItchioSource(FakeItchApp([], on=True))
+    check("the source takes part in a search alone, and has nothing for Latest and Random",
+          source.takes_part("search") and not source.takes_part("latest")
+          and not source.takes_part("random") and source.latest() == [] and source.random() == [])
+
+
 def phase_token_guard():
     print("=== the bearer token guards /u/ routes like the others ===")
     service, _src = make_service()
@@ -2816,6 +3321,19 @@ def phase_wiring():
     check("zxnu_nextsync_pane builds a BrowseService and passes it on",
           "from zxnu_browse import BrowseService" in pane
           and "browse_service=host._browse_service" in pane)
+    check("it gives the service what the app holds of itch.io: the window's own dictionary and "
+          "the settings, never the window itself",
+          "from zxnu_browse import BrowseService, ItchioApp" in pane
+          and "itchio=ItchioApp(vars(host), configuration_dictionary)" in pane)
+    service = BrowseService(itchio=zxnu_browse.ItchioApp({}, {}))
+    check("a service given that has the account's library as one more source, after the three "
+          "catalogues; one given nothing has no itch.io",
+          list(service._sources) == ["getit", "zxdb", "zxart", "itchio"]
+          and isinstance(service._sources["itchio"], zxnu_browse.ItchioSource)
+          and list(BrowseService()._sources) == ["getit", "zxdb", "zxart"], list(service._sources))
+    for name in ("zxnu_browse.py", "zxnu_itchio.py"):
+        with open(os.path.join(root, name), encoding="utf-8") as f:
+            check(f"{name} itself imports nothing of Qt", "PySide6" not in f.read())
     with open(os.path.join(root, "zxnu_http_bridge.py"), encoding="utf-8") as f:
         head = f.read().split("class BridgeReply")[0]
     check("the bridge module still imports nothing of the app",
@@ -2876,6 +3394,9 @@ def main():
     phase_files()
     phase_files_failures()
     phase_download_rule()
+    phase_itchio()
+    phase_itchio_download()
+    phase_itchio_app()
     phase_token_guard()
     phase_pad()
     phase_connection_limit()

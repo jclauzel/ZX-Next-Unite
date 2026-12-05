@@ -856,10 +856,18 @@ def build_nextsync_pane(
         # holds outlives a bridge restart. Built here, on first start, and
         # never a reason for the bridge not to start: without it the /u/
         # routes answer 501.
+        # A Search also lists the user's itch.io library while the app is
+        # connected to itch.io. The service runs on the bridge's threads,
+        # so it is not given the window: ItchioApp gets the dict of the
+        # window's attributes (taken here, on the UI thread) and the
+        # configuration dictionary, reads the plain values the itch.io tab
+        # keeps there (_itchio_connected, _itchio_library, ...) and calls
+        # nothing of Qt.
         if getattr(host, "_browse_service", None) is None:
             try:
-                from zxnu_browse import BrowseService
-                host._browse_service = BrowseService()
+                from zxnu_browse import BrowseService, ItchioApp
+                host._browse_service = BrowseService(
+                    itchio=ItchioApp(vars(host), configuration_dictionary))
             except Exception:                        # noqa: BLE001
                 logging.exception("the catalogue service (zxnu_browse) "
                                   "could not be built; /u/ routes answer 501")

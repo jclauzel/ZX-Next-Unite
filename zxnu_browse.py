@@ -1,11 +1,12 @@
 """zxnu_browse.py - the catalogue service behind the HTTP bridge's /u/ routes.
 
 ZX Next Remote's "Unite!" browser asks this PC for what the Unite! tab lists:
-Latest, Random and Search over GetIt, ZXDB and zxArt (itch.io is not in this
-stage). This module is that list with no widget, no tab and no application
-object: the fetchers and parsers of zxnu_api, the tab's merge rule, a small
-store of results, and the two shapes a page of a result travels in (JSON, and
-the compact records the Next reads). The layouts are documented in
+Latest, Random and Search over GetIt, ZXDB and zxArt, and for a Search the
+user's own itch.io library too, while the app is connected to itch.io. This
+module is that list with no widget, no tab and no application object: the
+fetchers and parsers of zxnu_api, the tab's merge rule, a small store of
+results, and the two shapes a page of a result travels in (JSON, and the
+compact records the Next reads). The layouts are documented in
 nextsync/sync/server/HTTP_BRIDGE.md.
 
     service = BrowseService()
@@ -40,9 +41,19 @@ files: fetched into the app's downloads folder, unpacked, then listed (the
 download_offered's rule, the one the app's tabs follow; it is asked again at
 every request.
 
-What is NOT here yet: itch.io. In the LIST, zxArt's author names stay empty
-(it carries ids; resolving them costs about 1.3 s); the detail of an entry
-has them.
+itch.io is a source of another kind (ItchioSource): not a catalogue, but what
+the user's own account made, bought or put in a collection, which the app's
+itch.io tab holds once it is connected. It takes part in a Search only, as in
+the Unite! tab, and only while the app is connected: otherwise a result has no
+itch.io at all, neither an entry nor a failure. The service runs on the
+bridge's threads and the tab lives on the UI thread, so the app hands it
+ItchioApp, which reads plain values and calls nothing of Qt. An entry's
+download is offered when the account owns it or made it, CSpect and ZX Next
+Remote left to the itch.io tab, which sets them up.
+
+What is NOT here: itch.io in Latest and Random, and the whole of itch.io's
+site. In the LIST, zxArt's author names stay empty (it carries ids; resolving
+them costs about 1.3 s); the detail of an entry has them.
 """
 import collections
 import html
@@ -60,15 +71,22 @@ import zlib
 
 import zxnu_api as api
 import zxnu_config as cfg
+import zxnu_itchio as itch          # no Qt: the itch.io API and its downloads
 import zxnu_nextpic as nextpic
 
 SERVICE_NAME = "unite-browser"
 PROTOCOL = 1
 
 #: The sources in the tab's default order ("GetIt first"), and their numbers
-#: in a compact record. 3 is kept for itch.io.
+#: in a compact record.
 SOURCE_CODES = {"getit": 0, "zxdb": 1, "zxart": 2, "itchio": 3}
 SOURCE_ORDER = ("getit", "zxdb", "zxart", "itchio")
+#: The order of the entries that arrive together in a result: GetIt first,
+#: then the account's own itch.io library, then the two archives. A Next
+#: shows twelve entries a page, and the library's matches are the few the
+#: user owns: after ZXDB's and zxArt's twenty each they sat on the last page
+#: (Julien, searching "transfer" for his ZX Next Transfer: page 4 of 4).
+RESULT_ORDER = ("getit", "itchio", "zxdb", "zxart")
 SOURCE_LABELS = {"getit": "GetIt", "zxdb": "ZXDB", "zxart": "zxArt",
                  "itchio": "itch.io"}
 MODES = ("latest", "random", "search")
@@ -250,10 +268,13 @@ def _rating(value):
 def clean_entry(source, entry):
     """What a result keeps of a source's entry: every key present, every type
     as the layouts want it. `has_picture` is True, False, or None when one
-    more request must be made to know."""
+    more request must be made to know. An itch.io entry keeps three keys
+    more, which its source has no request to ask again by: 'url' (its page:
+    the account's download is found by it), 'description' (the record's
+    short text) and 'download' (whether its search found one to offer)."""
     has = entry.get("has_picture")
     rating = entry.get("rating")
-    return {
+    out = {
         "source": source,
         "id": str(entry.get("id") or ""),
         "title": str(entry.get("title") or ""),
@@ -265,11 +286,18 @@ def clean_entry(source, entry):
         "picture_url": entry.get("picture_url") or None,
         "has_picture": None if has is None else bool(has),
     }
+    if source == "itchio":
+        out.update(url=str(entry.get("url") or ""),
+                   description=str(entry.get("description") or ""),
+                   download=bool(entry.get("download")))
+    return out
 
 
 def download_offered(source):
     """Whether the app's own tab offers a download for this source. Read from
-    zxnu_config each time it is asked: the value is the app's to change."""
+    zxnu_config each time it is asked: the value is the app's to change.
+    itch.io has no rule for the whole source: an entry has its own (see
+    itchio_download_offered, and BrowseService._offers)."""
     if source == "getit":
         return True
     if source == "zxdb":
@@ -399,6 +427,209 @@ class ZxartSource:
         return [self._plain(e) for e in entries]
 
 
+# ---------------------------------------------------------------------------
+# itch.io: the user's own library, held by the app's itch.io tab
+# ---------------------------------------------------------------------------
+
+class ItchioApp:
+    """What the app holds of itch.io now, for ItchioSource, read from plain
+    values alone. `state` is the dict of the app window's own attributes
+    (vars(window), taken once, on the UI thread) and `settings` the app's
+    configuration dictionary.
+
+    The itch.io tab (zxnu_itchio_pane.py) keeps these in the window, from
+    the UI thread: _itchio_connected; _itchio_cross_search (there only when
+    the tab was built); _itchio_library, the games of the account (None
+    until they are loaded, and again after each Connect); and
+    _itchio_collections, _itchio_owned and _itchio_created, loaded when it
+    connects. It puts a new value in each and never changes one in place,
+    so a read from another thread sees the old one or the new one whole.
+
+    This is called on the service's threads. It reads those two
+    dictionaries and copies what it finds; it calls no method of the window
+    or of a widget, touches no signal and waits for nothing."""
+
+    KEYS = ("id", "title", "url", "cover_url", "author", "short_text",
+            "classification")
+
+    def __init__(self, state, settings):
+        self._state, self._settings = state, settings
+
+    def key(self):
+        """The account's API key while the app is connected to itch.io,
+        else '' (the rule of the MCP server's catalog_sources: the tab is
+        built, and connected)."""
+        state = self._state
+        if not (state.get("_itchio_connected")
+                and callable(state.get("_itchio_cross_search"))):
+            return ""
+        return str(self._settings.get(cfg.SETTING_ITCHIO_API_KEY, "")
+                   or "").strip()
+
+    def library(self):
+        """None while the app is not connected to itch.io, else a copy of
+        what it holds: {'key', 'games' (the library's records, the KEYS of
+        each; None while the app has not loaded them), 'collections' (what
+        zxnu_itchio.library_games takes) and 'owned' (the ids of the games
+        the account holds a download key for, or made)}."""
+        key = self.key()
+        if not key:
+            return None
+        state = self._state
+        games = state.get("_itchio_library")
+        owned = {str(i) for i in list(state.get("_itchio_owned") or ())}
+        owned.update(str(g["id"])
+                     for g in list(state.get("_itchio_created") or ())
+                     if isinstance(g, dict) and g.get("id"))
+        return {"key": key,
+                "games": None if games is None else [
+                    {k: g.get(k) for k in self.KEYS}
+                    for g in list(games) if isinstance(g, dict)],
+                "collections": [
+                    dict(c) for c in list(state.get("_itchio_collections")
+                                          or ()) if isinstance(c, dict)],
+                "owned": owned}
+
+
+def itchio_set_up_by_the_app(game):
+    """Whether an itch.io entry is one the app installs from its itch.io
+    tab only, where it sets it up (emulator detection, the plugin offer,
+    the update checks): CSpect and ZX Next Remote. The rule of the MCP
+    server's catalog_download (zxnu_mcp_ops.py), which refuses them."""
+    text = (str(game.get("url") or "") + " "
+            + str(game.get("title") or "")).lower()
+    return "cspect" in text or itch.is_zxnextremote_entry(game)
+
+
+def itchio_download_offered(game, owned):
+    """Whether the download of a game of the account's library is offered:
+    the account holds a download key for it or made it (its id is in
+    `owned`), which is what zxnu_itchio.list_installable_uploads can list,
+    and the app does not set it up itself. A game the account neither owns
+    nor made is not offered: the app's tab falls back to itch-dl for those,
+    which reads itch.io's pages and runs for as long as it likes."""
+    return (str(game.get("id") or "") in owned
+            and bool(game.get("url")) and not itchio_set_up_by_the_app(game))
+
+
+class ItchioSource:
+    """The user's own itch.io library, as the itch.io tab searches it
+    (zxnu_itchio_pane.py: _itchio_cross_search): what the account made,
+    bought or put in a collection, never itch.io's whole site. Search only:
+    the Unite! tab's Latest and Random leave itch.io out.
+
+    `app` says what the app holds (ItchioApp, or anything with its key()
+    and library()). While it is not connected the source takes no part in a
+    result (takes_part): it is absent, not empty and not failed.
+
+    When the app is connected and has not loaded the library yet (the tab
+    loads it in the background right after it connects, or at its first
+    search), this asks itch.io for it as the tab would, on the thread a
+    source is asked on, and keeps nothing: the app's own copy is the one
+    read once it is there. That request failing is this source failing."""
+
+    def __init__(self, app):
+        self._app = app
+
+    def key(self):
+        try:
+            return str(self._app.key() or "").strip()
+        except Exception:               # noqa: BLE001 - not connected
+            return ""
+
+    def takes_part(self, mode):
+        return mode == "search" and bool(self.key())
+
+    def latest(self):
+        return []
+
+    def random(self):
+        return []
+
+    def search(self, query):
+        """The games whose title or author holds `query`, whatever the
+        case: the tab's own rule, in the library's order."""
+        held = self._app.library()
+        if not held:
+            return []                   # disconnected since it was asked
+        games = held.get("games")
+        if games is None:
+            games = itch.library_games(held["key"],
+                                       held.get("collections") or [])
+        q = str(query or "").strip().lower()
+        owned = held.get("owned") or ()
+        out = []
+        for g in games:
+            if not isinstance(g, dict) or not (
+                    q in str(g.get("title") or "").lower()
+                    or q in str(g.get("author") or "").lower()):
+                continue
+            cover = str(g.get("cover_url") or "").strip()
+            out.append({"id": g.get("id"), "title": g.get("title"),
+                        "author": g.get("author"),
+                        "category": g.get("classification"),
+                        "picture_url": cover or None,
+                        "has_picture": bool(cover), "url": g.get("url"),
+                        "description": g.get("short_text"),
+                        "download": itchio_download_offered(g, owned)})
+        return out
+
+    def download(self, entry, root, progress=None):
+        """What fetch_download does for the other sources, for an entry of
+        this one: the account's own download, made through zxnu_itchio as
+        the MCP server's catalog_download makes it. The newest file the
+        account can list for the game (list_installable_uploads: with its
+        download key, or as its maker) is fetched by download_owned_upload
+        into a folder of the entry's own under `root`,
+        '<title> (itch.io <the file's number>)', where it lands as in the
+        itch.io tab's folder: <author>/<game>/files/<name>. A zip is
+        unpacked there and removed, like every other download. Returns
+        that 'files' folder: what the Next is to get, and nothing else.
+
+        Not the itch.io tab's own folder (downloads/itchio): what the tab
+        installs there is its own, every version side by side, and a
+        manifest lists a folder whole. Raises DownloadError when there is
+        nothing the account can download, else what the request raises."""
+        key = self.key()
+        game = {"id": entry.get("id"), "title": entry.get("title"),
+                "url": entry.get("url")}
+        if (not key or not entry.get("download") or not game["url"]
+                or itchio_set_up_by_the_app(game)):
+            raise DownloadError("Nothing to download")
+        # Where download_owned_upload writes, under the folder it is given:
+        # <author>/<game>/files, both read from the page's address. One
+        # that would climb out of that folder is refused before anything
+        # is asked or made.
+        where = tuple(itch._author_slug_from_url(game["url"])) + ("files",)
+        if not _inside(root, os.path.join(root, *where)):
+            raise DownloadError("Nothing to download")
+        listed = itch.list_installable_uploads(game, key)
+        if listed is None or not listed[2]:
+            raise DownloadError("Nothing to download")
+        _game_id, key_id, uploads = listed
+        upload = dict(uploads[0])
+        # Only the base name: what itch.io says must not choose the folder.
+        name = os.path.basename(str(upload.get("filename") or "")
+                                .replace("\\", "/"))
+        if name in ("", ".", ".."):
+            name = "file.bin"
+        upload["filename"] = name
+        title = _tab_folder_name(entry.get("title"))[:FOLDER_NAME_MAX]
+        number = re.sub(r"[^A-Za-z0-9_-]", "_", str(upload.get("id")))
+        own = _own_folder(root, f"{title.rstrip('. ')} (itch.io {number})",
+                          str(entry.get("id") or ""))
+        files = os.path.join(own, *where)
+        itch.download_owned_upload(game, key, own, upload, key_id,
+                                   progress_cb=progress)
+        path = os.path.join(files, name)
+        if not os.path.isfile(path):
+            raise RuntimeError("itch.io's file is not where it was put "
+                               f"({path})")
+        from zxnu_mcp import unpack_downloaded_archives     # stdlib only
+        unpack_downloaded_archives(files, [path])
+        return files
+
+
 def default_sources():
     return {"getit": GetItSource(), "zxdb": ZxdbSource(),
             "zxart": ZxartSource()}
@@ -502,9 +733,16 @@ def fetch_detail(entry, timeout=DETAIL_REQUEST_TIMEOUT):
     * ZXDB: GET /entries/<id> (zxdb_parse_game_detail): the description or
       the remarks, the whole genre, every screen and inlay.
     * zxArt: see _zxart_detail.
+    * itch.io: nothing is asked. The library's record came whole with the
+      list: its short text is the description (what the MCP server's
+      catalog_detail gives), and its cover, the list's own picture, is its
+      one picture.
 
     Raises what the request raises."""
     source, entry_id = entry.get("source"), str(entry.get("id") or "")
+    if source == "itchio":
+        text = entry.get("description")
+        return {"description": text} if text else {}
     if source == "getit":
         d = api.getit_parse_detail(api.getit_fetch(
             f"/nx/{urllib.parse.quote(entry_id)}/f/", timeout=timeout))
@@ -530,9 +768,11 @@ def fetch_picture(entry, url=None, timeout=PICTURE_REQUEST_TIMEOUT):
     at `url` (one of fetch_detail's), or with no `url` the entry's main
     picture; None when the source lists none. The requests are the ones the
     tabs' own thumbnails make (zxnu_getit_pane.py, _zxdb_thumb_fetch in
-    zxnu_zxdb_pane.py, zxnu_zxart_pane.py). A ZXDB entry does not carry its
-    picture's address: one more request (GET /entries/<id>) tells it, and
-    whether there is one at all. Raises what the request raises."""
+    zxnu_zxdb_pane.py, zxnu_zxart_pane.py, _itchio_thumb_fetch in
+    zxnu_itchio_pane.py: an itch.io entry's picture is its cover). A ZXDB
+    entry does not carry its picture's address: one more request (GET
+    /entries/<id>) tells it, and whether there is one at all. Raises what
+    the request raises."""
     source = entry.get("source")
     url = url or entry.get("picture_url")
     if source == "zxdb" and not url:
@@ -540,7 +780,8 @@ def fetch_picture(entry, url=None, timeout=PICTURE_REQUEST_TIMEOUT):
         url = urls[0] if urls else None
     if not url:
         return None
-    if source == "getit":       # the tab sends no User-Agent of its own here
+    if source in ("getit", "itchio"):
+        # These two tabs send no User-Agent of their own here.
         return api._http_fetch_bytes_with_retry(url, timeout=timeout)
     if source == "zxdb":
         return api._http_fetch_bytes_with_retry(
@@ -755,6 +996,8 @@ def fetch_download(entry, root, progress=None,
       fail, the download has.
     * zxArt: the file of every release of the production, the same way
       (_zxart_send_to_path).
+    * itch.io: not here. It takes the account's key, which its source
+      holds: the service asks ItchioSource.download instead.
 
     WHETHER an entry may be downloaded is not decided here: the service
     asks download_offered before it calls this. Raises DownloadError when
@@ -923,7 +1166,13 @@ class BrowseService:
     routes. `sources` maps a name of SOURCE_CODES to an object with
     latest(), random() and search(q), or to a callable taking (mode, q);
     each returns a list of dicts (see clean_entry). The default is the real
-    GetIt, ZXDB and zxArt. `pictures` is a callable taking an entry, and
+    GetIt, ZXDB and zxArt. A source may also have takes_part(mode): False
+    leaves it out of a result of that mode, with no entry and no failure;
+    and download(entry, root, progress), its own way to make a download.
+    `itchio` is what the app holds of itch.io (see ItchioApp): given, the
+    account's library is one more source (ItchioSource), for Search alone
+    and while the app is connected; not given, there is no itch.io at all.
+    `pictures` is a callable taking an entry, and
     for another picture than its main one the picture's address too, and
     returning the bytes of the picture file, or None when there is none;
     the default is fetch_picture. `details` is a callable taking an entry
@@ -953,8 +1202,10 @@ class BrowseService:
 
     def __init__(self, sources=None, clock=time.monotonic, first_token=None,
                  pictures=None, details=None, downloads=None,
-                 downloads_root=None):
+                 downloads_root=None, itchio=None):
         sources = default_sources() if sources is None else dict(sources)
+        if itchio is not None and "itchio" not in sources:
+            sources["itchio"] = ItchioSource(itchio)
         unknown = sorted(set(sources) - set(SOURCE_CODES))
         if unknown:
             raise ValueError("unknown source(s): " + ", ".join(unknown))
@@ -993,15 +1244,31 @@ class BrowseService:
                       if now - r.last_used > self.RESULT_TTL]:
             del self._results[token]
 
-    def _start(self, mode, query, now):
+    def _taking_part(self, mode):
+        """The names of the sources a question of `mode` is put to: every
+        source, less one whose takes_part(mode) says no (itch.io for Latest
+        and Random, and while the app is not connected to it). Such a
+        source is not in the result at all: no entry, no state, no bit."""
+        names = []
+        for name, source in self._sources.items():
+            part = getattr(source, "takes_part", None)
+            try:
+                if part is None or part(mode):
+                    names.append(name)
+            except Exception:           # noqa: BLE001 - it cannot say: out
+                pass
+        return names
+
+    def _start(self, mode, query, now, names):
         while len(self._results) >= self.MAX_RESULTS:
             oldest = min(self._results.values(), key=lambda r: r.last_used)
             del self._results[oldest.token]
-        result = _Result(self._new_token(), mode, query, self._sources, now)
+        result = _Result(self._new_token(), mode, query, names, now)
         self._results[result.token] = result
-        for name, source in self._sources.items():
+        for name in names:
             threading.Thread(
-                target=self._work, args=(result, name, source, mode, query),
+                target=self._work,
+                args=(result, name, self._sources[name], mode, query),
                 daemon=True, name=f"zxnu-browse-{name}").start()
         return result
 
@@ -1042,11 +1309,11 @@ class BrowseService:
     @staticmethod
     def _number(result):
         """Give an index to everything that arrived since the last answer:
-        the sources in the tab's order, then, among THESE entries only, the
+        the sources in RESULT_ORDER, then, among THESE entries only, the
         ones known to have no picture last. An index, once given out, is
         never given to another entry."""
         fresh = []
-        for name in SOURCE_ORDER:
+        for name in RESULT_ORDER:
             fresh.extend(result.arrived.pop(name, ()))
         result.entries.extend(
             [e for e in fresh if e["has_picture"] is not False]
@@ -1099,10 +1366,11 @@ class BrowseService:
                 elif len(query) > MAX_QUERY_CHARS:
                     raise BrowseError(400, "a search takes "
                                       f"{MAX_QUERY_CHARS} characters at most")
+                names = self._taking_part(mode)
                 result = None if mode == "random" else self._joinable(
-                    (mode, query.lower()), started)
+                    (mode, query.lower()), started, names)
                 if result is None:
-                    result = self._start(mode, query, started)
+                    result = self._start(mode, query, started, names)
             result.last_used = started
             first = self.HOLD_FIRST if hold is None else min(
                 self.HOLD_FIRST, max(0.0, float(hold)))
@@ -1123,19 +1391,46 @@ class BrowseService:
             result.last_used = self._clock()
             return self._snapshot(result)
 
-    def _joinable(self, key, now):
+    def _joinable(self, key, now, names):
         """A result of the same question made less than JOIN_WINDOW ago. One
         that ended with a failed source is not joined: asking again is how a
-        user retries."""
+        user retries. Nor is one that was put to other sources than `names`,
+        those the question would be put to now (the app connected to
+        itch.io, or left it, in between)."""
         best = None
         for result in self._results.values():
             if result.key != key or now - result.created >= self.JOIN_WINDOW:
                 continue
-            if "failed" in result.state.values():
+            if "failed" in result.state.values() or list(result.state) != names:
                 continue
             if best is None or result.created > best.created:
                 best = result
         return best
+
+    # ---- whether an entry's download is offered -----------------------
+    def _itchio_key(self):
+        """The account's API key while the app is connected to itch.io,
+        else '' (and '' for a service with no itch.io)."""
+        key = getattr(self._sources.get("itchio"), "key", None)
+        try:
+            return str(key() or "").strip() if callable(key) else ""
+        except Exception:               # noqa: BLE001 - not connected
+            return ""
+
+    def _offers(self, entries):
+        """For each of `entries`, whether its download is offered now: its
+        source's rule (download_offered), and for an itch.io entry what its
+        search found (see itchio_download_offered) for as long as the app
+        stays connected to itch.io. Asked at every request."""
+        connected, out = None, []
+        for entry in entries:
+            if entry["source"] != "itchio":
+                out.append(download_offered(entry["source"]))
+                continue
+            if connected is None:
+                connected = bool(self._itchio_key())
+            out.append(connected and bool(entry.get("download")))
+        return out
 
     # ---- a page of a snapshot, in its two shapes ----------------------
     @staticmethod
@@ -1154,6 +1449,7 @@ class BrowseService:
         """The page as the dict the route sends with &json=1. Text is the
         source's own, not folded."""
         first, rows, pages, total = self._slice(snap, page, n)
+        offers = self._offers(rows)
         return {
             "ok": True, "state": snap["state"], "t": snap["t"],
             "page": int(page), "pages": pages, "total": total,
@@ -1164,7 +1460,7 @@ class BrowseService:
                 "category": e["category"], "size": e["size"],
                 "year": e["year"], "rating": e["rating"],
                 "picture": e["has_picture"],
-                "download": download_offered(e["source"]),
+                "download": offers[k],
             } for k, e in enumerate(rows)]}
 
     def page_bytes(self, snap, page=1, n=MAX_PAGE_ENTRIES):
@@ -1183,9 +1479,9 @@ class BrowseService:
         out += min(total, 0xFFFF).to_bytes(2, "little")
         out += int(snap["t"]).to_bytes(2, "little")
         out += bytes((bits("pending"), RECORD_LEN, 0, 0))
-        for e in rows:
+        for e, offered in zip(rows, self._offers(rows)):
             flags = ((FLAG_PICTURE if e["has_picture"] else 0)
-                     | (FLAG_DOWNLOAD if download_offered(e["source"]) else 0)
+                     | (FLAG_DOWNLOAD if offered else 0)
                      | (FLAG_PICTURE_UNKNOWN if e["has_picture"] is None else 0))
             out += bytes((flags, SOURCE_CODES[e["source"]],
                           NO_RATING if e["rating"] is None else e["rating"], 0))
@@ -1585,7 +1881,7 @@ class BrowseService:
                    "picture": (bool(detail["pictures"]) if done
                                else bool(entry["has_picture"])),
                    "pictures": len(detail["pictures"]),
-                   "download": download_offered(entry["source"]),
+                   "download": self._offers([entry])[0],
                    "description": detail["description"],
                    "lines": lines, "cut": cut}
             out["body"] = self._item_bytes(out)
@@ -1733,12 +2029,11 @@ class BrowseService:
                 "why": got["why"]}
 
     # ---- a download: its manifest, and its files one by one -----------
-    @staticmethod
-    def _offered(entry):
+    def _offered(self, entry):
         """Refuse (403) an entry whose download the app's own tab does not
-        offer. Asked at every call, of the manifest and of each file, so
-        that nothing a caller sends gets round it."""
-        if not download_offered(entry["source"]):
+        offer (see _offers). Asked at every call, of the manifest and of
+        each file, so that nothing a caller sends gets round it."""
+        if not self._offers([entry])[0]:
             raise BrowseError(403, "no download is offered for this entry "
                               f"({SOURCE_LABELS[entry['source']]})")
 
@@ -1769,8 +2064,12 @@ class BrowseService:
         folder, files, reason, why = "", [], "", ""
         try:
             os.makedirs(root, exist_ok=True)
-            folder = (self._downloads or fetch_download)(
-                dict(job.entry), root, progress)
+            # The fetcher this service was given; else the source's own way
+            # (itch.io's, which holds the account's key); else the module's.
+            fetch = self._downloads or getattr(
+                self._sources.get(job.entry["source"]), "download",
+                None) or fetch_download
+            folder = fetch(dict(job.entry), root, progress)
             # The manifest lists a folder whole: it must be the entry's
             # own, never the downloads folder itself or one outside it.
             if not folder or not os.path.isdir(folder) or not _inside(

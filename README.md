@@ -153,10 +153,11 @@ emulator launch buttons below:
   [HTTP bridge documentation](nextsync/sync/server/HTTP_BRIDGE.md).
   Since 9.7.81 the same bridge also answers **ZX Next Remote's Unite!
   browser** (ZX Next Remote and ZX Next Transfer 1.19.0, key **U**): the
-  Next lists what the Unite! tab lists — GetIt, ZXDB and zxArt, with
-  pictures made for its screen — and downloads an entry to its own SD card,
-  with no Next connected to NextSync. The bridge must be on; nothing else
-  is to set.
+  Next lists what the Unite! tab lists — GetIt, ZXDB and zxArt, and in a
+  search your own itch.io library while the app is connected to itch.io,
+  with pictures made for its screen — and downloads an entry to its own SD
+  card, with no Next connected to NextSync. The bridge must be on; nothing
+  else is to set.
 - ⭐ **MCP server (AI agents)** — Settings → *Enable MCP server* starts a
   [Model Context Protocol](https://modelcontextprotocol.io) server on this PC
   (loopback, port 2050) so an AI agent such as **Claude Code** or **Claude
