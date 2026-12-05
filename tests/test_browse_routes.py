@@ -36,7 +36,7 @@ from zxnu_browse import BrowseError, BrowseService, fold_text      # noqa: E402
 from zxnu_http_bridge import BRIDGE_TOKEN_HEADER, NextSyncHttpBridge   # noqa: E402
 from zxnu_nextpic import RESERVED, decode_sheet                    # noqa: E402
 
-P_MAIN, P_NOSVC, P_TOKEN, P_SLOW, P_LIMIT, P_VERBOSE = range(18200, 18206)
+P_MAIN, P_NOSVC, P_TOKEN, P_SLOW, P_LIMIT, P_VERBOSE, P_PAD = range(18200, 18207)
 VERSION = zxnu_config.ZX_NEXT_UNITE_VERSION
 LEVEL = [round(v * 255 / 7) for v in range(8)]
 
@@ -2822,6 +2822,42 @@ def phase_wiring():
           "import zxnu_" not in head and "from zxnu_" not in head)
 
 
+def phase_pad():
+    print("=== pad=: filler after a streamed answer, counted in its length ===")
+    service, _src = make_service()
+    bridge = start(P_PAD, service)
+    try:
+        st, body, _ = http(P_PAD, "/u/list?mode=latest")
+        t = int.from_bytes(body[10:12], "little")
+        http(P_PAD, f"/u/files?t={t}&i=0")
+        for path in (f"/u/sheet?t={t}", f"/u/pic?t={t}&i=0", f"/u/file?t={t}&i=0&f=0",
+                     f"/u/file?t={t}&i=0&f=0&s=0"):
+            st, plain, hd = http(P_PAD, path)
+            check(f"{path}: an answer without pad", st == 200 and len(plain) > 0
+                  and int(hd["Content-Length"]) == len(plain), (st, len(plain)))
+            st, same, _ = http(P_PAD, path + "&pad=0")
+            check(f"{path}&pad=0 is the same answer", st == 200 and same == plain)
+            for pad in (1, 5840, 8192):
+                st, body, hd = http(P_PAD, f"{path}&pad={pad}")
+                check(f"{path}&pad={pad}: the answer, then {pad} zeros, in the Content-Length",
+                      st == 200 and body == plain + bytes(pad)
+                      and int(hd["Content-Length"]) == len(plain) + pad, (st, len(body)))
+            for bad in ("8193", "x", "-1", "1.5"):
+                st, body, _ = http(P_PAD, f"{path}&pad={bad}")
+                check(f"{path}&pad={bad} -> 400", st == 400 and b"bad pad (want 0..8192)" in body,
+                      (st, body[:60]))
+        st, body, _ = http(P_PAD, f"/u/pic?t={t}&i=0&pad=100&json=1")
+        check("the JSON form carries no filler", st == 200 and isinstance(json.loads(body), dict))
+        st, body, _ = http(P_PAD, "/u/pic?t=999&i=0&pad=100")
+        check("a refusal carries none either", st == 410 and not body.endswith(bytes(100)), (st, body))
+        st, plain, _ = http(P_PAD, f"/u/list?t={t}&page=1")
+        st2, body, _ = http(P_PAD, f"/u/list?t={t}&page=1&pad=100")
+        check("/u/list takes no pad (one small answer): the parameter is ignored",
+              st == st2 == 200 and body == plain)
+    finally:
+        bridge.stop()
+
+
 def main():
     phase_folding()
     phase_hello_and_no_service()
@@ -2841,6 +2877,7 @@ def main():
     phase_files_failures()
     phase_download_rule()
     phase_token_guard()
+    phase_pad()
     phase_connection_limit()
     phase_trace()
     phase_real_sources()

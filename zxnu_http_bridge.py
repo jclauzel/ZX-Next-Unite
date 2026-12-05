@@ -69,6 +69,7 @@ Executor reply shapes (both hosts emit these):
 import base64
 import hmac
 import importlib.util
+import itertools
 import json
 import os
 import queue
@@ -535,7 +536,9 @@ class NextSyncHttpBridge:
         "       the Next writes each, its length, its CRC-32; &json=1 for\n"
         "       JSON. 403 = the app offers no download for this entry\n"
         "  GET  /u/file?t=<token>&i=<n>&f=0 file f of that list, whole;\n"
-        "       &s=<k> for its 1024-byte slice k. 409 = ask /u/files first\n")
+        "       &s=<k> for its 1024-byte slice k. 409 = ask /u/files first\n"
+        "       (sheet, pic and file take &pad=<n>: n zero bytes after the\n"
+        "       answer, for a Next whose ESP drops an answer's end)\n")
 
     def __init__(self, host_adapter, listen_host="0.0.0.0", port=DEFAULT_PORT,
                  log=None, verbose=False, connection_limit=1, auth_token=None,
@@ -1682,6 +1685,17 @@ class NextSyncHttpBridge:
                 return u_fail("bad w (want 0..6)", 400), 0, 0
             return t, i, None if w < 0 else w
 
+        def u_pad():
+            """pad: bytes of filler (zeros) sent after the answer and
+            counted in its Content-Length; 0 when absent, None when it is
+            not a number of 0 to 8192. For a caller whose network module
+            drops the END of an answer it was slow to take: an ESP8266 held
+            by flow control when the close arrives loses up to its TCP
+            window, 2920 bytes. With filler past that, what is lost is
+            filler. The caller knows where its answer ends and stops
+            there."""
+            return u_number("pad", 0, 0, 8192)
+
         @app.route("/u/hello")
         def _u_hello():
             svc = self._browse
@@ -1773,6 +1787,9 @@ class NextSyncHttpBridge:
             w = u_number("w", -1, 0, 6)
             if w is None:
                 return u_fail("bad w (want 0..6)", 400)
+            pad = u_pad()
+            if pad is None:
+                return u_fail("bad pad (want 0..8192)", 400)
             try:
                 got = svc.sheet(t, page, n, pw, ph, first=first,
                                 hold=None if w < 0 else w)
@@ -1780,7 +1797,7 @@ class NextSyncHttpBridge:
                 if wants_json():
                     return Response(json.dumps(svc.sheet_json(got)) + "\n",
                                     mimetype="application/json")
-                return Response(got["body"],
+                return Response(got["body"] + bytes(pad),
                                 mimetype="application/octet-stream")
             except Exception as ex:                  # noqa: BLE001
                 return u_refused(ex)
@@ -1820,13 +1837,16 @@ class NextSyncHttpBridge:
             ph = u_number("ph", 120, 16, 192)
             if ph is None:
                 return u_fail("bad ph (want 16..192)", 400)
+            pad = u_pad()
+            if pad is None:
+                return u_fail("bad pad (want 0..8192)", 400)
             try:
                 got = svc.picture(t, i, k, pw, ph, hold=hold)
                 u_told(got)
                 if wants_json():
                     return Response(json.dumps(svc.picture_json(got)) + "\n",
                                     mimetype="application/json")
-                return Response(got["body"],
+                return Response(got["body"] + bytes(pad),
                                 mimetype="application/octet-stream")
             except Exception as ex:                  # noqa: BLE001
                 return u_refused(ex)
@@ -1876,6 +1896,9 @@ class NextSyncHttpBridge:
             s = u_number("s", -1, 0, 65535)
             if s is None:
                 return u_fail("bad s (want 0..65535)", 400)
+            pad = u_pad()
+            if pad is None:
+                return u_fail("bad pad (want 0..8192)", 400)
             try:
                 # No path is taken from the request: the service opens the
                 # file its manifest holds under that number, and nothing
@@ -1887,6 +1910,10 @@ class NextSyncHttpBridge:
                 # A file taken slice by slice would bury the console: the
                 # first and the last slice keep their line, as /get's do.
                 request.environ["zxnu.trace_quiet"] = True
-            return Response(got["chunks"], mimetype="application/octet-stream",
-                            headers={"Content-Length": str(got["length"])},
+            chunks, length = got["chunks"], got["length"]
+            if pad:
+                chunks = itertools.chain(chunks, (bytes(pad),))
+                length += pad
+            return Response(chunks, mimetype="application/octet-stream",
+                            headers={"Content-Length": str(length)},
                             direct_passthrough=True)

@@ -675,16 +675,16 @@ own screen. They are of another kind than every route above:
   `501 ERR this bridge has no catalogue service`.
 
 `/u/hello`, `/u/list`, `/u/sheet`, `/u/item`, `/u/pic`, `/u/files` and
-`/u/file` are here today. itch.io is not among the sources yet.
+`/u/file` are here since 9.7.81. itch.io is not among the sources yet.
 
 ### `GET /u/hello` — is the catalogue service there?
 
 ```
 curl "http://localhost/u/hello"
-OK unite-browser 1 9.7.80
+OK unite-browser 1 9.7.81
 ```
 `unite-browser`, the protocol number (1), the app's version. With `&json=1`:
-`{"ok": true, "service": "unite-browser", "protocol": 1, "version": "9.7.80"}`.
+`{"ok": true, "service": "unite-browser", "protocol": 1, "version": "9.7.81"}`.
 A `404` means a ZX-Next-Unite older than these routes; a `501`, a bridge with
 no catalogue service.
 
@@ -1190,6 +1190,7 @@ file instead: the 1024 bytes from `s` x 1024, fewer in the last slice.
 | `t`, `i` | the entry, as for `/u/files`. Required |
 | `f` | the file's number in the manifest, 0 to 65535. Required |
 | `s` | a slice, 0 to 65535; left out, the whole file |
+| `pad` | filler after the answer, 0 to 8192 bytes (below) |
 
 **No path ever travels in a request.** The route opens the file the
 manifest holds under that number and nothing else, and only if, every link
@@ -1203,8 +1204,30 @@ ready); `400` for an `f` the manifest does not have and for a slice past
 the file's end (an empty file has one slice, slice 0, of no byte).
 
 A Next takes each file whole, compares the CRC-32 of what it wrote with the
-manifest's, and on a mismatch takes the file again slice by slice. In the
-app's console only the first and the last slice of a file have their line.
+manifest's, and on a mismatch takes the file again slice by slice, up to
+three times. In the app's console only the first and the last slice of a
+file have their line.
+
+### `pad=N` — filler after a streamed answer
+
+```bash
+curl "http://localhost/u/pic?t=4660&i=0&pad=5840" --output pic-padded.bin
+```
+
+`/u/sheet`, `/u/pic` and `/u/file` take `pad`, 0 to 8192 (absent is 0;
+anything else is a `400`): that many zero bytes are sent after the answer
+and counted in its `Content-Length`. An error answer and the JSON form
+carry none; the other routes ignore it.
+
+It exists for the Next's network module. An ESP8266 that hardware flow
+control is holding when this PC closes the connection drops what it had not
+yet handed to the Next: the end of the answer, up to its TCP window of 2920
+bytes. A picture or a file keeps the Next busy for seconds, so the module is
+held, and a picture then stopped short of its box on such a board. With
+filler past the window, what is dropped is filler. The Next asks for
+`pad=5840` where flow control is armed, knows where its answer ends (a
+sheet's last record, a file's length in the manifest) and closes there, so
+it never reads the filler.
 
 Covered by `tests/test_browse_routes.py` (fake catalogues, details,
 pictures and downloads, no network; a download lands in a temporary
