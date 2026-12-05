@@ -1007,10 +1007,58 @@ class _CompleterPopupHider(QtCore.QObject):
         super().__init__(parent)
         self._line_edit = line_edit
         self._completer = completer
+        # THE SEARCH BOX MUST STAY FOCUSABLE.  QCompleter makes the line edit
+        # the popup's FOCUS PROXY, and QWidget.setFocusPolicy hands a policy
+        # on to a focus proxy: a pane that wrote
+        # ``popup.setFocusPolicy(Qt.NoFocus)`` once the completer was on the
+        # line edit switched the SEARCH BOX to NoFocus.  It kept the focus it
+        # had, so typing went on; the first click elsewhere took the focus
+        # away for good - the box could be neither clicked into nor typed
+        # in until the app was restarted, while every button beside it still
+        # worked.  This is the "search box unclickable" the grabs and the
+        # popup's window flags were blamed for.  The panes no longer set the
+        # policy there; this remembers the box's own and puts it back
+        # whenever the popup shows or hides and whenever the box is
+        # clicked, so no later edit can lock a search box again.
+        self._policy = line_edit.focusPolicy()
+        self._popup = None
         line_edit.installEventFilter(self)
+        try:
+            self._popup = completer.popup()
+            if self._popup is not None:
+                self._popup.installEventFilter(self)
+        except Exception:
+            self._popup = None
+
+    def _keep_focusable(self):
+        """Give the line edit its own focus policy back; True when it had
+        lost it."""
+        try:
+            if self._line_edit.focusPolicy() != self._policy:
+                self._line_edit.setFocusPolicy(self._policy)
+                return True
+        except Exception:
+            pass
+        return False
 
     def eventFilter(self, obj, event):
-        if obj is self._line_edit and event.type() == QtCore.QEvent.FocusOut:
+        et = event.type()
+        if (obj is self._popup and self._popup is not None
+                and et in (QtCore.QEvent.Show, QtCore.QEvent.Hide)):
+            self._keep_focusable()
+            return False
+        if obj is self._line_edit and et == QtCore.QEvent.MouseButtonPress:
+            # Qt decided whether this click gives the focus BEFORE the event
+            # reached this filter: a box that had lost its policy takes the
+            # focus here, so the very click that finds it locked unlocks it.
+            if self._keep_focusable():
+                try:
+                    self._line_edit.setFocus(QtCore.Qt.MouseFocusReason)
+                except Exception:
+                    pass
+            return False
+        if obj is self._line_edit and et == QtCore.QEvent.FocusOut:
+            self._keep_focusable()
             # Typing-fix guard: keep the suggestion list up when focus is
             # leaving the search box *because the user is interacting with the
             # popup itself* (i.e. clicking a suggestion).  Hiding it here would

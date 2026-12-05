@@ -60,6 +60,10 @@ SUITES = [
     # catalogs and the wiring tripwires - headless; the real tab is driven
     # in offscreen phases 7 and 18.
     ("test_legacy_nextsync_tab.py", 120, None),
+    # A search box with autocompletion stays one that can be clicked into
+    # (9.7.81): a popup's focus policy reaches the line edit it has for a
+    # focus proxy, and four panes set it on every suggestion list.
+    ("test_search_box_focus.py", 120, None),
     ("test_openal_install.py",   120, None),
     ("test_startup_tab_activation.py", 120, None),
     ("test_transfer_tab.py",     120, None),

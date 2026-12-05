@@ -931,7 +931,11 @@ def build_unite_ops(
                                 | Qt.FramelessWindowHint
                                 | Qt.WindowStaysOnTopHint
                                 | Qt.WindowDoesNotAcceptFocus)
-                popup.setFocusPolicy(Qt.NoFocus)
+                # NO popup.setFocusPolicy(Qt.NoFocus) HERE: the search box is
+                # the popup's focus proxy by now, and Qt hands that policy on
+                # to it - the box then could not be clicked into or typed in
+                # again (zxnu_main._CompleterPopupHider has the story).  The
+                # popup has been NoFocus since it was made, above.
                 popup.setAttribute(Qt.WA_ShowWithoutActivating, True)
             except Exception:
                 pass
