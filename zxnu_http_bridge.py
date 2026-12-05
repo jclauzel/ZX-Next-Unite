@@ -1732,9 +1732,19 @@ class NextSyncHttpBridge:
             if not mode and not t:
                 return u_fail("missing ?mode= (latest, random or search)",
                               400)
+            # src (9.7.82): one source alone - getit, zxdb, zxart, itchio -
+            # for a new question; absent, every source. Handed to the
+            # service only when it is there, so a stand-in service with the
+            # older signature still answers the plain question.
+            src = (request.args.get("src") or "").strip()
             try:
-                snap = svc.query(mode, request.args.get("q") or "",
-                                 t=t or None, hold=None if w < 0 else w)
+                if src:
+                    snap = svc.query(mode, request.args.get("q") or "",
+                                     t=t or None, hold=None if w < 0 else w,
+                                     src=src)
+                else:
+                    snap = svc.query(mode, request.args.get("q") or "",
+                                     t=t or None, hold=None if w < 0 else w)
                 for name, why in sorted(snap.get("new_errors", {}).items()):
                     self._log(f"HTTP bridge: /u/list: {name} did not "
                               f"answer ({why})")

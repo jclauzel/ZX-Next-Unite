@@ -38,7 +38,7 @@ from zxnu_browse import BrowseError, BrowseService, fold_text      # noqa: E402
 from zxnu_http_bridge import BRIDGE_TOKEN_HEADER, NextSyncHttpBridge   # noqa: E402
 from zxnu_nextpic import RESERVED, decode_sheet                    # noqa: E402
 
-P_MAIN, P_NOSVC, P_TOKEN, P_SLOW, P_LIMIT, P_VERBOSE, P_PAD = range(18200, 18207)
+P_MAIN, P_NOSVC, P_TOKEN, P_SLOW, P_LIMIT, P_VERBOSE, P_PAD, P_SRC = range(18200, 18208)
 VERSION = zxnu_config.ZX_NEXT_UNITE_VERSION
 LEVEL = [round(v * 255 / 7) for v in range(8)]
 
@@ -557,8 +557,9 @@ def phase_list():
         j = json.loads(body)
         check("JSON: the envelope", st == 200 and hd.get("Content-Type", "").startswith(
             "application/json") and {k: j[k] for k in j if k != "entries"} ==
-            {"ok": True, "state": "complete", "t": 0x1234, "page": 1, "pages": 3, "total": 27,
-             "sources": {"getit": "ok", "zxdb": "ok", "zxart": "ok"}}, {k: j[k] for k in j if k != "entries"})
+            {"ok": True, "state": "complete", "t": 0x1234, "src": "", "page": 1, "pages": 3,
+             "total": 27, "sources": {"getit": "ok", "zxdb": "ok", "zxart": "ok"}},
+            {k: j[k] for k in j if k != "entries"})
         check("JSON: entry 0", j["entries"][0] ==
               {"i": 0, "source": "getit", "id": "022dd3", "title": "Santa & The Magic Wagon",
                "author": "Hi8Bytes - Julien Clauzel", "category": "Game", "size": "364KB",
@@ -3376,6 +3377,89 @@ def phase_pad():
         bridge.stop()
 
 
+def phase_src():
+    print("=== src=: one source alone (the Next's U key walks the sources) ===")
+    app = FakeItchApp(itchio_games(), owned=("1002", "1005"))
+    service, src = itch_service(app)        # GetIt: 1 entry; zxArt: 1; the library: 5
+    bridge = start(P_SRC, service)
+    try:
+        st, body, _ = http(P_SRC, "/u/list?mode=latest")
+        t_all = int.from_bytes(body[10:12], "little")
+        check("no src: every source that takes part (Latest leaves itch.io out), byte 14 is 0",
+              st == 200 and body[4] == 2 and body[14] == 0
+              and [r[1] for r in records_of(body)] == [0, 2], (st, body[:16].hex()))
+        asked = len(src["zxart"].calls)
+
+        st, body, _ = http(P_SRC, "/u/list?mode=latest&src=getit")
+        t_getit = int.from_bytes(body[10:12], "little")
+        check("src=getit: GetIt's entries alone, byte 14 is its code + 1, and a result of its own",
+              st == 200 and body[4] == 1 and body[14] == 1 and records_of(body)[0][1] == 0
+              and t_getit != t_all, (st, body[:16].hex()))
+        check("the other sources were not asked", len(src["zxart"].calls) == asked)
+        j = json.loads(http(P_SRC, f"/u/list?t={t_getit}&json=1")[1])
+        check("JSON: the one source, and src says which",
+              j["sources"] == {"getit": "ok"} and j["src"] == "getit" and j["total"] == 1, j)
+        j = json.loads(http(P_SRC, f"/u/list?t={t_all}&json=1")[1])
+        check("JSON: src is empty for a result of every source", j["src"] == "", j.get("src"))
+
+        st, body, _ = http(P_SRC, "/u/list?mode=latest&src=zxart")
+        check("src=zxart: its entry alone, byte 14 is 3",
+              st == 200 and body[4] == 1 and body[14] == 3 and records_of(body)[0][1] == 2,
+              (st, body[:16].hex()))
+
+        st, body, _ = http(P_SRC, "/u/list?mode=latest&src=itchio")
+        t_itch = int.from_bytes(body[10:12], "little")
+        recs = records_of(body)
+        titles = [r[4:52].rstrip(b"\0") for r in recs]
+        check("src=itchio, Latest: the whole library (5), byte 14 is 4, every entry source 3",
+              st == 200 and body[4] == 5 and body[14] == 4 and all(r[1] == 3 for r in recs),
+              (st, body[:16].hex()))
+        check("the games the account owns or made come first (a download is offered), then the "
+              "ones that are only held, each group in the library's order; those with no picture "
+              "last among what arrived together",
+              titles == [b"ZX Next Transfer", b"Night Drive", b"CSpect", b"ZX Next Remote", b"Wanted"]
+              and [r[0] & 0x02 for r in recs] == [2, 2, 0, 0, 0], (titles, [r[0] for r in recs]))
+        st, body, _ = http(P_SRC, f"/u/list?t={t_itch}&src=getit")
+        check("a result read again by its token keeps its source, whatever src says",
+              st == 200 and body[14] == 4 and body[4] == 5, (st, body[:16].hex()))
+
+        st, body, _ = http(P_SRC, "/u/list?mode=random&src=itchio")
+        check("src=itchio, Random: the same five, shuffled",
+              st == 200 and body[4] == 5 and body[14] == 4
+              and sorted(r[4:52].rstrip(b"\0") for r in records_of(body)) == sorted(titles),
+              (st, body[:16].hex()))
+        st, body, _ = http(P_SRC, "/u/list?mode=search&q=transfer&src=itchio")
+        check("src=itchio, Search: the library's matches and nothing of the catalogues'",
+              st == 200 and body[14] == 4
+              and [r[4:52].rstrip(b"\0") for r in records_of(body)] == [b"ZX Next Transfer", b"Wanted"],
+              (st, [r[4:52].rstrip(b"\0") for r in records_of(body)]))
+
+        for same in ("all", "unite", "ALL", ""):
+            st, body, _ = http(P_SRC, f"/u/list?mode=latest&src={same}")
+            check(f"src={same or '(empty)'} is every source", st == 200 and body[14] == 0
+                  and body[4] == 2, (st, body[:16].hex()))
+        for bad in ("nope", "get it"):
+            st, body, _ = http(P_SRC, "/u/list?mode=latest&src=" + bad.replace(" ", "+"))
+            check(f"src={bad} (no such source) -> 400",
+                  st == 400 and b"bad src" in body, (st, body[:60]))
+        st, body, _ = http(P_SRC, "/u/list?mode=latest&src=zxdb")
+        check("a source this service was made without reads as not connected: 502 and its line",
+              st == 502 and body.strip() == b"ERR ZXDB: not connected in ZX-Next-Unite", (st, body))
+
+        app.on = False
+        st, body, _ = http(P_SRC, "/u/list?mode=latest&src=itchio")
+        check("src=itchio while the app is not connected: 502 with a line a Next can show "
+              "(45 characters at most with its ERR)",
+              st == 502 and body.strip() == b"ERR itch.io: not connected in ZX-Next-Unite"
+              and len(body.strip()) <= 45, (st, body))
+        st, body, _ = http(P_SRC, "/u/list?mode=search&q=transfer")
+        check("...and among the others it is simply absent, as before",
+              st == 200 and body[14] == 0 and all(r[1] != 3 for r in records_of(body)),
+              (st, body[:16].hex()))
+    finally:
+        bridge.stop()
+
+
 def main():
     phase_folding()
     phase_hello_and_no_service()
@@ -3399,6 +3483,7 @@ def main():
     phase_itchio_app()
     phase_token_guard()
     phase_pad()
+    phase_src()
     phase_connection_limit()
     phase_trace()
     phase_real_sources()
