@@ -63,6 +63,7 @@ from zxnu_workers import (
     RE_CANCEL_GRACE_MS, RE_MAX_REMOTE_PATH, RE_UPD_EXTRA_RETRIES,
     CompactButton, DotDotFirstProxyModel, HdfProgressDialog,
     as_emulator_launch, root_tree_at, tree_row_on_screen,
+    local_model_idle_root, rescan_local_dir,
     bind_select_all_except_updir, os_clipboard_files, os_clipboard_is_cut,
     zip_create_with_dialog, zip_extract_with_dialog, zip_unique_name,
 )
@@ -1623,7 +1624,12 @@ class RemoteExplorerWidget(QWidget):
 
         # ---- left: local file explorer ------------------------------------
         self.local_model = ColoredFileSystemModel(self._colors, self)
-        self.local_model.setRootPath("")
+        # Never "" (9.7.84): that roots the model at the drive level, and
+        # Qt's QDir.drives() then holds the listing thread for as long as
+        # the PC's empty card-reader slots take to answer - 19 s on a
+        # four-slot reader, the pane empty all that time
+        # (zxnu_workers.local_model_idle_root).
+        self.local_model.setRootPath(local_model_idle_root())
         # Emit a ".." parent-directory row (like the SD Card tab's local tree and
         # the Next pane): clear NoDotAndDotDot to show it, keep NoDot to hide ".".
         # DotDotFirstProxyModel pins that ".." entry to the top of the list.
@@ -7213,8 +7219,10 @@ class RemoteExplorerWidget(QWidget):
         immediate rescan (e.g. right after files land from a download).
         """
         cur = self._browse_dir()
-        self.local_model.setRootPath("")          # bounce so an unchanged path rescans
-        self.local_model.setRootPath(cur or "")
+        # Bounced so an unchanged path rescans - through a real folder,
+        # not "" (9.7.84: the drive level, 19 s of an empty pane on a PC
+        # with empty card-reader slots; zxnu_workers.rescan_local_dir).
+        rescan_local_dir(self.local_model, cur)
         if cur and os.path.isdir(cur):
             root_tree_at(self.local_view, self.local_proxy,
                          self.local_model, cur)

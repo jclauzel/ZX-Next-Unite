@@ -787,10 +787,10 @@ TEXTS = {
     },
     # Feature names stay untranslated (they match the in-app selector).
     "btn.remotexp": {
-        "en": "🗂 Remote Explorer", "es": "🗂 Remote Explorer",
-        "pt": "🗂 Remote Explorer", "pl": "🗂 Remote Explorer",
-        "ru": "🗂 Remote Explorer", "cs": "🗂 Remote Explorer",
-        "fr": "🗂 Remote Explorer",
+        "en": "🗂 Remote Explorer (NextSync)", "es": "🗂 Remote Explorer (NextSync)",
+        "pt": "🗂 Remote Explorer (NextSync)", "pl": "🗂 Remote Explorer (NextSync)",
+        "ru": "🗂 Remote Explorer (NextSync)", "cs": "🗂 Remote Explorer (NextSync)",
+        "fr": "🗂 Remote Explorer (NextSync)",
     },
     "btn.classic": {
         "en": "🔁 Legacy NextSync", "es": "🔁 Legacy NextSync",

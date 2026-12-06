@@ -91,6 +91,7 @@ from zxnu_config import (MAX_PATH_HISTORY, SETTING_EXPLORERPATH,
                          is_filetype_a_directory, normalize_history_folder)
 from zxnu_pathhistorycombo import FolderHistoryCombo
 from zxnu_workers import (CompactButton, DotDotFirstProxyModel, root_tree_at,
+                          rescan_local_dir,
                           HdfTaskWorker, as_emulator_launch,
                           bind_select_all_except_updir)
 
@@ -784,8 +785,10 @@ class SdCardExplorerPane(QWidget):
             # nothing lost the pane's folder outright - Refresh could not
             # recover it either, because view_path was already empty by then.
             self.proxy_model.setFilterWildcard("")
-            self.model.setRootPath("")
-            self.model.setRootPath(view_path or "/")
+            # Through a real folder, never "" (9.7.84): the drive level
+            # costs Qt 19 s on a PC with empty card-reader slots, the pane
+            # empty meanwhile (zxnu_workers.rescan_local_dir).
+            rescan_local_dir(self.model, view_path)
             if view_path:
                 root_tree_at(self.treeview, self.proxy_model, self.model,
                              view_path)

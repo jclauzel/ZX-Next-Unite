@@ -85,10 +85,12 @@ def build_nextsync_server_start(
             root_proxy = host.nextsync_treeview.rootIndex()
             root_src = host.nextsync_model.mapToSource(root_proxy)
             view_path = host.nextsync_filesystem_model.filePath(root_src)
-            # Bounce via "" so a repeated sync to the same folder still
-            # rescans (setRootPath is a no-op when the path is unchanged).
-            host.nextsync_filesystem_model.setRootPath("")
-            host.nextsync_filesystem_model.setRootPath(view_path or "/")
+            # Bounced so a repeated sync to the same folder still rescans
+            # (setRootPath is a no-op when the path is unchanged) - through
+            # a real folder, not the drive level (9.7.84: 19 s of an empty
+            # pane on a PC with empty card-reader slots;
+            # zxnu_workers.rescan_local_dir).
+            rescan_local_dir(host.nextsync_filesystem_model, view_path)
             if view_path:
                 root_tree_at(host.nextsync_treeview, host.nextsync_model,
                              host.nextsync_filesystem_model, view_path)

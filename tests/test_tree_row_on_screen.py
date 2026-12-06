@@ -69,6 +69,13 @@ def main():
     view.setSelectionMode(QAbstractItemView.ExtendedSelection)
     view.setModel(proxy)
     view.resize(800, 600)
+    # Rooted before it is shown, as the panes are (9.7.84). Shown unrooted,
+    # the view lays out the model's own root - the drive level - and Qt
+    # lists the drives on the model's one listing thread: 19 s on a PC whose
+    # card reader has four empty slots, during which load() below read no
+    # folder at all and gave up on each after its three seconds. The suite
+    # passed or failed there by how the 19 s fell.
+    assert root_tree_at(view, proxy, model, base), base
     view.show()
 
     def load(path):
