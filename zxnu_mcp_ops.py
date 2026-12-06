@@ -757,7 +757,7 @@ def build_mcp_ops(host, *, configuration_dictionary, save_configuration_file,
             except McpToolError:
                 raise
             except Exception as ex:                        # noqa: BLE001
-                raise McpToolError(str(ex) or type(ex).__name__)
+                raise McpToolError(str(ex) or type(ex).__name__) from ex
 
         def set_sync_root(self, path):
             def on_ui():
