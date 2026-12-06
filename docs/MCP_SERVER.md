@@ -73,8 +73,24 @@ with the tool names.
 | Emulators | `emulator_list`, `emulator_start` (MAME / CSpect on the loaded image, optionally starting a program file; CSpect optionally with its own MCP server), `emulator_processes`, `emulator_stop` |
 | RS232 ESP emulation | `esp_emulation_status`, `esp_emulation_start` (optionally on another port), `esp_emulation_stop` |
 | NextSync servers | `nextsync_status`, `nextsync_listener_start` / `_stop` (the Remote Explorer's `-listen` server), `nextsync_set_sync_root`, `nextsync_classic_start` / `_stop` (Jari Komppa's one-shot or continuous sync), `nextsync_http_bridge_start` / `_stop` |
+| The Unite! browser on a Next *(9.7.83)* | `nextsync_browser_info` (is this PC ready for it, what the Next must be set to, the routes, how the bearer token is asked for), `nextsync_browser_list` (the page of twelve a Next would be shown: Latest, Random or a search, every source or one) |
 | Online catalogues *(9.7.58)* | `catalog_sources`, `catalog_search`, `catalog_latest`, `catalog_random` (GetIt, ZXDB, zxArt, your itch.io library, or `unite` = the Unite! global search), `catalog_detail`, `catalog_download`, `catalog_send_to_image`, `catalog_send_to_next` (download, unpack, then the same verified put as `image_put` / `next_put`) |
 | The seated Nexts | `next_sessions`, `next_select`, `next_version`, `next_drives`, `next_free`, `next_ls`, `next_get`, `next_put` (verified by the CRC-32 the Next computes, or a read-back on an older listener), `next_mkdir`, `next_rmdir`, `next_rm`, `next_rmtree`, `next_rename`, `next_copy`, `next_size`, `next_crc`, `next_exit`, **`next_deploy`** |
+
+**The Unite! browser on a Next, and the bridge's token (9.7.83).** ZX Next
+Remote and ZX Next Transfer (1.19.0 or later, key **U**) list the catalogues
+on the Next's own screen and download to its own SD card by asking this PC's
+HTTP bridge: no listener, no seated Next. `nextsync_browser_info` tells an
+agent whether the bridge and its catalogue routes are up and what the Next's
+Settings must hold (this PC's address, the bridge's port), and
+`nextsync_browser_list` returns the very page the Next gets (`GET /u/list`
+with `&json=1`, from the same service; a `pending` result is asked again with
+its `t`). `nextsync_status` now also says whether the bridge asks for its
+bearer token (`token_required`), whether one is stored, whether the catalogue
+routes answer, and under `token_ask` which machine is asking for the token
+right now and which were answered lately. The token is asked by a Next from
+its Settings → Token → **a** (1.20.0) and given by the **person at the PC**,
+on screen: no tool answers that question, and no tool returns the token.
 
 A refused operation (no image loaded, no Next seated, hdfmonkey said no, the
 bytes on the Next differ) comes back as an `isError` result carrying the
@@ -149,7 +165,7 @@ the port in the command differs from the one in Settings — re-copy the command
 ### 3. Open a fresh Claude Code session in this folder
 
 Claude Code discovers a server's tools when a session **starts** (in a session
-that is already open, `/mcp` reconnects). The 57 tools appear as
+that is already open, `/mcp` reconnects). The 59 tools appear as
 `mcp__zx-next-unite__<name>`, and Claude picks them from plain requests — you
 never type a tool name unless you want to.
 

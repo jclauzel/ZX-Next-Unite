@@ -10527,6 +10527,21 @@ _TOAST_CATALOGS = {
         "Classic NextSync server not started": "Serveur NextSync classique non démarré",
         "NextSync HTTP bridge started": "Passerelle HTTP NextSync démarrée",
         "NextSync HTTP bridge not started": "Passerelle HTTP NextSync non démarrée",
+        # The bridge's bearer token, asked by a machine (9.7.83):
+        "Bearer token requested": "Jeton d'accès demandé",
+        "Machine IP address {ip} is asking for the bearer token, would you like to send it over the network UNENCRYPTED?":
+            "La machine d'adresse IP {ip} demande le jeton d'accès, voulez-vous l'envoyer sur le réseau EN CLAIR ?",
+        "HTTP bridge bearer token": "Jeton d'accès de la passerelle HTTP",
+        "The HTTP bridge bearer token has not been turned on to authenticate remote clients through the HTTP bridge. Would you like to turn on that security feature now, with the token already stored? Every client will then need the token (each can ask for it this way). Important note: the content sent over the network remains unencrypted.":
+            "Le jeton d'accès de la passerelle HTTP n'est pas activé pour authentifier les clients distants. Voulez-vous activer cette protection maintenant, avec le jeton déjà enregistré ? Chaque client aura alors besoin du jeton (chacun peut le demander de cette façon). Remarque importante : le contenu envoyé sur le réseau reste non chiffré.",
+        "The HTTP bridge bearer token has not been configured to authenticate remote clients through the HTTP bridge. Would you like to turn on that security feature now and generate a new random token? Every client will then need the token (each can ask for it this way). Important note: the content sent over the network remains unencrypted.":
+            "Le jeton d'accès de la passerelle HTTP n'a pas été configuré pour authentifier les clients distants. Voulez-vous activer cette protection maintenant et générer un nouveau jeton aléatoire ? Chaque client aura alors besoin du jeton (chacun peut le demander de cette façon). Remarque importante : le contenu envoyé sur le réseau reste non chiffré.",
+        "NextSync HTTP bridge: {ip} is asking for the bearer token - answer the question on screen":
+            "Passerelle HTTP NextSync : {ip} demande le jeton d'accès - répondez à la question à l'écran",
+        "NextSync HTTP bridge: the bearer token was NOT sent to {ip}":
+            "Passerelle HTTP NextSync : le jeton d'accès n'a PAS été envoyé à {ip}",
+        "NextSync HTTP bridge: bearer token sent to {ip}, unencrypted":
+            "Passerelle HTTP NextSync : jeton d'accès envoyé à {ip}, en clair",
         "Legacy NextSync tab still shown": "L'onglet Legacy NextSync reste affiché",
         "The Classic NextSync server is running: stop it first, then turn this setting off.":
             "Le serveur NextSync classique est en cours d'exécution : arrêtez-le d'abord, puis désactivez ce réglage.",
@@ -10709,6 +10724,21 @@ _TOAST_CATALOGS = {
         "Classic NextSync server not started": "Servidor NextSync clásico no iniciado",
         "NextSync HTTP bridge started": "Puente HTTP de NextSync iniciado",
         "NextSync HTTP bridge not started": "Puente HTTP de NextSync no iniciado",
+        # The bridge's bearer token, asked by a machine (9.7.83):
+        "Bearer token requested": "Token de acceso solicitado",
+        "Machine IP address {ip} is asking for the bearer token, would you like to send it over the network UNENCRYPTED?":
+            "La máquina con dirección IP {ip} pide el token de acceso, ¿quieres enviarlo por la red SIN CIFRAR?",
+        "HTTP bridge bearer token": "Token de acceso del puente HTTP",
+        "The HTTP bridge bearer token has not been turned on to authenticate remote clients through the HTTP bridge. Would you like to turn on that security feature now, with the token already stored? Every client will then need the token (each can ask for it this way). Important note: the content sent over the network remains unencrypted.":
+            "El token de acceso del puente HTTP no está activado para autenticar a los clientes remotos. ¿Quieres activar esta protección ahora, con el token ya guardado? Cada cliente necesitará entonces el token (cada uno puede pedirlo de esta forma). Nota importante: el contenido enviado por la red sigue sin cifrar.",
+        "The HTTP bridge bearer token has not been configured to authenticate remote clients through the HTTP bridge. Would you like to turn on that security feature now and generate a new random token? Every client will then need the token (each can ask for it this way). Important note: the content sent over the network remains unencrypted.":
+            "El token de acceso del puente HTTP no se ha configurado para autenticar a los clientes remotos. ¿Quieres activar esta protección ahora y generar un nuevo token aleatorio? Cada cliente necesitará entonces el token (cada uno puede pedirlo de esta forma). Nota importante: el contenido enviado por la red sigue sin cifrar.",
+        "NextSync HTTP bridge: {ip} is asking for the bearer token - answer the question on screen":
+            "Puente HTTP de NextSync: {ip} pide el token de acceso - responde a la pregunta en pantalla",
+        "NextSync HTTP bridge: the bearer token was NOT sent to {ip}":
+            "Puente HTTP de NextSync: el token de acceso NO se ha enviado a {ip}",
+        "NextSync HTTP bridge: bearer token sent to {ip}, unencrypted":
+            "Puente HTTP de NextSync: token de acceso enviado a {ip}, sin cifrar",
         "Legacy NextSync tab still shown": "La pestaña Legacy NextSync sigue visible",
         "The Classic NextSync server is running: stop it first, then turn this setting off.":
             "El servidor NextSync clásico está en ejecución: deténlo primero y después desactiva este ajuste.",
@@ -10891,6 +10921,21 @@ _TOAST_CATALOGS = {
         "Classic NextSync server not started": "Servidor NextSync clássico não iniciado",
         "NextSync HTTP bridge started": "Ponte HTTP NextSync iniciada",
         "NextSync HTTP bridge not started": "Ponte HTTP NextSync não iniciada",
+        # The bridge's bearer token, asked by a machine (9.7.83):
+        "Bearer token requested": "Token de acesso pedido",
+        "Machine IP address {ip} is asking for the bearer token, would you like to send it over the network UNENCRYPTED?":
+            "A máquina com o endereço IP {ip} pede o token de acesso, quer enviá-lo pela rede SEM CIFRA?",
+        "HTTP bridge bearer token": "Token de acesso da ponte HTTP",
+        "The HTTP bridge bearer token has not been turned on to authenticate remote clients through the HTTP bridge. Would you like to turn on that security feature now, with the token already stored? Every client will then need the token (each can ask for it this way). Important note: the content sent over the network remains unencrypted.":
+            "O token de acesso da ponte HTTP não está ativado para autenticar os clientes remotos. Quer ativar esta proteção agora, com o token já guardado? Cada cliente vai então precisar do token (cada um pode pedi-lo desta forma). Nota importante: o conteúdo enviado pela rede continua sem cifra.",
+        "The HTTP bridge bearer token has not been configured to authenticate remote clients through the HTTP bridge. Would you like to turn on that security feature now and generate a new random token? Every client will then need the token (each can ask for it this way). Important note: the content sent over the network remains unencrypted.":
+            "O token de acesso da ponte HTTP não foi configurado para autenticar os clientes remotos. Quer ativar esta proteção agora e gerar um novo token aleatório? Cada cliente vai então precisar do token (cada um pode pedi-lo desta forma). Nota importante: o conteúdo enviado pela rede continua sem cifra.",
+        "NextSync HTTP bridge: {ip} is asking for the bearer token - answer the question on screen":
+            "Ponte HTTP NextSync: {ip} pede o token de acesso - responda à pergunta no ecrã",
+        "NextSync HTTP bridge: the bearer token was NOT sent to {ip}":
+            "Ponte HTTP NextSync: o token de acesso NÃO foi enviado a {ip}",
+        "NextSync HTTP bridge: bearer token sent to {ip}, unencrypted":
+            "Ponte HTTP NextSync: token de acesso enviado a {ip}, sem cifra",
         "Legacy NextSync tab still shown": "O separador Legacy NextSync continua visível",
         "The Classic NextSync server is running: stop it first, then turn this setting off.":
             "O servidor NextSync clássico está em execução: pára-o primeiro e depois desativa esta definição.",
@@ -11073,6 +11118,21 @@ _TOAST_CATALOGS = {
         "Classic NextSync server not started": "Klasyczny serwer NextSync nie został uruchomiony",
         "NextSync HTTP bridge started": "Mostek HTTP NextSync uruchomiony",
         "NextSync HTTP bridge not started": "Mostek HTTP NextSync nie został uruchomiony",
+        # The bridge's bearer token, asked by a machine (9.7.83):
+        "Bearer token requested": "Prośba o token dostępu",
+        "Machine IP address {ip} is asking for the bearer token, would you like to send it over the network UNENCRYPTED?":
+            "Maszyna o adresie IP {ip} prosi o token dostępu, czy chcesz wysłać go przez sieć BEZ SZYFROWANIA?",
+        "HTTP bridge bearer token": "Token dostępu mostka HTTP",
+        "The HTTP bridge bearer token has not been turned on to authenticate remote clients through the HTTP bridge. Would you like to turn on that security feature now, with the token already stored? Every client will then need the token (each can ask for it this way). Important note: the content sent over the network remains unencrypted.":
+            "Token dostępu mostka HTTP nie jest włączony do uwierzytelniania zdalnych klientów. Czy chcesz włączyć to zabezpieczenie teraz, z już zapisanym tokenem? Każdy klient będzie wtedy potrzebował tokenu (każdy może o niego poprosić w ten sposób). Ważna uwaga: treść przesyłana przez sieć pozostaje nieszyfrowana.",
+        "The HTTP bridge bearer token has not been configured to authenticate remote clients through the HTTP bridge. Would you like to turn on that security feature now and generate a new random token? Every client will then need the token (each can ask for it this way). Important note: the content sent over the network remains unencrypted.":
+            "Token dostępu mostka HTTP nie został skonfigurowany do uwierzytelniania zdalnych klientów. Czy chcesz włączyć to zabezpieczenie teraz i wygenerować nowy losowy token? Każdy klient będzie wtedy potrzebował tokenu (każdy może o niego poprosić w ten sposób). Ważna uwaga: treść przesyłana przez sieć pozostaje nieszyfrowana.",
+        "NextSync HTTP bridge: {ip} is asking for the bearer token - answer the question on screen":
+            "Mostek HTTP NextSync: {ip} prosi o token dostępu - odpowiedz na pytanie na ekranie",
+        "NextSync HTTP bridge: the bearer token was NOT sent to {ip}":
+            "Mostek HTTP NextSync: token dostępu NIE został wysłany do {ip}",
+        "NextSync HTTP bridge: bearer token sent to {ip}, unencrypted":
+            "Mostek HTTP NextSync: token dostępu wysłany do {ip}, bez szyfrowania",
         "Legacy NextSync tab still shown": "Karta Legacy NextSync pozostaje widoczna",
         "The Classic NextSync server is running: stop it first, then turn this setting off.":
             "Klasyczny serwer NextSync działa: najpierw go zatrzymaj, a potem wyłącz to ustawienie.",
@@ -11255,6 +11315,21 @@ _TOAST_CATALOGS = {
         "Classic NextSync server not started": "Классический сервер NextSync не запущен",
         "NextSync HTTP bridge started": "HTTP-мост NextSync запущен",
         "NextSync HTTP bridge not started": "HTTP-мост NextSync не запущен",
+        # The bridge's bearer token, asked by a machine (9.7.83):
+        "Bearer token requested": "Запрошен токен доступа",
+        "Machine IP address {ip} is asking for the bearer token, would you like to send it over the network UNENCRYPTED?":
+            "Машина с IP-адресом {ip} запрашивает токен доступа, отправить его по сети БЕЗ ШИФРОВАНИЯ?",
+        "HTTP bridge bearer token": "Токен доступа HTTP-моста",
+        "The HTTP bridge bearer token has not been turned on to authenticate remote clients through the HTTP bridge. Would you like to turn on that security feature now, with the token already stored? Every client will then need the token (each can ask for it this way). Important note: the content sent over the network remains unencrypted.":
+            "Токен доступа HTTP-моста не включён для проверки удалённых клиентов. Включить эту защиту сейчас, с уже сохранённым токеном? После этого токен понадобится каждому клиенту (каждый может запросить его таким же способом). Важно: данные, передаваемые по сети, остаются незашифрованными.",
+        "The HTTP bridge bearer token has not been configured to authenticate remote clients through the HTTP bridge. Would you like to turn on that security feature now and generate a new random token? Every client will then need the token (each can ask for it this way). Important note: the content sent over the network remains unencrypted.":
+            "Токен доступа HTTP-моста не настроен для проверки удалённых клиентов. Включить эту защиту сейчас и создать новый случайный токен? После этого токен понадобится каждому клиенту (каждый может запросить его таким же способом). Важно: данные, передаваемые по сети, остаются незашифрованными.",
+        "NextSync HTTP bridge: {ip} is asking for the bearer token - answer the question on screen":
+            "HTTP-мост NextSync: {ip} запрашивает токен доступа - ответьте на вопрос на экране",
+        "NextSync HTTP bridge: the bearer token was NOT sent to {ip}":
+            "HTTP-мост NextSync: токен доступа НЕ отправлен на {ip}",
+        "NextSync HTTP bridge: bearer token sent to {ip}, unencrypted":
+            "HTTP-мост NextSync: токен доступа отправлен на {ip}, без шифрования",
         "Legacy NextSync tab still shown": "Вкладка Legacy NextSync остаётся видимой",
         "The Classic NextSync server is running: stop it first, then turn this setting off.":
             "Классический сервер NextSync работает: сначала остановите его, затем отключите эту настройку.",
@@ -11437,6 +11512,21 @@ _TOAST_CATALOGS = {
         "Classic NextSync server not started": "Klasický server NextSync nebyl spuštěn",
         "NextSync HTTP bridge started": "HTTP most NextSync spuštěn",
         "NextSync HTTP bridge not started": "HTTP most NextSync nebyl spuštěn",
+        # The bridge's bearer token, asked by a machine (9.7.83):
+        "Bearer token requested": "Žádost o přístupový token",
+        "Machine IP address {ip} is asking for the bearer token, would you like to send it over the network UNENCRYPTED?":
+            "Počítač s IP adresou {ip} žádá o přístupový token, chcete jej poslat po síti NEŠIFROVANĚ?",
+        "HTTP bridge bearer token": "Přístupový token HTTP mostu",
+        "The HTTP bridge bearer token has not been turned on to authenticate remote clients through the HTTP bridge. Would you like to turn on that security feature now, with the token already stored? Every client will then need the token (each can ask for it this way). Important note: the content sent over the network remains unencrypted.":
+            "Přístupový token HTTP mostu není zapnutý pro ověřování vzdálených klientů. Chcete tuto ochranu zapnout nyní, s již uloženým tokenem? Každý klient pak bude token potřebovat (každý o něj může požádat tímto způsobem). Důležitá poznámka: obsah posílaný po síti zůstává nešifrovaný.",
+        "The HTTP bridge bearer token has not been configured to authenticate remote clients through the HTTP bridge. Would you like to turn on that security feature now and generate a new random token? Every client will then need the token (each can ask for it this way). Important note: the content sent over the network remains unencrypted.":
+            "Přístupový token HTTP mostu nebyl nastaven pro ověřování vzdálených klientů. Chcete tuto ochranu zapnout nyní a vygenerovat nový náhodný token? Každý klient pak bude token potřebovat (každý o něj může požádat tímto způsobem). Důležitá poznámka: obsah posílaný po síti zůstává nešifrovaný.",
+        "NextSync HTTP bridge: {ip} is asking for the bearer token - answer the question on screen":
+            "HTTP most NextSync: {ip} žádá o přístupový token - odpovězte na otázku na obrazovce",
+        "NextSync HTTP bridge: the bearer token was NOT sent to {ip}":
+            "HTTP most NextSync: přístupový token NEBYL odeslán na {ip}",
+        "NextSync HTTP bridge: bearer token sent to {ip}, unencrypted":
+            "HTTP most NextSync: přístupový token odeslán na {ip}, nešifrovaně",
         "Legacy NextSync tab still shown": "Záložka Legacy NextSync zůstává zobrazena",
         "The Classic NextSync server is running: stop it first, then turn this setting off.":
             "Klasický server NextSync běží: nejprve jej zastavte, potom toto nastavení vypněte.",

@@ -632,6 +632,131 @@ def phase_token():
         bridge2.stop()
 
 
+HTTP_ASK = 18088
+
+
+def phase_asktoken():
+    """GET /asktoken (9.7.83): a machine asks the person at the PC for the
+    bearer token. The one route answered without the token; 202 while the
+    question is up, then 200 + the token or 403; one question at a time, a
+    No keeps that address quiet, a Yes is kept for a lost answer; nobody to
+    ask = 501. Also set_auth_token on a running bridge, and the console
+    line that names an address whose token is wrong (once a minute)."""
+    print("=== phase ASKTOKEN: the token asked of the person at the PC ===")
+    from zxnu_http_bridge import (BRIDGE_TOKEN_HEADER, TOKEN_ASK_PATH,
+                                  TokenAsk)
+
+    class _FakeAdapter:
+        def state(self):
+            return {"listening": True, "connected": False,
+                    "current": "", "drives": []}
+
+        def run(self, op, a1="", a2="", body=None, timeout=None):
+            return {"ok": False, "http": 503, "error": "no next"}
+
+    TOKEN = "Zq" + "9x8Y7w6V5u" * 6        # 62 chars, alphanumeric
+    now = [1000.0]
+    asked = []                             # (addr, reply) per question shown
+
+    ask = TokenAsk(lambda addr, reply: asked.append((addr, reply)),
+                   clock=lambda: now[0])
+    lines = []
+    bridge = NextSyncHttpBridge(_FakeAdapter(), port=HTTP_ASK,
+                                auth_token=TOKEN, token_ask=ask,
+                                log=lines.append)
+    okd, err = bridge.start()
+    check("ASKTOKEN bridge started", okd, err)
+    try:
+        st, body = http_h(HTTP_ASK, TOKEN_ASK_PATH)
+        check("first ask, no token header -> 202 and the question is shown",
+              st == 202 and len(asked) == 1 and asked[0][0] == "127.0.0.1",
+              (st, body[:40], [a for a, _r in asked]))
+        st, body = http_h(HTTP_ASK, TOKEN_ASK_PATH)
+        check("asked again -> 202, no second question",
+              st == 202 and len(asked) == 1, (st, len(asked)))
+        st, body = http_h(HTTP_ASK, "/help")
+        check("every other route still wants the token -> 401", st == 401, st)
+        check("another address meanwhile -> 409 busy",
+              ask.ask("10.0.0.9")[0] == 409, ask.ask("10.0.0.9"))
+        check("a 202 is not a console line a poll",
+              not any(TOKEN_ASK_PATH in s for s in lines), lines[-3:])
+
+        asked[0][1](TOKEN)                 # the person says Yes
+        st, body = http_h(HTTP_ASK, TOKEN_ASK_PATH)
+        check("Yes -> 200 and the token as the body's one line",
+              st == 200 and body == (TOKEN + "\n").encode(), (st, body[:70]))
+        check("the token is never on the console",
+              not any(TOKEN in s for s in lines))
+        st, body = http_h(HTTP_ASK, TOKEN_ASK_PATH)
+        check("a lost answer is asked again -> 200, no new question",
+              st == 200 and len(asked) == 1, (st, len(asked)))
+        check("the other address is not given it",
+              ask.ask("10.0.0.9")[0] == 202 and len(asked) == 2
+              and asked[1][0] == "10.0.0.9", len(asked))
+        asked[1][1](None)                  # No to that one
+        check("No -> 403", ask.ask("10.0.0.9")[0] == 403)
+
+        now[0] += TokenAsk.GRANT_FOR + 1
+        st, body = http_h(HTTP_ASK, TOKEN_ASK_PATH)
+        check("after the grant has run out -> a new question (202)",
+              st == 202 and len(asked) == 3, (st, len(asked)))
+        asked[2][1](None)                  # the person says No
+        st, body = http_h(HTTP_ASK, TOKEN_ASK_PATH)
+        check("No -> 403", st == 403, (st, body[:40]))
+        st, body = http_h(HTTP_ASK, TOKEN_ASK_PATH)
+        check("a No keeps the address quiet -> 403, no question",
+              st == 403 and len(asked) == 3, (st, len(asked)))
+
+        now[0] += TokenAsk.QUIET_FOR + 1
+        st, body = http_h(HTTP_ASK, TOKEN_ASK_PATH)
+        check("after the quiet minute -> a new question (202)",
+              st == 202 and len(asked) == 4, (st, len(asked)))
+        now[0] += TokenAsk.ANSWER_WITHIN + 1
+        st, body = http_h(HTTP_ASK, TOKEN_ASK_PATH)
+        check("no answer in time -> 403", st == 403, (st, body[:40]))
+        asked[3][1](TOKEN)                 # a Yes that comes too late
+        st, body = http_h(HTTP_ASK, TOKEN_ASK_PATH)
+        check("a late Yes is ignored -> still 403", st == 403, (st, body[:40]))
+
+        # The console names an address whose token is wrong, once a minute.
+        del lines[:]
+        for _ in range(3):
+            http_h(HTTP_ASK, "/help", {BRIDGE_TOKEN_HEADER: "wrong"})
+        said = [s for s in lines if "wrong bearer token" in s]
+        check("a wrong token is said on the console once, with the address",
+              len(said) == 1 and "127.0.0.1" in said[0], said)
+
+        # set_auth_token: the running bridge, held to it at the next request.
+        bridge.set_auth_token(None)
+        st, body = http_h(HTTP_ASK, "/help")
+        check("set_auth_token(None) -> open at once", st == 200, st)
+        bridge.set_auth_token("Other" + TOKEN)
+        st, body = http_h(HTTP_ASK, "/help", {BRIDGE_TOKEN_HEADER: TOKEN})
+        check("set_auth_token(new) -> the old token is refused", st == 401, st)
+        st, body = http_h(HTTP_ASK, "/help",
+                          {BRIDGE_TOKEN_HEADER: "Other" + TOKEN})
+        check("set_auth_token(new) -> the new one is taken", st == 200, st)
+    finally:
+        bridge.stop()
+
+    # A question that cannot be shown is a No, not a hang.
+    def _broken(addr, reply):
+        raise RuntimeError("no screen")
+    check("a question that raises -> 403",
+          TokenAsk(_broken).ask("10.0.0.7")[0] == 403)
+
+    # Nobody to ask (no token_ask): 501, and still no 401 on that route.
+    bridge3 = NextSyncHttpBridge(_FakeAdapter(), port=HTTP_ASK,
+                                 auth_token=TOKEN)
+    okd, err = bridge3.start()
+    check("ASKTOKEN bridge with nobody to ask started", okd, err)
+    try:
+        st, body = http_h(HTTP_ASK, TOKEN_ASK_PATH)
+        check("nobody to ask -> 501", st == 501, (st, body[:40]))
+    finally:
+        bridge3.stop()
+
+
 def phase_osprot():
     """OS protection: an operation refused by the far side's OS protection
     reaches the adapter as {'ok': False, 'http': 401, 'error': 'os-protected: …'}
@@ -812,6 +937,8 @@ def main():
     phase_sessions()
     print()
     phase_token()
+    print()
+    phase_asktoken()
     print()
     phase_osprot()
     print()

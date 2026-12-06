@@ -832,6 +832,15 @@ def stdio_main(argv=None, stdin=None, stdout=None, environ=None):
 #   classic_stop() -> (ok, message)
 #   bridge_start(port) -> (ok, message)
 #   bridge_stop() -> (ok, message)
+#   browser_bridge_status() -> dict                                  (9.7.83)
+#       the "http_bridge" part of nextsync_status(): {"running", "port",
+#       "flask_installed", "token_required", "token_stored",
+#       "catalogue_routes", "token_ask": {"asking", "granted", "refused"}
+#       or None} - never the token itself
+#   browser_list(mode, query, source, page, t) -> dict               (9.7.83)
+#       the page of twelve the bridge's /u/list answers with &json=1, from
+#       the same catalogue service; source "" = every source, t 0 = a new
+#       question; raises McpToolError (no service yet, a refused question)
 #   next_sessions() -> (active, [(sid, addr, name)], max_peers) | None
 #   next_cmd(op, a1, a2, session, timeout) -> dict    the worker's reply dict
 #   next_select(sid) -> (ok, message)
@@ -872,6 +881,17 @@ the app's tabs list (source "getit" = software written for the Next, \
 "unite" = every catalogue at once); catalog_send_to_image puts an entry \
 on the loaded card, catalog_send_to_next uploads it to a seated Next, \
 catalog_download just fetches it to this PC.
+- The Unite! browser ON a Next (ZX Next Remote and ZX Next Transfer \
+1.19.0 or later, key U): the Next itself lists the catalogues and \
+downloads an entry to its own SD card, by asking this PC's HTTP bridge \
+(nextsync_http_bridge_start; no listener and no seated Next needed). \
+nextsync_browser_info says whether this PC is ready for it and what the \
+Next must be set to; nextsync_browser_list shows the page of twelve a Next \
+would be shown. When the bridge asks for its bearer token, the Next gets \
+it from its own Settings -> Token -> a (1.20.0): the PERSON at this PC is \
+asked on screen whether to send it - an agent is never asked and no tool \
+answers for them or returns the token; nextsync_status shows who is \
+asking.
 - app_status says what is loaded, running, connected and installed; \
 app_log_tail shows the consoles.
 Paths on the Next and inside an image use forward slashes: /games/a.nex, \
@@ -1588,6 +1608,113 @@ def build_mcp_tools(host):
     def nextsync_http_bridge_stop(args):
         msg = _ok_or_raise(host.bridge_stop(), "nextsync_http_bridge_stop")
         return {"ok": True, "message": msg}
+
+    # ---- the Unite! browser on a Next, over the HTTP bridge (9.7.83) --------
+    @tool("nextsync_browser_info",
+          "The Unite! browser that runs ON a Next (ZX Next Remote and ZX Next "
+          "Transfer 1.19.0 or later, key U): whether this PC is ready to "
+          "answer it, what the Next must be set to, the routes it asks and "
+          "how it gets the bridge's bearer token. The browser lists GetIt, "
+          "ZXDB, zxArt and the connected itch.io library on the Next's own "
+          "screen and downloads an entry to the Next's own SD card through "
+          "the HTTP bridge, with no NextSync listener and no seated Next. "
+          "Read-only.")
+    def nextsync_browser_info(args):
+        bridge = host.browser_bridge_status()
+        ready = bool(bridge.get("running") and bridge.get("catalogue_routes"))
+        return {
+            "ready": ready,
+            "why_not": "" if ready else (
+                "the HTTP bridge is not running: nextsync_http_bridge_start"
+                if not bridge.get("running")
+                else "the bridge runs without its catalogue service (see "
+                     "app_log_tail)"),
+            "bridge": bridge,
+            "on_the_next": {
+                "needs": "ZX Next Remote or ZX Next Transfer 1.19.0 or later, "
+                         "its Wi-Fi module up, on the same network as this PC",
+                "open": "U on the Home menu (ZX Next Remote), or U on a saved "
+                        "machine of the landing (ZX Next Transfer)",
+                "address": "this PC's address: Settings -> Bridge IP in the "
+                           "HTTP-bridge build, NextSync controller IP in the "
+                           "other two (ZX Next Transfer: the saved machine "
+                           "under the cursor)",
+                "port": "Settings -> Port (HTTP-bridge build) or Unite port "
+                        "(the other two) = this bridge's port %d; typed since "
+                        "1.20.0, before that only 80 or 81 or bridge_port= in "
+                        "the Next's settings file" % int(bridge.get("port") or 80),
+                "keys": "arrows or QAOP move, ENTER the detail view, D "
+                        "downloads to c:/games/<folder>/, L Latest, R Random, "
+                        "S search, U the next source, SPACE or BREAK leaves",
+            },
+            "token": {
+                "required": bool(bridge.get("token_required")),
+                "how_the_next_gets_it": (
+                    "ZX Next Remote / Transfer 1.20.0: Settings -> Token (or "
+                    "Unite token) -> a asks GET /asktoken, the one route "
+                    "answered without the token. The person at this PC is "
+                    "then asked on screen: first, if the protection is off, "
+                    "whether to turn it on (a token is made only when none "
+                    "is stored); then whether to send the token to that "
+                    "machine's address, unencrypted. Nothing is sent without "
+                    "their Yes; no answer within a minute is a No. t types "
+                    "it instead, o turns it off."),
+                "statuses": {"202": "the question is on screen: the Next asks again",
+                             "200": "the token (kept 30 s for that address)",
+                             "403": "refused, or no answer; that address is "
+                                    "then refused for a minute",
+                             "409": "another machine's question is on screen",
+                             "501": "a bridge with nobody to ask"},
+                "asking_now": (bridge.get("token_ask") or {}).get("asking"),
+                "note": "no tool answers the question or returns the token: "
+                        "it is the person's to give",
+            },
+            "routes": [
+                "GET /u/hello - OK unite-browser <protocol> <version>",
+                "GET /u/list?mode=latest|random|search&q=&page=&n=12&src= - a page of entries",
+                "GET /u/sheet?t=&page= - that page's pictures, made for the Next's screen",
+                "GET /u/item?t=&i= - one entry, as the detail view shows it",
+                "GET /u/pic?t=&i=&k= - one picture of an entry",
+                "GET /u/files?t=&i= - download the entry to this PC and list its files",
+                "GET /u/file?t=&i=&f= - one file of that download, with its CRC-32",
+                "GET /asktoken - the bearer token, asked of the person at this PC",
+            ],
+            "try_it": "nextsync_browser_list shows the page a Next would be "
+                      "shown; add &json=1 to a /u/ route for JSON from curl",
+            "documentation": "nextsync/sync/server/HTTP_BRIDGE.md: 'The "
+                             "catalogue routes' and 'GET /asktoken'",
+        }
+
+    @tool("nextsync_browser_list",
+          "The page of twelve entries a Next's Unite! browser is shown for a "
+          "question: the answer of the bridge's own GET /u/list (as with "
+          "&json=1), from the same catalogue service, so it is exactly what "
+          "the Next gets - titles, authors, sources, which entries have a "
+          "picture or offer a download, the number of pages and the result "
+          "token `t`. A result whose sources have not all answered is "
+          "`state: pending`: ask again with its `t`. The service exists once "
+          "the HTTP bridge has been started. Nothing is shown in the app's "
+          "tabs and nothing is downloaded.",
+          {"mode": param("string", "the list to ask for", default="latest",
+                         enum=["latest", "random", "search"]),
+           "query": param("string", "mode search: the text (3 characters or more)"),
+           "source": param("string", "one source alone; absent or 'unite' = "
+                           "every source, as the browser opens",
+                           enum=list(CATALOG_SOURCES)),
+           "page": param("integer", "the page, from 1", minimum=1, default=1),
+           "t": param("integer", "a result token from an earlier answer: read "
+                      "THAT result again (its next page, or a pending one)",
+                      minimum=1, maximum=65535)})
+    def nextsync_browser_list(args):
+        mode = str(args.get("mode") or "latest").strip()
+        query = str(args.get("query") or "").strip()
+        if mode == "search" and len(query) < CATALOG_MIN_QUERY and not args.get("t"):
+            raise McpToolError("the query needs at least %d characters" % CATALOG_MIN_QUERY)
+        source = str(args.get("source") or "").strip()
+        if source == "unite":
+            source = ""
+        return host.browser_list(mode, query, source, int(args.get("page") or 1),
+                                 int(args.get("t") or 0))
 
     # ---- the Nexts seated on the listener ------------------------------------
     def _roster():

@@ -40,7 +40,7 @@ from PySide6.QtWidgets import (QWidget, QLabel, QPushButton, QCheckBox,
     QTabBar, QStackedWidget, QAbstractItemView, QMenu, QApplication, QSplitter,
     QInputDialog, QMessageBox)
 
-from zxnu_http_bridge import NextSyncHttpBridge, QueueBridgeHost
+from zxnu_http_bridge import NextSyncHttpBridge, QueueBridgeHost, TokenAsk
 from zxnu_network import detect_local_ipv4
 # ColoredFileSystemModel + HostItemColors paint the Classic sync tree like
 # the other two local trees (9.7.39). Same import direction as the line
@@ -831,6 +831,131 @@ def build_nextsync_pane(
             return False
         return bool(fn())
 
+    # ---- the bridge's bearer token, asked by a machine (9.7.83) ----------
+    # ZX Next Remote's Settings -> Token asks GET /asktoken; the bridge
+    # (zxnu_http_bridge.TokenAsk) calls _token_question on ITS thread and
+    # the person answers one or two questions on screen. One TokenAsk for
+    # the app's run, like the catalogue service below: a question outlives
+    # a bridge restart.
+    class _UiPost(QtCore.QObject):
+        """Run a callable on the UI thread from the bridge's thread."""
+        job = QtCore.Signal(object)
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self.job.connect(self._run, Qt.QueuedConnection)
+
+        @QtCore.Slot(object)
+        def _run(self, fn):
+            try:
+                fn()
+            except Exception:                              # noqa: BLE001
+                logging.exception("the bridge's token question failed")
+
+    host._token_ask_ui = _UiPost(host)
+
+    def _token_now():
+        on = configuration_dictionary.get(
+            SETTING_NEXTSYNC_HTTP_TOKEN_ENABLED, "").strip().lower() in (
+                "true", "1", "yes", "on")
+        return on, (configuration_dictionary.get(
+            SETTING_NEXTSYNC_HTTP_TOKEN) or "").strip()
+
+    def _token_turn_on():
+        # "Require bearer token" on, and a token made if there is none: what
+        # ticking the Settings box does, without bouncing the bridge (the
+        # machine that asked is asking again every two seconds).
+        _on, tok = _token_now()
+        if not tok:
+            tok = generate_bridge_token()
+            configuration_dictionary[SETTING_NEXTSYNC_HTTP_TOKEN] = tok
+        configuration_dictionary[SETTING_NEXTSYNC_HTTP_TOKEN_ENABLED] = "true"
+        save_configuration_file()
+        box = getattr(host, "settings_http_token_checkbox", None)
+        if box is not None:
+            for w, set_it in ((host.settings_http_token_edit,
+                               lambda: host.settings_http_token_edit.setText(tok)),
+                              (box, lambda: box.setChecked(True))):
+                w.blockSignals(True)
+                set_it()
+                w.blockSignals(False)
+            host.settings_http_token_edit.setEnabled(True)
+            host.settings_http_token_generate_btn.setEnabled(True)
+        if host._re_bridge is not None and host._re_bridge.running:
+            host._re_bridge.set_auth_token(tok)
+            add_nextsync_log_window(ui_tr_now(
+                "NextSync HTTP bridge: bearer-token protection is ON "
+                "(requests must carry the {header} header; others get "
+                "HTTP 401)").format(header=NEXTSYNC_BRIDGE_TOKEN_HEADER))
+
+    def _token_question_ui(addr, reply):
+        add_nextsync_log_window(ui_tr_now(
+            "NextSync HTTP bridge: {ip} is asking for the bearer token - "
+            "answer the question on screen").format(ip=addr))
+
+        def _no():
+            add_nextsync_log_window(ui_tr_now(
+                "NextSync HTTP bridge: the bearer token was NOT sent to "
+                "{ip}").format(ip=addr))
+            reply(None)
+
+        def _share():
+            def _yes():
+                on, tok = _token_now()
+                if not (on and tok):
+                    _no()              # switched off while the question was up
+                    return
+                add_nextsync_log_window(ui_tr_now(
+                    "NextSync HTTP bridge: bearer token sent to {ip}, "
+                    "unencrypted").format(ip=addr))
+                reply(tok)
+            host._show_toast(
+                "Bearer token requested",
+                ui_tr_now(
+                    "Machine IP address {ip} is asking for the bearer token, "
+                    "would you like to send it over the network UNENCRYPTED?"
+                ).format(ip=addr),
+                variant="yellow", duration_ms=60000,
+                action=("Yes", _yes), cancel_label="No", on_dismiss=_no)
+
+        on, tok = _token_now()
+        if on and tok:
+            _share()
+            return
+
+        def _enable():
+            _token_turn_on()
+            _share()
+        # The first question: the protection itself. Two wordings, since a
+        # token may be stored with the box unticked - it is then kept.
+        host._show_toast(
+            "HTTP bridge bearer token",
+            # ui_tr_now on each: the i18n tripwire reads literal arguments.
+            ui_tr_now(
+                "The HTTP bridge bearer token has not been turned on to "
+                "authenticate remote clients through the HTTP bridge. Would "
+                "you like to turn on that security feature now, with the "
+                "token already stored? Every client will then need the token "
+                "(each can ask for it this way). Important note: the content "
+                "sent over the network remains unencrypted.")
+            if tok else ui_tr_now(
+                "The HTTP bridge bearer token has not been configured to "
+                "authenticate remote clients through the HTTP bridge. Would "
+                "you like to turn on that security feature now and generate "
+                "a new random token? Every client will then need the token "
+                "(each can ask for it this way). Important note: the content "
+                "sent over the network remains unencrypted."),
+            variant="yellow", duration_ms=60000,
+            action=("Yes", _enable), cancel_label="No", on_dismiss=_no)
+
+    def _token_question(addr, reply):
+        # On the bridge's thread: hand the question to the UI thread.
+        host._token_ask_ui.job.emit(lambda: _token_question_ui(addr, reply))
+
+    host._token_ask = TokenAsk(_token_question)
+    # For the tests, which answer the question without a mouse.
+    host._token_question_ui = _token_question_ui
+
     def _nextsync_http_bridge_start():
         if host._re_bridge is not None and host._re_bridge.running:
             return
@@ -883,7 +1008,8 @@ def build_nextsync_pane(
                 SETTING_NEXTSYNC_HTTP_VERBOSE, "").strip().lower()
                 in ("true", "1", "yes", "on")),
             log=lambda s: add_nextsync_log_window(str(s)),
-            browse_service=host._browse_service)
+            browse_service=host._browse_service,
+            token_ask=host._token_ask)
         ok, err = host._re_bridge.start()
         if ok:
             add_nextsync_log_window(

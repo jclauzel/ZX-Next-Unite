@@ -86,6 +86,10 @@ DEFAULT_PORT = 80          # .http's default; HTTP only (no TLS on the Next)
 # does not import the app's config).
 BRIDGE_TOKEN_HEADER = "ZXNEXTUNITE-BRIDGE-TOKEN"
 
+# The one route answered WITHOUT that header (9.7.83): a machine asks the
+# person at this PC for the token (TokenAsk below).
+TOKEN_ASK_PATH = "/asktoken"
+
 # HTTP header carrying the optional session selector (ZXNextRemote sends the
 # header rather than &session= so deep paths keep their whole 250-char query
 # budget). The query param, when both are present, wins: explicit beats
@@ -412,8 +416,11 @@ class _ConnectionLimitMiddleware:
                 close()
 
     def __call__(self, environ, start_response):
-        if str(environ.get("PATH_INFO") or "").startswith(
-                self.UNLIMITED_PREFIX):
+        path = str(environ.get("PATH_INFO") or "")
+        # TOKEN_ASK_PATH (9.7.83) the same: it is answered from this PC at
+        # once, and a machine asking for the token must not wait behind
+        # another one's long /get.
+        if path.startswith(self.UNLIMITED_PREFIX) or path == TOKEN_ASK_PATH:
             return self._wsgi_app(environ, start_response)
         self._sem.acquire()
         try:
@@ -474,6 +481,102 @@ class _BodyWatch:
                 self._done(tok)
 
 
+class TokenAsk:
+    """A machine asks the person at this PC for the bridge's bearer token
+    (9.7.83, GET TOKEN_ASK_PATH): the one request answered without it.
+
+    The answer needs a person, so nothing waits on the wire. The first
+    request from an address puts the question on screen (``question``) and
+    is answered 202; the machine asks again every couple of seconds and
+    gets 202 until the person has answered, then:
+
+      200  the token, as the body's one line        the person said Yes
+      403  refused                                  No, or no answer in time
+      409  busy                                     another address's question
+                                                    is on screen
+
+    A Yes is kept GRANT_FOR seconds for that address (an answer lost on the
+    air is asked again without a second question) and a No QUIET_FOR
+    seconds (a machine cannot nag). One question at a time.
+
+    ``question(addr, reply)`` is called from the bridge's thread, outside
+    the lock, and must not block: it shows the question and later calls
+    ``reply(token)`` once from any thread, with the token for Yes and None
+    for No. It decides everything about the token (turning the protection
+    on first, which may restart the bridge): this object is the app's, one
+    for its run, so a question outlives a bridge restart. A reply that
+    comes after ANSWER_WITHIN is ignored: the machine was told No.
+
+    Standard library only, like the rest of this module."""
+
+    ANSWER_WITHIN = 150.0     # two questions of a minute each, and a margin
+    GRANT_FOR = 30.0
+    QUIET_FOR = 60.0
+
+    def __init__(self, question, clock=time.monotonic):
+        self._question = question
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._asking = None           # (addr, until, serial)
+        self._done = {}               # addr -> (token or None, until)
+        self._serial = 0
+
+    def ask(self, addr):
+        """(HTTP status, body text) for a request from *addr*."""
+        addr = str(addr or "?")
+        start = None
+        with self._lock:
+            now = self._clock()
+            for a in [a for a, (_t, until) in self._done.items()
+                      if now >= until]:
+                del self._done[a]
+            if self._asking is not None and now >= self._asking[1]:
+                # Nobody answered: a No, and the late answer is ignored.
+                self._done[self._asking[0]] = (None, now + self.QUIET_FOR)
+                self._asking = None
+            if addr in self._done:
+                token = self._done[addr][0]
+                if token:
+                    return 200, token
+                return 403, "ERR refused at the PC"
+            if self._asking is not None:
+                if self._asking[0] == addr:
+                    return 202, "PENDING answer the question on the PC"
+                return 409, "ERR busy: another machine is asking"
+            self._serial += 1
+            start = self._serial
+            self._asking = (addr, now + self.ANSWER_WITHIN, start)
+        try:
+            self._question(addr, lambda token, _s=start: self._reply(_s, token))
+        except Exception:                                  # noqa: BLE001
+            self._reply(start, None)
+            return 403, "ERR the question could not be shown"
+        return 202, "PENDING answer the question on the PC"
+
+    def status(self):
+        """Who is asking now and who was answered lately, never the token:
+        {'asking': address or None, 'granted': [...], 'refused': [...]} (the
+        MCP server's nextsync_status shows it)."""
+        with self._lock:
+            now = self._clock()
+            live = {a: t for a, (t, until) in self._done.items() if now < until}
+            return {
+                "asking": (self._asking[0] if self._asking is not None
+                           and now < self._asking[1] else None),
+                "granted": sorted(a for a, t in live.items() if t),
+                "refused": sorted(a for a, t in live.items() if not t)}
+
+    def _reply(self, serial, token):
+        token = (token or "").strip() or None
+        with self._lock:
+            if self._asking is None or self._asking[2] != serial:
+                return                # answered already, or too late
+            addr = self._asking[0]
+            self._asking = None
+            self._done[addr] = (token, self._clock() + (
+                self.GRANT_FOR if token else self.QUIET_FOR))
+
+
 class NextSyncHttpBridge:
     """The Flask web server. Construct with a :class:`QueueBridgeHost` (or
     anything exposing ``state()`` and ``run()``), then :meth:`start` /
@@ -512,6 +615,10 @@ class NextSyncHttpBridge:
         "       Next (8 hex digits; &bare=1: just the digits).\n"
         "       501 = this listener has no crc op; 502 = this file failed\n"
         "  GET  /forceexit                  make the Next leave -listen and exit\n"
+        "  GET  /asktoken                   ask the person at this PC for the\n"
+        "       bearer token: the one route answered without it. 202 = the\n"
+        "       question is on screen, ask again; 200 = the token; 403 =\n"
+        "       refused; 409 = another machine is asking; 501 = nobody to ask\n"
         "Catalogue routes (ZX Next Remote's Unite! browser; read-only, they\n"
         "answer from this PC and need no Next connected):\n"
         "  GET  /u/hello                    OK unite-browser <protocol> <version>\n"
@@ -542,8 +649,15 @@ class NextSyncHttpBridge:
 
     def __init__(self, host_adapter, listen_host="0.0.0.0", port=DEFAULT_PORT,
                  log=None, verbose=False, connection_limit=1, auth_token=None,
-                 browse_service=None):
+                 browse_service=None, token_ask=None):
         self._adapter = host_adapter
+        # Who answers TOKEN_ASK_PATH (a TokenAsk, or anything with its
+        # ask(addr)). None = the route answers 501: a bridge with no person
+        # to ask (the tests' fakes, a script) hands its token to nobody.
+        self._token_ask = token_ask
+        # When each address was last told its token is wrong, on the
+        # console: once a minute at most (see the guard).
+        self._bad_token_at = {}
         # The catalogue service behind the /u/ routes (zxnu_browse's
         # BrowseService, or anything with its hello / query / page_json /
         # page_bytes; sheet / sheet_json / prefetch for the pictures; item
@@ -750,6 +864,14 @@ class NextSyncHttpBridge:
     def running(self):
         return self._server is not None
 
+    def set_auth_token(self, token):
+        """Change the shared secret of a RUNNING bridge (9.7.83): the guard
+        reads it at each request, so the very next one is held to it. None
+        or "" = the protection off. For the answer to a machine's ask
+        (TokenAsk), which must not bounce the server that machine is asking
+        again every two seconds."""
+        self._auth_token = (token or "").strip() or None
+
     @property
     def port(self):
         return self._port
@@ -899,10 +1021,31 @@ class NextSyncHttpBridge:
         def _require_token():          # noqa: ANN202
             if self._auth_token is None:
                 return None            # authentication disabled
+            if request.path == TOKEN_ASK_PATH:
+                return None            # the one request with no token: it
+                                       # asks the person at this PC for it
             supplied = request.headers.get(BRIDGE_TOKEN_HEADER, "")
             # Constant-time compare so a wrong token can't be timed byte by byte.
             if supplied and hmac.compare_digest(supplied, self._auth_token):
                 return None            # authorised
+            # Said on the console (9.7.83), once a minute for an address:
+            # the person at this PC sees WHO is refused and how that
+            # machine gets the token. The answer's words do not change:
+            # ZX Next Remote tells this 401 from the write guard's by them.
+            addr = str(request.remote_addr or "?")
+            now = time.monotonic()
+            # "none" and "a wrong one" are two facts: each has its minute.
+            said = (addr, bool(supplied))
+            if now - self._bad_token_at.get(said, -1e9) >= 60.0:
+                if len(self._bad_token_at) > 256:
+                    self._bad_token_at.clear()
+                self._bad_token_at[said] = now
+                self._log(
+                    f"HTTP bridge: {addr} sent "
+                    + ("a wrong bearer token" if supplied
+                       else "no bearer token")
+                    + " (401). On that machine, set this app's token, or "
+                      "let it ask for it (ZX Next Remote: Settings, Token).")
             msg = f"missing or invalid {BRIDGE_TOKEN_HEADER}"
             if (request.args.get("json") in ("1", "true", "yes")
                     or "application/json" in (request.headers.get("Accept") or "")):
@@ -1100,6 +1243,21 @@ class NextSyncHttpBridge:
         @app.route("/help")
         def _help():
             return Response(self.ROUTES_HELP, mimetype="text/plain")
+
+        # ---- the token, asked of the person at this PC (9.7.83) -------
+        @app.route(TOKEN_ASK_PATH)
+        def _asktoken():
+            if self._token_ask is None:
+                status, text = 501, "ERR this bridge has nobody to ask"
+            else:
+                status, text = self._token_ask.ask(request.remote_addr)
+            if status == 202:
+                # Asked again every two seconds while the question is up:
+                # one console line for the question, not one a poll.
+                request.environ["zxnu.trace_quiet"] = True
+            resp = Response(text + "\n", status=status, mimetype="text/plain")
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
 
         def adapter_roster():
             # getattr, not a straight call: adapters predating (or ignoring)

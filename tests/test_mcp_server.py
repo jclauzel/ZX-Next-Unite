@@ -265,6 +265,23 @@ class FakeHost:
     def bridge_stop(self):
         return True, "bridge stopped"
 
+    # ---- the Unite! browser on a Next (9.7.83)
+    bridge_status = {"running": True, "port": 8080, "flask_installed": True,
+                     "token_required": True, "token_stored": True,
+                     "catalogue_routes": True,
+                     "token_ask": {"asking": "10.0.0.7", "granted": [],
+                                   "refused": []}}
+
+    def browser_bridge_status(self):
+        return dict(self.bridge_status)
+
+    def browser_list(self, mode, query, source, page, t):
+        self.calls.append(("browser_list", mode, query, source, page, t))
+        return {"ok": True, "state": "complete", "t": t or 4660, "src": source,
+                "page": page, "pages": 3, "total": 30, "sources": {"getit": "ok"},
+                "entries": [{"i": 0, "source": "getit", "id": "570b3c",
+                             "title": "Knight Lore Next"}]}
+
     # ---- the Next
     def next_sessions(self):
         return self.roster
@@ -959,6 +976,46 @@ def test_tools():
         check("nextsync_classic_start", not is_err and s["mode"] == "always")
         is_err, _, _ = result_of(call(srv, "nextsync_http_bridge_start", {"port": 8080}))
         check("nextsync_http_bridge_start", not is_err)
+
+        # The Unite! browser on a Next, over the HTTP bridge (9.7.83).
+        is_err, text, s = result_of(call(srv, "nextsync_browser_info"))
+        check("nextsync_browser_info: ready, with the bridge's facts",
+              not is_err and s["ready"] is True and s["why_not"] == ""
+              and s["bridge"]["port"] == 8080 and s["bridge"]["catalogue_routes"], text[:120])
+        check("...it says what the Next must be set to, with this bridge's port",
+              not is_err and "8080" in s["on_the_next"]["port"]
+              and "1.19.0" in s["on_the_next"]["needs"])
+        check("...and how the token is got: asked of the person, who is asking now",
+              not is_err and s["token"]["required"] is True
+              and s["token"]["asking_now"] == "10.0.0.7"
+              and "/asktoken" in s["token"]["how_the_next_gets_it"]
+              and any(r.startswith("GET /asktoken") for r in s["routes"])
+              and any(r.startswith("GET /u/list") for r in s["routes"]))
+        check("...the token itself is nowhere in it",
+              not is_err and "token_stored" in s["bridge"]
+              and not any(k in json.dumps(s) for k in ('"token": "', "nextsync_http_token=")))
+        host.bridge_status = dict(host.bridge_status, running=False, catalogue_routes=False)
+        is_err, _, s = result_of(call(srv, "nextsync_browser_info"))
+        check("nextsync_browser_info: not ready says to start the bridge",
+              not is_err and s["ready"] is False
+              and "nextsync_http_bridge_start" in s["why_not"])
+        is_err, _, s = result_of(call(srv, "nextsync_browser_list"))
+        check("nextsync_browser_list: Latest of every source, page 1, by default",
+              not is_err and host.calls[-1] == ("browser_list", "latest", "", "", 1, 0)
+              and s["entries"][0]["title"] == "Knight Lore Next" and s["t"] == 4660)
+        is_err, _, s = result_of(call(srv, "nextsync_browser_list",
+                                      {"mode": "search", "query": " santa ", "source": "zxart",
+                                       "page": 2}))
+        check("nextsync_browser_list: a search of one source, the query trimmed",
+              not is_err and host.calls[-1] == ("browser_list", "search", "santa", "zxart", 2, 0))
+        is_err, _, s = result_of(call(srv, "nextsync_browser_list", {"source": "unite", "t": 4660}))
+        check("nextsync_browser_list: 'unite' is every source; t reads a result again",
+              not is_err and host.calls[-1] == ("browser_list", "latest", "", "", 1, 4660))
+        is_err, text, _ = result_of(call(srv, "nextsync_browser_list",
+                                         {"mode": "search", "query": "kn"}))
+        check("nextsync_browser_list: a search needs three characters", is_err, text)
+        is_err, text, _ = result_of(call(srv, "nextsync_browser_list", {"mode": "newest"}))
+        check("nextsync_browser_list: an unknown mode is refused by the schema", is_err, text)
         is_err, _, s = result_of(call(srv, "image_unload"))
         check("image_unload", not is_err and host.image == "")
 
