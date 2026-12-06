@@ -126,7 +126,46 @@ ZXNEXTUNITE-BRIDGE-TOKEN: <your token>
 
 equal to the saved value (compared in constant time). Every other request —
 header missing, or the wrong token — gets **HTTP 401** and touches nothing on
-the Next.
+the Next. The NextSync console then names the address that was refused (once
+a minute for an address) and says whether it sent no token or a wrong one.
+One request is the exception: `GET /asktoken`, below.
+
+### `GET /asktoken` — a machine asks the person at this PC for the token
+
+Since 9.7.83 a machine on the network can ask for the token instead of
+having it typed in: ZX Next Remote and ZX Next Transfer 1.20.0 do it from
+**Settings → Token → a**. This is the **only** route answered without the
+token, and it gives the token to nobody by itself: the person at the PC
+decides, on screen.
+
+* If the protection is **off** (the box unticked, or no token yet), a first
+  question offers to turn it on - generating a random token when none is
+  stored. Turning it on means every client then needs the token; each can ask
+  for it this same way. **No** ends there: the machine is refused.
+* Then: *"Machine IP address x.y.z.w is asking for the bearer token, would
+  you like to send it over the network UNENCRYPTED?"* **Yes** sends the token
+  to that address, in clear text like everything else on this bridge.
+
+Both questions are Yes / No toasts in the app's corner. A question nobody
+answers within a minute is a **No**.
+
+The request never waits for the person. The machine asks, and asks again
+every couple of seconds:
+
+| Status | Body | Meaning |
+|---|---|---|
+| `202` | `PENDING …` | the question is on screen: ask again |
+| `200` | the token, one line | the person said Yes. Kept 30 seconds for that address, so an answer lost on the air is given again without a second question |
+| `403` | `ERR refused at the PC` | No, or no answer in time. That address is then answered `403` for a minute without a new question |
+| `409` | `ERR busy: …` | another address's question is on screen (one at a time) |
+| `501` | `ERR this bridge has nobody to ask` | a bridge started without the app |
+
+```
+curl -i "http://localhost/asktoken"
+```
+
+An older ZX-Next-Unite has no such route: it answers `404`, or `401` with
+the protection on.
 
 Sending the header:
 

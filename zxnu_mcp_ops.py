@@ -706,14 +706,58 @@ def build_mcp_ops(host, *, configuration_dictionary, save_configuration_file,
                 "classic": {"running": bool(t is not None and t.is_alive()),
                             "sync_root": configuration_dictionary.get(
                                 SETTING_NEXTSYNC_EXPLORERPATH, "") or ""},
-                "http_bridge": {"running": bool(bridge is not None and bridge.running),
-                                "port": bridge.port if bridge is not None and bridge.running
-                                else int(configuration_dictionary.get(SETTING_NEXTSYNC_HTTP_PORT) or 80),
-                                "flask_installed": flask_available()},
+                "http_bridge": self._bridge_status_ui(),
             }
+
+        def _bridge_status_ui(self):
+            """The HTTP bridge as nextsync_status and nextsync_browser_info
+            show it. 9.7.83 adds what a Next's Unite! browser depends on:
+            whether the bearer token is asked, whether the catalogue routes
+            answer, and who is asking for the token (never the token)."""
+            bridge = getattr(host, "_re_bridge", None)
+            running = bool(bridge is not None and bridge.running)
+            token_on = (configuration_dictionary.get(
+                SETTING_NEXTSYNC_HTTP_TOKEN_ENABLED) or "").strip().lower() in (
+                    "true", "1", "yes", "on")
+            token = (configuration_dictionary.get(
+                SETTING_NEXTSYNC_HTTP_TOKEN) or "").strip()
+            asker = getattr(host, "_token_ask", None)
+            return {"running": running,
+                    "port": bridge.port if running
+                    else int(configuration_dictionary.get(SETTING_NEXTSYNC_HTTP_PORT) or 80),
+                    "flask_installed": flask_available(),
+                    "token_required": bool(token_on and token),
+                    "token_stored": bool(token),
+                    "catalogue_routes": bool(
+                        running and getattr(host, "_browse_service", None) is not None),
+                    "token_ask": asker.status() if asker is not None else None}
 
         def nextsync_status(self):
             return ui.call(self._nextsync_status_ui)
+
+        def browser_bridge_status(self):
+            return ui.call(self._bridge_status_ui)
+
+        def browser_list(self, mode, query, source, page, t):
+            """The page of twelve a Next's Unite! browser is shown for this
+            question: the catalogue service's own answer, the one its
+            /u/list route gives with &json=1. On the caller's thread, as
+            the bridge calls it on its own: the service asks no Qt."""
+            svc = getattr(host, "_browse_service", None)
+            if svc is None:
+                raise McpToolError(
+                    "the catalogue service is built when the HTTP bridge "
+                    "first starts: call nextsync_http_bridge_start")
+            try:
+                if source:
+                    snap = svc.query(mode, query, t=t or None, src=source)
+                else:
+                    snap = svc.query(mode, query, t=t or None)
+                return svc.page_json(snap, page, 12)
+            except McpToolError:
+                raise
+            except Exception as ex:                        # noqa: BLE001
+                raise McpToolError(str(ex) or type(ex).__name__)
 
         def set_sync_root(self, path):
             def on_ui():

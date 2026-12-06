@@ -1093,7 +1093,8 @@ class MainWindow(QMainWindow):
 
     def _show_toast(self, title: str, message: str = "", *, variant: str = "green",
                     duration_ms: int = 10000, rich: bool = False,
-                    corner: str = "bottom-right", action=None):
+                    corner: str = "bottom-right", action=None,
+                    cancel_label=None, on_dismiss=None):
         """Show a small, auto-dismissing toast anchored to a window corner
         (``corner``: "bottom-right", the default, or "bottom-left").
 
@@ -1113,6 +1114,12 @@ class MainWindow(QMainWindow):
         wearing *label* (translated) that closes the toast and then runs
         *callback* from the event loop - how an offer such as "Update now"
         is accepted (9.7.2).
+
+        A question (9.7.83, the bridge's token asked by a machine): with
+        ``cancel_label`` the dismiss button wears that word ("No") instead
+        of "Cancel", and ``on_dismiss`` runs from the event loop when the
+        toast goes WITHOUT the action - its dismiss button, or its time
+        running out - so no answer is an answer too. Never both callbacks.
         """
         # Runtime i18n chokepoint: static toast titles/bodies translate here
         # via exact catalog match (see the toasts section of zxnu_i18n).
@@ -1162,7 +1169,9 @@ class MainWindow(QMainWindow):
             btn_row.addStretch(1)
             # Beside an offer the dismiss button is a refusal, so it says so:
             # "Cancel" simply closes the toast and nothing is updated.
-            ok_btn = QPushButton(ui_tr_now("Cancel") if action else "OK")
+            ok_btn = QPushButton(
+                ui_tr_now(str(cancel_label)) if cancel_label
+                else ui_tr_now("Cancel") if action else "OK")
             ok_btn.setStyleSheet(
                 f"QPushButton {{ color: #eee; background: {btn_bg}; border: 1px solid"
                 f" {btn_border}; border-radius: 4px; padding: 4px 18px; }}"
@@ -1193,7 +1202,9 @@ class MainWindow(QMainWindow):
             timer.setSingleShot(True)
             timer.setInterval(max(500, duration_ms))
 
-            def _dismiss():
+            answered = []          # the action taken, or on_dismiss run
+
+            def _close():
                 try:
                     timer.stop()
                 except Exception:
@@ -1203,11 +1214,18 @@ class MainWindow(QMainWindow):
                 except Exception:
                     pass
 
+            def _dismiss(*_):
+                _close()
+                if on_dismiss is not None and not answered:
+                    answered.append(1)
+                    QTimer.singleShot(0, on_dismiss)
+
             timer.timeout.connect(_dismiss)
             ok_btn.clicked.connect(_dismiss)
             if act_btn is not None:
                 def _accept():
-                    _dismiss()
+                    answered.append(1)
+                    _close()
                     # After the toast is gone: the callback may open a modal
                     # dialog, and not from inside this button's click.
                     QTimer.singleShot(0, action[1])

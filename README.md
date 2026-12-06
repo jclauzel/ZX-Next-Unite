@@ -160,6 +160,11 @@ emulator launch buttons below:
   else is to set. Since 9.7.82 the Next can also ask **one source alone**
   (its **U** key walks Unite!, GetIt, ZXDB, zxArt and itch.io): itch.io by
   itself lists your whole library, what you own or made first.
+  Since 9.7.83 a Next can **ask for the bridge's bearer token** (ZX Next
+  Remote and ZX Next Transfer 1.20.0, Settings → Token → **a**): the app
+  asks you, Yes or No, whether to send it to that machine's address -
+  unencrypted, as everything on the bridge is - after first offering to
+  turn the protection on if it is off. Nothing is sent without your Yes.
 - ⭐ **MCP server (AI agents)** — Settings → *Enable MCP server* starts a
   [Model Context Protocol](https://modelcontextprotocol.io) server on this PC
   (loopback, port 2050) so an AI agent such as **Claude Code** or **Claude

@@ -3845,6 +3845,82 @@ def inspect_phase11():
         wait_until(lambda: _hits == [1], 3, "the toast's accept callback")
     check("clicking it runs the accept callback", _hits == [1], str(_hits))
 
+    # The bridge's bearer token asked by a machine (9.7.83, GET /asktoken):
+    # the questions the person answers, driven as the bridge drives them
+    # (win._token_question_ui) with the toasts' own buttons clicked.
+    _zc = sys.modules["zxnu_config"]
+    _cfgd = win._wizard._cfg          # MainWindow's configuration_dictionary
+    _tok_on, _tok = _zc.SETTING_NEXTSYNC_HTTP_TOKEN_ENABLED, _zc.SETTING_NEXTSYNC_HTTP_TOKEN
+    _tok_saved = (_cfgd.get(_tok_on), _cfgd.get(_tok))
+    _cfgd[_tok_on], _cfgd[_tok] = "false", ""
+    for _w, _set in ((win.settings_http_token_checkbox,
+                      lambda: win.settings_http_token_checkbox.setChecked(False)),
+                     (win.settings_http_token_edit,
+                      lambda: win.settings_http_token_edit.setText(""))):
+        _w.blockSignals(True)
+        _set()
+        _w.blockSignals(False)
+
+    def _ask_toast():
+        QApplication.processEvents()
+        _t = win._live_toasts[-1]
+        return (_t, {b.text(): b for b in _t.findChildren(_QPushButton)},
+                " ".join(l.text() for l in _t.findChildren(QLabel)))
+
+    _ans = []
+    win._token_question_ui("10.0.0.7", _ans.append)
+    _t1, _b, _txt = _ask_toast()
+    check("no token set up: the first question offers to turn the protection on, Yes or No",
+          set(_b) == {"Yes", "No"} and "generate a new random token" in _txt
+          and "remains unencrypted" in _txt and "10.0.0.7" not in _txt, _txt[:80])
+    _b["No"].click()
+    wait_until(lambda: _ans == [None], 3, "the No to the first question")
+    check("No to it: the machine is refused and nothing is turned on",
+          _ans == [None] and _cfgd.get(_tok_on) == "false" and not _cfgd.get(_tok)
+          and not win.settings_http_token_checkbox.isChecked(), repr(_ans))
+
+    del _ans[:]
+    win._token_question_ui("10.0.0.7", _ans.append)
+    _t1, _b, _txt = _ask_toast()
+    _b["Yes"].click()
+    wait_until(lambda: win._live_toasts[-1] is not _t1, 3, "the second question")
+    _t2, _b, _txt = _ask_toast()
+    _made = (_cfgd.get(_tok) or "")
+    check("Yes to it: the protection is on with a new 64-character token, saved and shown",
+          _cfgd.get(_tok_on) == "true" and len(_made) == 64
+          and win.settings_http_token_checkbox.isChecked()
+          and win.settings_http_token_edit.text() == _made
+          and "nextsync_http_token_enabled=true" in cfg_lines(), repr(len(_made)))
+    check("...then the second question names the machine and says UNENCRYPTED",
+          set(_b) == {"Yes", "No"} and "10.0.0.7" in _txt and "UNENCRYPTED" in _txt
+          and _ans == [], _txt[:80])
+    _b["Yes"].click()
+    wait_until(lambda: len(_ans) == 1, 3, "the Yes to the second question")
+    check("Yes to that: the machine is answered with the token", _ans == [_made],
+          repr([len(a or "") for a in _ans]))
+
+    del _ans[:]
+    win._token_question_ui("10.0.0.8", _ans.append)
+    _t3, _b, _txt = _ask_toast()
+    check("the protection on: one question only, the machine's",
+          _t3 is not _t2 and "10.0.0.8" in _txt and "UNENCRYPTED" in _txt, _txt[:80])
+    _b["No"].click()
+    wait_until(lambda: _ans == [None], 3, "the No to the second question")
+    check("No to it: refused, and the token stays as it was",
+          _ans == [None] and _cfgd.get(_tok) == _made and _cfgd.get(_tok_on) == "true",
+          repr(_ans))
+    check("the console never shows the token",
+          not any(_made in win.nextsync_log.item(i).text()
+                  for i in range(win.nextsync_log.count())))
+    # As it was, saved: the box's own handler writes the file.
+    _cfgd[_tok] = _tok_saved[1] or ""
+    win.settings_http_token_edit.setText(_tok_saved[1] or "")
+    win.settings_http_token_checkbox.setChecked(
+        str(_tok_saved[0] or "").strip().lower() in ("true", "1", "yes", "on"))
+    QApplication.processEvents()
+    if win.settings_http_token_checkbox.isChecked() is False:
+        _cfgd[_tok_on] = "false"
+
     # The stack page is the CONTAINER (explorer + mini log) since the RE
     # view grew its own log strip; the explorer widget lives inside it -
     # one level deeper since 9.7.21, which put the two on either side of a
