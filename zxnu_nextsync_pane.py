@@ -574,7 +574,8 @@ def build_nextsync_pane(
     host.nextsync_mode_tabs = QTabBar(host)
     host.nextsync_mode_tabs.setExpanding(False)
     host.nextsync_mode_tabs.addTab("💾 SD Card Utility")  # ..._SDCARD
-    host.nextsync_mode_tabs.addTab("🗂 Remote Explorer")  # ..._REMOTE
+    # "(NextSync)" since 9.7.84 (Julien): the tab says which protocol it is.
+    host.nextsync_mode_tabs.addTab("🗂 Remote Explorer (NextSync)")  # ..._REMOTE
     host.nextsync_mode_tabs.addTab(TRANSFER_SUBTAB_LEGACY_TITLE)  # ..._CLASSIC
     host.nextsync_mode_tabs.setToolTip(
         "SD Card Utility: mount an HDF/IMG disk image and move files in and out of it.\n"

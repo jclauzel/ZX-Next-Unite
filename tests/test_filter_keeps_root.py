@@ -136,6 +136,14 @@ try:
     view = QTreeView()
     view.setModel(proxy)
     model.setRootPath(HERE_FWD)
+    # Rooted AT ONCE, before the event loop runs, as the panes do (9.7.84).
+    # A view left unrooted shows the model's own root - the drive level -
+    # and Qt then calls QDir.drives() on the model's one listing thread. On
+    # a PC with empty card-reader slots that takes 19 s (measured: four
+    # slots), no folder is listed meanwhile, and every 10-second wait below
+    # ran out: six checks of this suite failed on such a PC and nowhere
+    # else.
+    rooted_at_once = root_tree_at(view, proxy, model, HERE_FWD)
 
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
@@ -147,7 +155,9 @@ try:
     def view_dir():
         return model.filePath(proxy.mapToSource(view.rootIndex()))
 
-    check("root_tree_at roots the view",
+    check("root_tree_at roots the view, before its folder has been listed",
+          rooted_at_once and view_dir() == HERE_FWD, view_dir())
+    check("...and again once it has",
           root_tree_at(view, proxy, model, HERE_FWD)
           and view_dir() == HERE_FWD, view_dir())
 
@@ -301,6 +311,61 @@ try:
           view_dir() == EMPTY and all_names(view.rootIndex()) == [".."],
           f"{view_dir()} rows={all_names(view.rootIndex())}")
     proxy.setFilterWildcard("")
+
+    # ── the drive level is never listed (9.7.84) ─────────────────────────
+    # setRootPath("") roots a QFileSystemModel at "My Computer": Qt then
+    # calls QDir.drives() on the model's listing thread, which on a PC with
+    # empty card-reader slots holds it for 19 s with every pane empty. The
+    # panes started there and bounced through it at each Refresh.
+    print()
+    print("== a pane's model is never given the empty root path ==")
+    import glob
+    import re
+    from zxnu_workers import local_model_idle_root, rescan_local_dir
+
+    check("the idle root is a real folder",
+          bool(local_model_idle_root()) and os.path.isdir(local_model_idle_root()),
+          repr(local_model_idle_root()))
+    root_tree_at(view, proxy, model, HERE_FWD)
+    went = []
+    model.rootPathChanged.connect(went.append)
+    with open(os.path.join(HERE, "late.txt"), "w") as f:
+        f.write("x")
+    rescan_local_dir(model, HERE_FWD)
+    check("a rescan ends on the folder it was asked for",
+          model.rootPath() == HERE_FWD, repr(model.rootPath()))
+    check("...having left it for another REAL folder, not the drive level",
+          len(went) == 2 and all(went) and went[0] != HERE_FWD
+          and os.path.isdir(went[0]) and went[1] == HERE_FWD, str(went))
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and "late.txt" not in src_names(HERE_FWD):
+        QCoreApplication.processEvents()
+        time.sleep(0.01)
+    check("...and the folder is read again: a file made since is listed",
+          "late.txt" in src_names(HERE_FWD), str(src_names(HERE_FWD)))
+    check("...with the view still on it", view_dir() == HERE_FWD, view_dir())
+    del went[:]
+    top = QDir.rootPath()
+    rescan_local_dir(model, top)
+    check("rescanning the system root itself goes through another folder too",
+          len(went) == 2 and all(went) and went[0] != went[1]
+          and QDir(went[1]) == QDir(top), str(went))
+    del went[:]
+    rescan_local_dir(model, "")
+    check("an empty path is rescanned as the system root, never as ''",
+          all(went) and QDir(model.rootPath()) == QDir(top),
+          f"{went} -> {model.rootPath()!r}")
+    # The source: no module hands a model "" (or a value that may be "").
+    handed = []
+    for path in sorted(glob.glob(os.path.join(REPO, "zxnu_*.py"))):
+        with open(path, encoding="utf-8") as f:
+            for n, line in enumerate(f, 1):
+                if line.lstrip().startswith("#"):
+                    continue           # the comments that say why not
+                if re.search(r"""setRootPath\([^)#]*(?:""|'')""", line):
+                    handed.append(f"{os.path.basename(path)}:{n}")
+    check("no module calls setRootPath with an empty path (source)",
+          not handed, str(handed))
 finally:
     shutil.rmtree(ROOT, ignore_errors=True)
 

@@ -35,7 +35,7 @@ from zxnu_config import (IGNOREFILE, MAX_PAYLOAD, PORT, SYNCPOINT,
                          qlnextremote_exe_foreign_banner, qlnr_job_flavor,
                          qlnr_wire_to_qdos, zxnextremote_nex_banner)
 from PySide6.QtCore import (
-    QEvent, QItemSelection, QItemSelectionModel, QObject, QPoint, QRect,
+    QDir, QEvent, QItemSelection, QItemSelectionModel, QObject, QPoint, QRect,
     QRunnable, QSize, QSortFilterProxyModel, QTimer, Qt, Signal, Slot,
     QRegularExpression,
 )
@@ -877,6 +877,40 @@ def root_tree_at(view, proxy, source_model, path, column=0):
         return False
     view.setRootIndex(ix)
     return True
+
+
+# ---- a local pane's QFileSystemModel never lists the drive level (9.7.84) ----
+# ``setRootPath("")`` roots a QFileSystemModel at "My Computer", and Qt then
+# calls QDir.drives() on the model's one listing thread. On Windows that
+# probes every drive letter, and a card reader with no card in a slot answers
+# in about five seconds A SLOT: on a PC with a four-slot reader QDir.drives()
+# was measured at 18.8 s. Until it returns the thread lists nothing else, so
+# the pane shows an empty folder - at start (the Remote Explorer rooted its
+# model at "") and after every Refresh (both local panes bounced through "").
+# No pane ever shows that level: root_tree_at refuses an empty path and the
+# drive box asks GetLogicalDrives. So the model is never given "".
+
+def local_model_idle_root():
+    """The root path for a local pane's QFileSystemModel that browses no
+    folder yet: the system's root folder (C:/ here), never ""."""
+    return QDir.rootPath()
+
+
+def rescan_local_dir(source_model, path):
+    """Make *source_model* (a QFileSystemModel) read *path* from disk again,
+    for a pane's Refresh.
+
+    QFileSystemModel has no "reload": it re-lists a folder only when that
+    folder becomes the root path after having stopped being it (leaving a
+    root path marks it unread). So the root path is moved away and back -
+    to another real folder, never to "" (see above): the system root, or
+    the home folder when *path* is that root itself."""
+    here = QDir.cleanPath(path or "")
+    away = QDir.rootPath()
+    if not here or QDir(here) == QDir(away):
+        away = QDir.homePath()
+    source_model.setRootPath(away)
+    source_model.setRootPath(here or QDir.rootPath())
 
 
 def tree_row_on_screen(view, index):
@@ -6259,10 +6293,14 @@ def run_remote_listen_server(sig, cmd_queue, stop_event, port=2048,
                 sig.error.emit(f"Remote explorer server error: {ex}")
             return
         srv.settimeout(1.0)
-        # '.sync5 -listen' is interpolated, never translated: it is a command
-        # the user must type on the Next exactly as shown.
-        log(ui_tr_now("Remote explorer: waiting for {command} on port {port}…")
-            .format(command="'.sync5 -L' (-l or -listen)", port=port))
+        # '.sync5' is interpolated, never translated: it is a command the
+        # user must type on the Next exactly as shown. A plain .sync5 is the
+        # listener since the dot's 5.9.19 (-L, -l and -listen still work, and
+        # are no longer spelled out here: 9.7.84), and ZX / QL Next Remote
+        # dial the same port.
+        log(ui_tr_now("Remote explorer: waiting for {command} or a ZX/QL Next "
+                      "Remote on port {port} to connect")
+            .format(command="'.sync5'", port=port))
 
         # ---- the multi-Next roster (option B) --------------------------
         # One session thread per connected Next (_re_session), a shared

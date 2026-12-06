@@ -1308,8 +1308,8 @@ CATALOGS = {
             "Explorador remoto: el Next se desconectó (BREAK / Bye); reiniciando el servidor de escucha. Ejecuta {command} en tu Next para reconectar.",
         "Remote explorer: the Next disconnected (BREAK / Bye). Press 'Start Remote Explorer NextSync server' to accept a new connection.":
             "Explorador remoto: el Next se desconectó (BREAK / Bye). Pulsa 'Start Remote Explorer NextSync server' para aceptar una nueva conexión.",
-        "Remote explorer: waiting for {command} on port {port}…":
-            "Explorador remoto: esperando {command} en el puerto {port}…",
+        "Remote explorer: waiting for {command} or a ZX/QL Next Remote on port {port} to connect":
+            "Explorador remoto: esperando a que {command} o un ZX/QL Next Remote se conecte en el puerto {port}",
         "Renamed: {old} -> {new}":
             "Renombrado: {old} -> {new}",
         "Running on host:":
@@ -3022,8 +3022,8 @@ CATALOGS = {
             "Explorador remoto: o Next desligou-se (BREAK / Bye); a reiniciar o servidor de escuta. Executa {command} no teu Next para voltar a ligar.",
         "Remote explorer: the Next disconnected (BREAK / Bye). Press 'Start Remote Explorer NextSync server' to accept a new connection.":
             "Explorador remoto: o Next desligou-se (BREAK / Bye). Prime 'Start Remote Explorer NextSync server' para aceitar uma nova ligação.",
-        "Remote explorer: waiting for {command} on port {port}…":
-            "Explorador remoto: à espera de {command} na porta {port}…",
+        "Remote explorer: waiting for {command} or a ZX/QL Next Remote on port {port} to connect":
+            "Explorador remoto: à espera de que {command} ou um ZX/QL Next Remote se ligue na porta {port}",
         "Renamed: {old} -> {new}":
             "Renomeado: {old} -> {new}",
         "Running on host:":
@@ -4732,8 +4732,8 @@ CATALOGS = {
             "Eksplorator zdalny: Next się rozłączył (BREAK / Bye) — ponowne uruchamianie serwera nasłuchu; uruchom {command} na Next, aby połączyć ponownie.",
         "Remote explorer: the Next disconnected (BREAK / Bye). Press 'Start Remote Explorer NextSync server' to accept a new connection.":
             "Eksplorator zdalny: Next się rozłączył (BREAK / Bye). Naciśnij 'Start Remote Explorer NextSync server', aby przyjąć nowe połączenie.",
-        "Remote explorer: waiting for {command} on port {port}…":
-            "Eksplorator zdalny: oczekiwanie na {command} na porcie {port}…",
+        "Remote explorer: waiting for {command} or a ZX/QL Next Remote on port {port} to connect":
+            "Eksplorator zdalny: oczekiwanie na połączenie {command} lub ZX/QL Next Remote na porcie {port}",
         "Renamed: {old} -> {new}":
             "Zmieniono nazwę: {old} -> {new}",
         "Running on host:":
@@ -6444,8 +6444,8 @@ CATALOGS = {
             "Удалённый проводник: Next отключился (BREAK / Bye) — перезапуск сервера прослушивания; выполните {command} на Next для повторного подключения.",
         "Remote explorer: the Next disconnected (BREAK / Bye). Press 'Start Remote Explorer NextSync server' to accept a new connection.":
             "Удалённый проводник: Next отключился (BREAK / Bye). Нажмите 'Start Remote Explorer NextSync server', чтобы принять новое подключение.",
-        "Remote explorer: waiting for {command} on port {port}…":
-            "Удалённый проводник: ожидание {command} на порту {port}…",
+        "Remote explorer: waiting for {command} or a ZX/QL Next Remote on port {port} to connect":
+            "Удалённый проводник: ожидание подключения {command} или ZX/QL Next Remote на порту {port}",
         "Renamed: {old} -> {new}":
             "Переименовано: {old} -> {new}",
         "Running on host:":
@@ -8152,8 +8152,8 @@ CATALOGS = {
             "Vzdálený průzkumník: Next se odpojil (BREAK / Bye) — restartuji naslouchací server; pro opětovné připojení spusťte na Nextu {command}.",
         "Remote explorer: the Next disconnected (BREAK / Bye). Press 'Start Remote Explorer NextSync server' to accept a new connection.":
             "Vzdálený průzkumník: Next se odpojil (BREAK / Bye). Stiskněte 'Start Remote Explorer NextSync server' pro přijetí nového spojení.",
-        "Remote explorer: waiting for {command} on port {port}…":
-            "Vzdálený průzkumník: čekání na {command} na portu {port}…",
+        "Remote explorer: waiting for {command} or a ZX/QL Next Remote on port {port} to connect":
+            "Vzdálený průzkumník: čekání na připojení {command} nebo ZX/QL Next Remote na portu {port}",
         "Renamed: {old} -> {new}":
             "Přejmenováno: {old} -> {new}",
         "Running on host:":
@@ -9869,8 +9869,8 @@ CATALOGS = {
             "Explorateur distant : le Next s'est déconnecté (BREAK / Bye) — redémarrage du serveur d'écoute ; exécutez {command} sur votre Next pour vous reconnecter.",
         "Remote explorer: the Next disconnected (BREAK / Bye). Press 'Start Remote Explorer NextSync server' to accept a new connection.":
             "Explorateur distant : le Next s'est déconnecté (BREAK / Bye). Appuyez sur 'Start Remote Explorer NextSync server' pour accepter une nouvelle connexion.",
-        "Remote explorer: waiting for {command} on port {port}…":
-            "Explorateur distant : en attente de {command} sur le port {port}…",
+        "Remote explorer: waiting for {command} or a ZX/QL Next Remote on port {port} to connect":
+            "Explorateur distant : en attente de la connexion de {command} ou d'un ZX/QL Next Remote sur le port {port}",
         "Renamed: {old} -> {new}":
             "Renommé : {old} -> {new}",
         "Running on host:":
