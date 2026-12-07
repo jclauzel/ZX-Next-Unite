@@ -764,7 +764,12 @@ def build_mcp_ops(host, *, configuration_dictionary, save_configuration_file,
 
         def set_sync_root(self, path):
             def on_ui():
-                norm = (path or "").replace("\\", "/").rstrip("/")
+                asked = (path or "").replace("\\", "/")
+                # "/" itself is a folder (the filesystem root on Linux and
+                # macOS): stripped to "" it was answered "not a folder",
+                # where the rule below has the true reason (9.7.85's first
+                # CI run, both legs).
+                norm = asked.rstrip("/") or ("/" if asked.startswith("/") else "")
                 if len(norm) == 2 and norm[1] == ":":
                     norm += "/"         # a bare "C:" is drive-relative
                 if not norm or not os.path.isdir(norm):
