@@ -1205,8 +1205,8 @@ def build_nextsync_pane(
         # The widget reports the folder its LOCAL pane is now browsing
         # (9.7.62), the twin of _re_on_remote_cwd_changed below for the
         # Next pane: persisted at once, so the next build reopens on it.
-        # The sync root is NOT touched here - browsing never moves it
-        # (9.7.22); SETTING_NEXTSYNC_EXPLORERPATH is written by
+        # The sync root is not written here: it follows the same folder,
+        # but SETTING_NEXTSYNC_EXPLORERPATH is written by
         # _re_on_sync_root_changed alone. The widget reports only a CHANGE
         # and never during its own restore, so a build rewrites nothing.
         try:
@@ -1218,15 +1218,68 @@ def build_nextsync_pane(
                               "local folder")
 
     def _re_on_sync_root_changed(root):
-        # The widget reports the user picked (or changed) the local sync root.
+        # The widget reports the local sync root: the folder its local pane
+        # is showing, which the sync root FOLLOWS (there is no 'Set current
+        # folder as new sync root folder' button any more). Persisted at
+        # once, exactly as a click on that button was - unless it is the
+        # very value already on record: the widget also reports the root it
+        # opens on, and a build must not rewrite hdfg.cfg on every launch.
+        # (A first run's default is on record with its trailing "/", so
+        # this report IS what writes it to disk.) Quiet: the file log only,
+        # never the console, never a toast.
         host._re_sync_root = (root or "").strip()
-        if host._re_sync_root:
+        if host._re_sync_root and str(configuration_dictionary.get(
+                SETTING_NEXTSYNC_EXPLORERPATH) or "") != host._re_sync_root:
             try:
                 configuration_dictionary[SETTING_NEXTSYNC_EXPLORERPATH] = host._re_sync_root
                 save_configuration_file()
+                logging.info("NextSync: the sync root follows the Remote "
+                             f"Explorer's local pane: {host._re_sync_root}")
             except Exception:
                 pass
         _re_update_start_button()
+
+    def _re_adopt_sync_root():
+        """The Remote Explorer's sync root, ADOPTED SILENTLY when none is
+        set - and "" only when no folder at all can be one.
+
+        Every guard that used to refuse without a sync root ("Set a sync
+        root folder first…", "Please select a sync root first…", "Define a
+        sync root folder first…") asks here before it refuses, so a user
+        who has never heard of a sync root is never sent to look for one
+        (Julien: "I don't want to annoy the user with that sync root folder
+        the first time he uses the app since he likely doesn't know what
+        that is"). In order: the folder the local pane is showing; the
+        saved root, when this pane has not been built yet; the default one
+        (default_nextsync_sync_root: the folder the app was started from,
+        else its data folder), which the pane is then moved to. No question,
+        no toast, no console line. What is left for the callers to report
+        is the real error: nothing here is a folder that can be used."""
+        if getattr(host, "_re_sync_root", ""):
+            return host._re_sync_root
+
+        def _spelled(path):
+            return (normalize_history_folder(path)
+                    or str(path).replace("\\", "/").rstrip("/"))
+
+        widget = getattr(host, "_re_widget", None)
+        if widget is not None:
+            shown = widget.sync_root()      # the pane's folder, when usable
+            if shown:
+                _re_on_sync_root_changed(shown)
+        else:
+            saved = str(configuration_dictionary.get(
+                SETTING_NEXTSYNC_EXPLORERPATH) or "").strip()
+            if saved and os.path.isdir(saved):
+                _re_on_sync_root_changed(_spelled(saved))
+        if not getattr(host, "_re_sync_root", ""):
+            root = default_nextsync_sync_root()
+            if root and widget is not None:
+                widget.set_local_dir(root)  # the pane goes there, the root follows
+            if root and not getattr(host, "_re_sync_root", ""):
+                _re_on_sync_root_changed(_spelled(root))
+        return getattr(host, "_re_sync_root", "") or ""
+    host._re_adopt_sync_root = _re_adopt_sync_root
 
     def _re_on_local_history_changed(raw):
         # The Remote Explorer's sync-root box reports its remembered list
@@ -1595,6 +1648,17 @@ def build_nextsync_pane(
             return host._re_widget
         start_dir = configuration_dictionary.get(SETTING_NEXTSYNC_EXPLORERPATH) or None
         local_dir = configuration_dictionary.get(SETTING_NEXTSYNC_RE_LOCAL_DIR) or None
+        # Neither the saved sync root nor the folder the pane was last in
+        # is there any more (both are usually filled or repaired when the
+        # cfg loads - _fill_default_nextsync_root - but this widget is built
+        # lazily, and a folder can go in between): open on the default sync
+        # root rather than on nothing, so the pane - and with it the sync
+        # root, which follows the pane - starts somewhere sensible without
+        # a word to the user.
+        if not ((start_dir and os.path.isdir(start_dir))
+                or (local_dir and os.path.isdir(
+                    normalize_history_folder(local_dir) or ""))):
+            start_dir = default_nextsync_sync_root() or start_dir
         local_hist = configuration_dictionary.get(
             SETTING_NEXTSYNC_EXPLORERPATH_HISTORY) or ""
         remote_cwd = configuration_dictionary.get(SETTING_NEXTSYNC_REMOTE_CWD) or None
@@ -1856,8 +1920,8 @@ def build_nextsync_pane(
         host.nextsync_log_stack.addWidget(container)
         _re_mini_sync_mode()
         _re_apply_item_colors()          # tint to the user's configured colours
-        # Sync the cached sync root with whatever the widget restored (a saved
-        # path enables Start; first run leaves it disabled).
+        # Sync the cached sync root with the folder the widget opened on (it
+        # is the sync root, and enables Start - on a first run too).
         host._re_sync_root = widget.sync_root() or ""
         widget.set_idle_status_provider(_re_idle_status)
         widget.set_idle_details_provider(_re_idle_details)
@@ -2082,13 +2146,14 @@ def build_nextsync_pane(
     def _nextsync_start_listen_server():
         if host._re_running:
             return
-        # A sync root must be chosen first (the button is normally disabled
-        # without one; this guards direct/programmatic calls).
-        if not getattr(host, "_re_sync_root", ""):
+        # A sync root is needed - and is never asked for: it is the folder
+        # the left local pane shows, adopted here when a direct/programmatic
+        # call arrives before one is on record. Only a real failure is left
+        # to report: no folder at all can be used.
+        if not _re_adopt_sync_root():
             add_nextsync_log_window(ui_tr_now(
                 "Set a sync root folder first: navigate to the folder in the "
-                "left local file explorer and press 'Set current folder as "
-                "new sync root folder'."))
+                "left local file explorer."))
             return
         # Can't run the listen server while a normal sync is in progress —
         # both servers bind port 2048. Cancel with a clear advisory.
@@ -2624,8 +2689,7 @@ def build_nextsync_pane(
                 add_nextsync_log_window(
                     ui_tr_now(
                         "Remote explorer: navigate to a folder in the left file "
-                        "explorer, press 'Set current folder as new sync root "
-                        "folder', click 'Start Remote Explorer NextSync server', "
+                        "explorer, click 'Start Remote Explorer NextSync server', "
                         "then run {command} on your Next.").format(
                             command="'.sync5'"))
         else:

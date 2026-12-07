@@ -54,7 +54,8 @@ from PySide6.QtCore import (QEvent, QItemSelectionModel, QMimeData,
                             QModelIndex, QPoint, QPointF, Qt, QTimer, QUrl)
 from PySide6.QtGui import QColor, QDropEvent, QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+from PySide6.QtWidgets import (QApplication, QDialog, QMessageBox,
+                               QPushButton)
 
 import zxnu_config
 from zxnu_config import TREE_FONT_MIN_PT
@@ -127,9 +128,13 @@ class FakeMsg:
     # delivers to the widget during a real modal confirm (a roster change,
     # a disconnect, a relisten).
     while_open = None
+    # Every question()'s title: what proves that a move of the local pane
+    # asks NOTHING now that the sync root follows it.
+    questions = []
 
     @classmethod
     def question(cls, *a, **k):
+        cls.questions.append(a[1] if len(a) > 1 else "")
         hook, cls.while_open = cls.while_open, None
         if hook is not None:
             hook()
@@ -2246,80 +2251,212 @@ def test_cancel_and_disconnect_mid_op():
           and logged(calls, "stopped the running operation"))
 
 
+def _syncroot_buttons(w):
+    """Every push button of the widget that reads like the removed 'Set
+    current folder as new sync root folder' offer."""
+    return [b for b in w.findChildren(QPushButton)
+            if "sync root" in b.text().lower()]
+
+
 def test_sync_root_and_local_pane():
+    """THE SYNC ROOT FOLLOWS THE LOCAL PANE.
+
+    There used to be a green 'Set current folder as new sync root folder'
+    button, shown while the pane was browsing another folder than the sync
+    root, and a "Set this folder as the new sync root?" question behind it.
+    Julien: "I'd like that button to disappear and we set automatically for
+    the user the sync root folder to the root folder he is in. This is to
+    simplify the UX experience."
+
+    So: no such button, and every way of moving the pane - a double-click,
+    the ".." row, Up, the path box, a remembered pick, the public
+    set_local_dir (the host's drive switcher, MCP) - makes that folder the
+    sync root. The host is told once per CHANGE and nothing is ever asked.
+    """
     root = tdir("sr_root")
     sub = os.path.join(root, "deeper")
     os.makedirs(sub, exist_ok=True)
+    f_root, f_sub = root.replace("\\", "/"), sub.replace("\\", "/")
+    app = QApplication.instance()
     w, calls = make_widget(local_start_dir=root)
-    check("syncroot button hidden at the root",
-          not w.local_set_syncroot_button.isVisible())
-    w._set_local_dir(sub, commit=False)
-    check("browsing elsewhere offers the button",
-          w.local_set_syncroot_button.isVisibleTo(w)
-          and w.sync_root() == root.replace("\\", "/"))
-    FakeMsg.answer = QMessageBox.Yes
-    calls["sync_root"].clear()
-    w._on_set_syncroot_clicked()
-    check("button commits the browsed folder",
-          w.sync_root() == sub.replace("\\", "/")
-          and calls["sync_root"] == [sub.replace("\\", "/")]
-          and not w.local_set_syncroot_button.isVisibleTo(w))
+    FakeMsg.questions.clear()
 
+    def moved(what, folder):
+        app.processEvents()               # the box update is deferred
+        check(f"{what}: the pane is there and the sync root followed",
+              w._browse_dir() == folder and w.sync_root() == folder,
+              f"{w._browse_dir()} / {w.sync_root()}")
+        check(f"{what}: the host was told once, of that folder",
+              calls["sync_root"] == [folder], str(calls["sync_root"]))
+        check(f"{what}: the box shows it",
+              w.local_path_edit.text() == folder, w.local_path_edit.text())
+        check(f"{what}: no such button exists", _syncroot_buttons(w) == []
+              and not hasattr(w, "local_set_syncroot_button"))
+        calls["sync_root"].clear()
+
+    moved("the start folder", f_root)
+
+    w._local_double_clicked(w._view_ix(sub))
+    moved("a double-click on a folder", f_sub)
+
+    w._local_up()
+    moved("Up", f_root)
+
+    w.local_path_edit.setText(sub)
+    w._on_path_edit()
+    moved("a path typed in the box", f_sub)
+
+    w.set_local_dir(root)
+    moved("the public set_local_dir", f_root)
+
+    # ---- what must stay silent -------------------------------------------
+    w._local_refresh()
+    w._set_local_dir(root)
+    w.set_local_dir(f_root)
+    app.processEvents()
+    check("a refresh or a re-root onto the same folder tells the host nothing",
+          calls["sync_root"] == [] and w.sync_root() == f_root,
+          str(calls["sync_root"]))
+    w.set_local_dir(f_root + "/")         # the same folder, spelled otherwise
+    check("...whatever its spelling (a trailing slash is not another folder)",
+          calls["sync_root"] == [] and w.sync_root() == f_root,
+          str(calls["sync_root"]))
+    w.set_local_dir(f_root)
+    app.processEvents()
     w.local_path_edit.setText(os.path.join(TMP, "no-such-dir"))
     w._on_path_edit()
-    check("typing a bogus path restores the box",
-          w.local_path_edit.text() == sub.replace("\\", "/"))
-    # 9.7.22: typing BROWSES there and raises the offer - it no longer
-    # commits on its own. Reported: the offer "showed the first time and
-    # then never again" for anyone who navigates by typing, because after
-    # a typed commit the browsed folder IS the sync root, so there was
-    # nothing left to offer. The box keeps showing the committed root.
-    w.local_path_edit.setText(root)
-    w._on_path_edit()
-    check("typing a real path browses there without committing",
-          w._browse_dir() == root.replace("\\", "/")
-          and w.sync_root() == sub.replace("\\", "/"),
-          f"{w._browse_dir()} / {w.sync_root()}")
-    check("...and raises the sync-root offer",
-          w.local_set_syncroot_button.isVisibleTo(w))
-    QApplication.instance().processEvents()   # the box update is deferred
-    # 9.7.23: the box shows the folder the pane is BROWSING, not the
-    # committed sync root. It used to flip back a beat after every move,
-    # which reads as the app undoing your choice (reported twice); what
-    # the sync root is shows in the offer button instead.
-    check("...and the box shows where the pane now IS",
-          w.local_path_edit.text() == root.replace("\\", "/"),
-          w.local_path_edit.text())
-    w._commit_sync_root(root)     # back to a known state for what follows
-
-    w.set_local_dir(sub)
-    check("public set_local_dir browses without committing",
-          w._browse_dir() == sub.replace("\\", "/")
-          and w.sync_root() == root.replace("\\", "/"))
+    app.processEvents()
+    check("typing a bogus path restores the box and moves nothing",
+          w.local_path_edit.text() == f_root and w.sync_root() == f_root
+          and calls["sync_root"] == [], w.local_path_edit.text())
     w.set_local_dir(os.path.join(TMP, "no-such-dir"))
     check("set_local_dir ignores a missing folder",
-          w._browse_dir() == sub.replace("\\", "/"))
-    w._local_up()
-    check("local Up browses to the parent",
-          w._browse_dir() == root.replace("\\", "/"))
-    w._local_refresh()
-    check("local refresh keeps the folder",
-          w._browse_dir() == root.replace("\\", "/"))
+          w._browse_dir() == f_root and w.sync_root() == f_root
+          and calls["sync_root"] == [])
+
+    # ---- a folder that goes away under the pane: the last usable root ----
+    doomed = tdir("sr_doomed")
+    f_doomed = doomed.replace("\\", "/")
+    w.set_local_dir(doomed)
+    calls["sync_root"].clear()
+    shutil.rmtree(doomed, ignore_errors=True)
+    w._follow_sync_root()
+    check("a folder deleted under the pane keeps the last usable sync root",
+          w.sync_root() == f_doomed and calls["sync_root"] == [],
+          f"{w.sync_root()} {calls['sync_root']}")
+    w.set_local_dir(root)
+
+    check("not one question was asked along the way",
+          FakeMsg.questions == [], str(FakeMsg.questions))
+    check("no log line nags about the sync root",
+          not any("sync root" in str(line).lower() for line in calls["log"]),
+          str([line for line in calls["log"] if "sync root" in str(line).lower()]))
+    check("...and no toast", calls["toasts"] == [], str(calls["toasts"]))
+
+    # ---- the source: the offer and its handler are gone for good ----------
+    src = open(rex.__file__, encoding="utf-8").read()
+    check("the widget's source has no offer button, handler or pulse left",
+          "local_set_syncroot_button" not in src
+          and "_on_set_syncroot_clicked" not in src
+          and "_update_set_syncroot_button" not in src
+          and "_syncroot_pulse" not in src
+          and "Set this folder as the new sync root?" not in src)
+    w.deleteLater()
+
+
+def test_sync_root_empty_configuration():
+    """A FIRST RUN ASKS NOTHING: no sync root saved, none wanted from the user.
+
+    Julien: "when the app starts and in the .cfg file there are no set value
+    we can set the sync root folder as the current path of the application
+    or whatever is selected in the [path box] at that time. I don't want to
+    annoy the user with that sync root folder the first time he uses the
+    app since he likely doesn't know what that is (and the button is now
+    gone)."
+
+    The widget half: whatever folder the pane opens on IS the sync root,
+    the host is told once, and nothing is asked, logged or toasted. (The
+    host half - which folder it hands in when the cfg holds none - is
+    test_default_sync_root.py's.)"""
+    app = QApplication.instance()
+
+    def same(a, b):
+        return (os.path.normcase((a or "").replace("\\", "/").rstrip("/"))
+                == os.path.normcase((b or "").replace("\\", "/").rstrip("/")))
+
+    def quiet(what, w, calls):
+        app.processEvents()
+        check(f"{what}: the sync root is the folder the pane shows",
+              bool(w.sync_root()) and same(w.sync_root(), w._browse_dir()),
+              f"{w.sync_root()!r} / {w._browse_dir()!r}")
+        check(f"{what}: the host was told once",
+              len(calls["sync_root"]) == 1
+              and same(calls["sync_root"][0], w._browse_dir()),
+              str(calls["sync_root"]))
+        check(f"{what}: the box shows it",
+              same(w.local_path_edit.text(), w._browse_dir()),
+              w.local_path_edit.text())
+        check(f"{what}: nothing was asked, logged or toasted",
+              FakeMsg.questions == [] and calls["toasts"] == []
+              and not any("sync root" in str(line).lower()
+                          for line in calls["log"]),
+              f"{FakeMsg.questions} {calls['toasts']} {calls['log']}")
+        check(f"{what}: nothing was written at build (no history, no folder report)",
+              calls["local_history"] == [] and calls["local_dir"] == [],
+              f"{calls['local_history']} {calls['local_dir']}")
+        check(f"{what}: no such button", _syncroot_buttons(w) == [])
+
+    # ---- nothing saved at all: the pane's own fallback, the home folder ---
+    FakeMsg.questions.clear()
+    w, calls = make_widget(local_start_dir=None, local_browse_dir=None)
+    quiet("empty configuration", w, calls)
+    check("empty configuration: the pane opened on the home folder",
+          same(w._browse_dir(), rex.QDir.homePath()), w._browse_dir())
+    w.deleteLater()
+
+    # ---- the host hands in its default (the folder the app started from) --
+    start = tdir("empty_cfg_start")
+    FakeMsg.questions.clear()
+    w, calls = make_widget(local_start_dir=start, local_browse_dir=None)
+    quiet("a default sync root", w, calls)
+    check("a default sync root: the pane is on it",
+          same(w._browse_dir(), start), w._browse_dir())
+    w.deleteLater()
+
+    # ---- a saved sync root that is gone: the folder the pane was last in --
+    last = tdir("empty_cfg_last")
+    FakeMsg.questions.clear()
+    w, calls = make_widget(
+        local_start_dir=os.path.join(TMP, "empty-cfg-gone-root"),
+        local_browse_dir=last)
+    quiet("a vanished sync root", w, calls)
+    check("a vanished sync root: the pane is on the folder it was last in",
+          same(w._browse_dir(), last), w._browse_dir())
+    w.deleteLater()
+
+    # ---- both gone: home again, still without a word ----------------------
+    FakeMsg.questions.clear()
+    w, calls = make_widget(
+        local_start_dir=os.path.join(TMP, "empty-cfg-gone-root"),
+        local_browse_dir=os.path.join(TMP, "empty-cfg-gone-browse"))
+    quiet("everything saved is gone", w, calls)
+    w.deleteLater()
 
 
 def test_sync_root_history():
     """The sync-root box remembers where it has been (9.7.22).
 
-    Same widget as the SD Card tab's local path box, but wired the other way:
-    this one never offers 'Remember this folder' (the box already shows a
-    deliberate choice, and a second remember verb beside the pulsing 'Set
-    current folder as new sync root folder' button would be ambiguous), and
-    its list is handed in and reported back rather than read from the cfg -
-    this widget is built lazily, long after load_configuration_file has run.
+    Same widget as the SD Card tab's local path box, and since the sync root
+    follows the pane the same RULE too: a path typed or picked in the box is
+    remembered, plain navigation is not (a list of every folder walked
+    through is no list at all), and the menu's 'Remember this folder' is the
+    way in for the folder the pane is sitting in. Its list is handed in and
+    reported back rather than read from the cfg - this widget is built
+    lazily, long after load_configuration_file has run.
 
-    The load-bearing half is what must stay SILENT: plain navigation, and a
-    startup commit of a root that is already at the top of the list. Without
-    that, the widget would rewrite hdfg.cfg at build time on every launch.
+    The load-bearing half is what must stay SILENT: plain navigation, and
+    the build itself. Without that, the widget would rewrite hdfg.cfg at
+    build time on every launch, or on every double-click.
     """
     root = tdir("hist_root")
     sub = os.path.join(root, "deeper")
@@ -2334,25 +2471,31 @@ def test_sync_root_history():
            for i in range(w.local_path_edit.count())] == [fwd, "C:/gone"],
           [w.local_path_edit.itemText(i)
            for i in range(w.local_path_edit.count())])
-    check("the box still shows the committed sync root",
+    check("the box still shows the sync root",
           w.local_path_edit.text() == fwd, w.local_path_edit.text())
-    check("a startup commit of an already-remembered root writes nothing",
+    check("the build writes nothing to the list",
           calls["local_history"] == [], calls["local_history"])
+    w0, calls0 = make_widget(local_start_dir=root)        # an EMPTY list
+    check("...not even a first root into an empty list",
+          w0.local_path_edit.count() == 0 and calls0["local_history"] == [],
+          f"{w0.local_path_edit.count()} {calls0['local_history']}")
+    w0.deleteLater()
 
-    # ---- browsing is not committing, and never remembers ------------------
+    # ---- navigation moves the sync root, and never remembers --------------
     before = w.local_path_edit.count()
-    w._set_local_dir(sub, commit=False)
+    w._set_local_dir(sub)
     w._local_up()
     w.set_local_dir(other)
     check("navigation adds no history entry",
           w.local_path_edit.count() == before and calls["local_history"] == [],
           f"{before} -> {w.local_path_edit.count()} {calls['local_history']}")
+    check("...while the sync root followed it",
+          w.sync_root() == other.replace("\\", "/"), w.sync_root())
 
-    # ---- the 'Set current folder' button DOES remember --------------------
-    FakeMsg.answer = QMessageBox.Yes
-    w._set_local_dir(sub, commit=False)
-    w._on_set_syncroot_clicked()
-    check("committing a new folder remembers it at the top",
+    # ---- a path typed in the box DOES remember ----------------------------
+    w.local_path_edit.setText(sub)
+    w._on_path_edit()
+    check("a typed folder is remembered at the top",
           w.local_path_edit.itemText(0) == sub.replace("\\", "/"),
           w.local_path_edit.itemText(0))
     check("...and reported the whole list for the cfg",
@@ -2360,9 +2503,21 @@ def test_sync_root_history():
           and calls["local_history"][-1].startswith(sub.replace("\\", "/") + "|"),
           calls["local_history"][-1:])
     n = len(calls["local_history"])
-    w._commit_sync_root(sub)
-    check("re-committing the same root reports nothing",
+    w.local_path_edit.setText(sub)
+    w._on_path_edit()
+    check("typing the same folder again reports nothing",
           len(calls["local_history"]) == n, calls["local_history"][n:])
+
+    # ---- 'Remember this folder' is the way in for a folder walked to ------
+    w.set_local_dir(other)
+    check("the box offers 'Remember this folder', as the SD Card tab's does",
+          w.local_path_edit.offer_remember is True)
+    w.local_path_edit.rememberRequested.emit()
+    check("...and it puts the folder the pane is in at the top of the list",
+          w.local_path_edit.itemText(0) == other.replace("\\", "/")
+          and len(calls["local_history"]) == n + 1,
+          f"{w.local_path_edit.itemText(0)} {calls['local_history'][n:]}")
+    w.set_local_dir(sub)
 
     # ---- a typed path that does not exist is never remembered ------------
     before = w.local_path_edit.count()
@@ -2382,7 +2537,7 @@ def test_sync_root_history():
               f"{w.sync_root()!r} vs {root_before!r}")
 
     # ---- the X forgets a row and moves nothing ---------------------------
-    w._commit_sync_root(root)
+    w.set_local_dir(root)
     root_before, browse_before = w.sync_root(), w._browse_dir()
     w.local_path_edit.setText(fwd)
     check("the clear button is live while the box names a remembered root",
@@ -2401,32 +2556,28 @@ def test_sync_root_history():
 
     # ---- the row layout ---------------------------------------------------
     row = w.local_path_row_container.layout()
-    check("path row = box | clear | set-sync-root",
+    check("path row = box | clear, and nothing else",
           row.indexOf(w.local_path_edit) == 0
           and row.indexOf(w.local_path_clear) == 1
-          and row.indexOf(w.local_set_syncroot_button) == 2,
+          and row.count() == 2,
           f"{row.indexOf(w.local_path_edit)}/"
-          f"{row.indexOf(w.local_path_clear)}/"
-          f"{row.indexOf(w.local_set_syncroot_button)}")
-    check("this box never offers 'Remember this folder'",
-          w.local_path_edit.offer_remember is False)
+          f"{row.indexOf(w.local_path_clear)}/{row.count()}")
     w.deleteLater()
 
 
-def test_sync_root_offer_repeats():
-    """The offer comes back EVERY time, however you moved (9.7.22).
+def test_sync_root_follows_typing_and_picks():
+    """A typed path and a remembered pick move the pane AND the sync root,
+    every time (it was test_sync_root_offer_repeats while the button lived).
 
-    Reported: "it showed the first time, after that it didn't show anymore" -
-    from a user who navigates by typing paths into the box rather than
-    double-clicking the tree. Two causes, both fixed here and both pinned:
-
-    * typing used to COMMIT the path on the spot, so the browsed folder was
-      the sync root and there was nothing left to offer;
-    * once the sync root was in the remembered list, restoring the box inside
-      the editingFinished handler left QComboBox's own Return handling to
-      match that text against a row and emit `activated` - a phantom dropdown
-      pick that navigated straight back. That is why the FIRST typed path
-      worked (the list was still empty) and later ones did not.
+    Its history is why it is pinned separately. Reported in 9.7.22: "it
+    showed the first time, after that it didn't show anymore" - once a path
+    was in the remembered list, restoring the box inside the editingFinished
+    handler left QComboBox's own Return handling to match that text against
+    a row and emit `activated`, a phantom dropdown pick that navigated
+    straight BACK. That is why the FIRST typed path worked (the list was
+    still empty) and later ones did not. With the sync root following the
+    pane, the same phantom would now also put the sync root back - so the
+    second and third typed paths are the ones that count here.
     """
     root = tdir("offer_root")
     alpha = tdir("offer_alpha")
@@ -2434,8 +2585,7 @@ def test_sync_root_offer_repeats():
     fwd = {p: p.replace("\\", "/") for p in (root, alpha, beta)}
     w, calls = make_widget(local_start_dir=root)
     app = QApplication.instance()
-    btn = w.local_set_syncroot_button
-    FakeMsg.answer = QMessageBox.Yes
+    FakeMsg.questions.clear()
 
     def typed(path):
         """What pressing Enter in the box does."""
@@ -2443,42 +2593,40 @@ def test_sync_root_offer_repeats():
         w._on_path_edit()
         app.processEvents()          # the box restore is deferred one turn
 
-    # ---- typing offers, every time ------------------------------------
+    # ---- typing moves both, every time --------------------------------
     typed(alpha)
-    check("1st typed path browses and offers",
-          w._browse_dir() == fwd[alpha] and w.sync_root() == fwd[root]
-          and btn.isVisibleTo(w), f"{w._browse_dir()} / {w.sync_root()}")
-    w._on_set_syncroot_clicked()
-    check("accepting it commits and takes the offer away",
-          w.sync_root() == fwd[alpha] and not btn.isVisibleTo(w))
+    check("1st typed path: the pane and the sync root are there",
+          w._browse_dir() == fwd[alpha] and w.sync_root() == fwd[alpha],
+          f"{w._browse_dir()} / {w.sync_root()}")
 
     # THE regression: with alpha now in the remembered list, this used to be
-    # swallowed by the phantom pick and the offer never came back.
+    # swallowed by the phantom pick, which navigated straight back.
     typed(beta)
-    check("2nd typed path offers too, with the root now in the list",
-          w._browse_dir() == fwd[beta] and w.sync_root() == fwd[alpha]
-          and btn.isVisibleTo(w), f"{w._browse_dir()} / {w.sync_root()}")
+    check("2nd typed path too, with the first now in the list",
+          w._browse_dir() == fwd[beta] and w.sync_root() == fwd[beta],
+          f"{w._browse_dir()} / {w.sync_root()}")
     typed(root)
-    check("3rd typed path offers as well",
-          w._browse_dir() == fwd[root] and w.sync_root() == fwd[alpha]
-          and btn.isVisibleTo(w), f"{w._browse_dir()} / {w.sync_root()}")
+    check("3rd typed path as well",
+          w._browse_dir() == fwd[root] and w.sync_root() == fwd[root],
+          f"{w._browse_dir()} / {w.sync_root()}")
+    check("the host was told of each of the three, in order",
+          calls["sync_root"] == [fwd[root], fwd[alpha], fwd[beta], fwd[root]],
+          str(calls["sync_root"]))
 
     # ---- a remembered pick behaves exactly like typing -----------------
-    w._on_set_syncroot_clicked()          # root is the sync root now
-    app.processEvents()
     idx = w.local_path_edit.history_index(fwd[alpha])
-    check("the earlier sync root is remembered", idx >= 0, str(idx))
+    check("the earlier typed folder is remembered", idx >= 0, str(idx))
     if idx >= 0:
         w.local_path_edit._popup_shown_at = 0.0     # a deliberate pick
         w.local_path_edit._pick_armed = True        # ...from the popup
         w.local_path_edit.activated.emit(idx)
         app.processEvents()
-        check("picking a remembered folder browses and offers, not commits",
-              w._browse_dir() == fwd[alpha] and w.sync_root() == fwd[root]
-              and btn.isVisibleTo(w), f"{w._browse_dir()} / {w.sync_root()}")
+        check("picking a remembered folder moves the pane and the sync root",
+              w._browse_dir() == fwd[alpha] and w.sync_root() == fwd[alpha],
+              f"{w._browse_dir()} / {w.sync_root()}")
 
-    # Picking where you already ARE is how you get back after browsing off.
-    w._set_local_dir(beta, commit=False)
+    # Picking a folder after walking off through the tree works the same.
+    w._set_local_dir(beta)
     app.processEvents()
     idx = w.local_path_edit.history_index(fwd[root])
     if idx >= 0:
@@ -2486,9 +2634,10 @@ def test_sync_root_offer_repeats():
         w.local_path_edit._pick_armed = True
         w.local_path_edit.activated.emit(idx)
         app.processEvents()
-        check("picking the CURRENT sync root browses back to it",
-              w._browse_dir() == fwd[root] and not btn.isVisibleTo(w),
+        check("picking another remembered folder goes there, root included",
+              w._browse_dir() == fwd[root] and w.sync_root() == fwd[root],
               f"{w._browse_dir()} / {w.sync_root()}")
+    check("nothing was asked", FakeMsg.questions == [], str(FakeMsg.questions))
 
     # ---- and a path that has gone changes nothing ----------------------
     before = (w._browse_dir(), w.sync_root())
@@ -2512,8 +2661,8 @@ def test_box_follows_the_pane():
       the popup itself;
     * the box then flipped back to the previous path a beat after every move,
       because it was being restored to the committed sync root on the reasoning
-      that it is the sync-root display. It is a path box: it follows the pane,
-      and the offer button is what says the sync root is elsewhere.
+      that it is the sync-root display. It is a path box: it follows the pane
+      (and since the sync root follows the pane too, it shows that as well).
     """
     root = tdir("follow_root")
     alpha = tdir("follow_alpha")
@@ -2522,7 +2671,6 @@ def test_box_follows_the_pane():
     w, calls = make_widget(local_start_dir=root,
                            local_history=fwd[alpha] + "|" + fwd[beta])
     app = QApplication.instance()
-    btn = w.local_set_syncroot_button
     combo = w.local_path_edit
 
     def settle():
@@ -2541,8 +2689,8 @@ def test_box_follows_the_pane():
     check("a pick moves the pane and the box together",
           w._browse_dir() == fwd[alpha] and combo.text() == fwd[alpha],
           f"{w._browse_dir()} / {combo.text()}")
-    check("...and the offer says the sync root is elsewhere",
-          btn.isVisibleTo(w) and w.sync_root() == fwd[root])
+    check("...and the sync root with them",
+          w.sync_root() == fwd[alpha], w.sync_root())
     # THE regression: nothing may put the previous path back afterwards.
     for _ in range(4):
         settle()
@@ -2553,24 +2701,18 @@ def test_box_follows_the_pane():
     # ---- an UNARMED activated is the focus-out echo: it must do nothing ---
     combo.activated.emit(combo.history_index(fwd[beta]))
     settle()
-    check("a focus-out echo does not move the pane",
-          w._browse_dir() == fwd[alpha] and combo.text() == fwd[alpha],
-          f"{w._browse_dir()} / {combo.text()}")
+    check("a focus-out echo does not move the pane, nor the sync root",
+          w._browse_dir() == fwd[alpha] and combo.text() == fwd[alpha]
+          and w.sync_root() == fwd[alpha],
+          f"{w._browse_dir()} / {combo.text()} / {w.sync_root()}")
 
     # ---- tree navigation keeps the box in step too ------------------------
-    w._set_local_dir(beta, commit=False)
+    w._set_local_dir(beta)
     settle()
-    check("browsing the tree updates the box as well",
-          w._browse_dir() == fwd[beta] and combo.text() == fwd[beta],
-          f"{w._browse_dir()} / {combo.text()}")
-
-    # ---- committing keeps it, and takes the offer away --------------------
-    FakeMsg.answer = QMessageBox.Yes
-    w._on_set_syncroot_clicked()
-    settle()
-    check("accepting the offer keeps the box and hides the button",
-          combo.text() == fwd[beta] and w.sync_root() == fwd[beta]
-          and not btn.isVisibleTo(w), f"{combo.text()} / {w.sync_root()}")
+    check("browsing the tree updates the box as well, and the sync root",
+          w._browse_dir() == fwd[beta] and combo.text() == fwd[beta]
+          and w.sync_root() == fwd[beta],
+          f"{w._browse_dir()} / {combo.text()} / {w.sync_root()}")
 
     # ---- a path that names nothing puts back where we are -----------------
     combo.setText(os.path.join(TMP, "follow-no-such-dir"))
@@ -2590,9 +2732,17 @@ def test_local_dir_remembered():
     never moves the sync root (9.7.22), and nothing persisted the browsed
     folder itself, so every restart put the pane back on the root. The
     widget now hands the browsed folder to the host on every CHANGE
-    (on_local_dir_changed) and takes it back at build (local_browse_dir),
-    restored UNCOMMITTED on top of the sync root: the pane, the box and the
-    offer button all come back as they were left.
+    (on_local_dir_changed) and takes it back at build (local_browse_dir).
+
+    Since the sync root FOLLOWS the pane, the two are one folder at every
+    close, so the pane comes back where it was left simply by opening on
+    the sync root. What the build does with a cfg that still holds TWO
+    folders (written before the follow: a root the user confirmed, and one
+    merely browsed) is the conservative thing, pinned first below: the
+    saved sync root wins, because opening on the browsed folder would make
+    it the sync root - the folder a Classic sync sends - with no action of
+    the user's at all. The remembered folder is the fallback for a saved
+    root that is gone.
     """
     root = tdir("ldir_root")
     alpha = tdir("ldir_alpha")
@@ -2609,76 +2759,88 @@ def test_local_dir_remembered():
         return (os.path.normcase((a or "").rstrip("/\\"))
                 == os.path.normcase((b or "").rstrip("/\\")))
 
-    # ---- the reported case: root committed, alpha browsed, restart ------
+    # ---- an older cfg: root confirmed, alpha merely browsed, restart -----
     w, calls = make_widget(local_start_dir=root, local_browse_dir=alpha)
     settle()
-    check("the pane opens on the folder it was browsing, not the sync root",
-          same(w._browse_dir(), f[alpha]), w._browse_dir())
-    check("...the sync root is still the committed one",
+    check("the pane opens on the saved sync root, not the folder merely browsed",
+          same(w._browse_dir(), f[root]), w._browse_dir())
+    check("...the sync root is still the one the user confirmed",
           same(w.sync_root(), f[root]), w.sync_root())
-    check("...the box shows the browsed folder",
-          same(w.local_path_edit.text(), f[alpha]), w.local_path_edit.text())
-    check("...and the offer button is up, as it was when the app closed",
-          w.local_set_syncroot_button.isVisibleTo(w))
+    check("...the box shows it",
+          same(w.local_path_edit.text(), f[root]), w.local_path_edit.text())
     check("the host was told of the sync root once, as before",
           calls["sync_root"] == [f[root]], str(calls["sync_root"]))
     check("...and of NO local-folder change at build (nothing to rewrite)",
           calls["local_dir"] == [], str(calls["local_dir"]))
 
     # ---- navigation reports every CHANGE, once ---------------------------
-    w._set_local_dir(beta, commit=False)
+    w._set_local_dir(beta)
     settle()
     check("browsing to another folder reports it",
           len(calls["local_dir"]) == 1
           and same(calls["local_dir"][0], f[beta]), str(calls["local_dir"]))
+    check("...as the sync root too: one folder, both hooks",
+          calls["sync_root"] == [f[root], f[beta]]
+          and same(w.sync_root(), f[beta]), str(calls["sync_root"]))
     w._local_refresh()
-    w._set_local_dir(beta, commit=False)
+    w._set_local_dir(beta)
     settle()
     check("...a refresh or a re-root onto the same folder reports nothing",
-          len(calls["local_dir"]) == 1, str(calls["local_dir"]))
+          len(calls["local_dir"]) == 1 and len(calls["sync_root"]) == 2,
+          f"{calls['local_dir']} {calls['sync_root']}")
     w._local_up()
     settle()
     check("...Up reports the parent",
           len(calls["local_dir"]) == 2
-          and same(calls["local_dir"][1], os.path.dirname(f[beta])),
+          and same(calls["local_dir"][1], os.path.dirname(f[beta]))
+          and same(w.sync_root(), os.path.dirname(f[beta])),
           str(calls["local_dir"]))
-    w._set_local_dir(alpha, commit=True)
+    w._set_local_dir(alpha)
     settle()
-    check("...and a COMMIT reports the folder too (the pane is there)",
+    check("...and so does every later move (the pane is there, the root with it)",
           len(calls["local_dir"]) == 3
           and same(calls["local_dir"][2], f[alpha])
           and same(w.sync_root(), f[alpha]), str(calls["local_dir"]))
     check("the reported spelling is the cfg's: forward slashes, no trailing slash",
           all("\\" not in p and not p.endswith("/")
-              for p in calls["local_dir"]), str(calls["local_dir"]))
+              for p in calls["local_dir"] + calls["sync_root"]),
+          f"{calls['local_dir']} {calls['sync_root']}")
 
     # ---- a remembered folder that is gone: the sync root, nothing reported
     w, calls = make_widget(local_start_dir=root, local_browse_dir=gone)
     settle()
     check("a vanished browsed folder leaves the pane on the sync root",
-          same(w._browse_dir(), f[root])
-          and not w.local_set_syncroot_button.isVisibleTo(w),
+          same(w._browse_dir(), f[root]) and same(w.sync_root(), f[root]),
           w._browse_dir())
     check("...and reports nothing", calls["local_dir"] == [],
           str(calls["local_dir"]))
 
-    # ---- the browsed folder IS the sync root: no offer, nothing reported -
+    # ---- the browsed folder IS the sync root: nothing reported -----------
     w, calls = make_widget(local_start_dir=root,
                            local_browse_dir=f[root] + "/")
     settle()
-    check("the sync root itself remembered shows no offer",
+    check("the sync root itself remembered changes nothing",
           same(w._browse_dir(), f[root])
-          and not w.local_set_syncroot_button.isVisibleTo(w)
+          and calls["sync_root"] == [f[root]]
           and calls["local_dir"] == [],
           f"{w._browse_dir()} {calls['local_dir']}")
 
-    # ---- no sync root at all: the browsed folder still comes back -------
+    # ---- no sync root at all: the browsed folder comes back, AS the root -
     w, calls = make_widget(local_start_dir=None, local_browse_dir=beta)
     settle()
-    check("with no sync root the pane still opens on the browsed folder",
-          same(w._browse_dir(), f[beta]) and w.sync_root() == ""
-          and calls["local_dir"] == [],
-          f"{w._browse_dir()} {w.sync_root()!r} {calls['local_dir']}")
+    check("with no sync root the pane opens on the folder it was last in",
+          same(w._browse_dir(), f[beta]) and calls["local_dir"] == [],
+          f"{w._browse_dir()} {calls['local_dir']}")
+    check("...and that folder is the sync root, with nothing asked",
+          same(w.sync_root(), f[beta]) and calls["sync_root"] == [f[beta]],
+          f"{w.sync_root()!r} {calls['sync_root']}")
+
+    # ---- a saved sync root that is gone: the same fallback ---------------
+    w, calls = make_widget(local_start_dir=gone, local_browse_dir=alpha)
+    settle()
+    check("a vanished sync root falls back to the folder the pane was last in",
+          same(w._browse_dir(), f[alpha]) and same(w.sync_root(), f[alpha]),
+          f"{w._browse_dir()} {w.sync_root()!r}")
 
     # ---- the pane hands it in and out: pinned at the source -------------
     pane_src = open(os.path.join(os.path.dirname(rex.__file__),
@@ -4028,15 +4190,18 @@ def test_local_drive_combo():
           and widgets[i_combo - 1].text() == "Refresh",
           _bar_order_detail(w))
 
-    # Picking a drive navigates; it must NOT commit a new sync root.
-    before_root = w._sync_root
+    # Picking a drive is a move of the pane like any other: the sync root
+    # follows it (there is no 'Set current folder…' button to press), and
+    # it keeps the root's slash - a bare "C:" is a per-drive RELATIVE path.
     drive = os.path.splitdrive(os.path.abspath(root))[0]
     ix = combo.findText(drive + os.sep) if drive else -1
     if ix >= 0:
         combo.setCurrentIndex(ix)
         w._on_local_drive_picked()
-        check("picking a drive browses it without touching the sync root",
-              w._sync_root == before_root, repr(w._sync_root))
+        check("picking a drive moves the pane there and the sync root follows",
+              w._sync_root.lower() == (drive + "/").lower()
+              and calls["sync_root"][-1:] == [w._sync_root],
+              f"{w._sync_root!r} {calls['sync_root'][-1:]}")
 
     # Navigating any other way keeps the combo honest.
     w.set_local_dir(root)
@@ -4144,7 +4309,7 @@ def test_local_selection_on_screen():
           sorted(fwd(p) for p in w._selected_local_paths())
           == sorted([fwd(sub), fwd(top)]),
           str(w._selected_local_paths()))
-    w._set_local_dir(sub, commit=False)
+    w._set_local_dir(sub)
     QApplication.processEvents()
     still = sorted(fwd(w._path_of(ix))
                    for ix in w.local_view.selectionModel().selectedRows(0))
@@ -4155,7 +4320,7 @@ def test_local_selection_on_screen():
     select_local(w, inner)
     check("...and names the visible file inside it",
           [fwd(p) for p in w._selected_local_paths()] == [fwd(inner)])
-    w._set_local_dir(root, commit=False)       # Up: sub is collapsed again
+    w._set_local_dir(root)                     # Up: sub is collapsed again
     QApplication.processEvents()
     check("premise: the inner file is still selected after going up",
           any(fwd(w._path_of(ix)) == fwd(inner)
@@ -5461,8 +5626,9 @@ def main():
         test_paste_from_another_next()
         test_cancel_and_disconnect_mid_op()
         test_sync_root_and_local_pane()
+        test_sync_root_empty_configuration()
         test_sync_root_history()
-        test_sync_root_offer_repeats()
+        test_sync_root_follows_typing_and_picks()
         test_box_follows_the_pane()
         test_local_dir_remembered()
         test_modified_column_local_time()

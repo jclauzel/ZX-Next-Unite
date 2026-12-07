@@ -2765,8 +2765,13 @@ def inspect_phase6():
           and _it.foreground().color().name() == "#ff0000",
           f"{_it.text()!r} {_it.foreground().color().name()}")
     check("RE-autostart default off", not ac.isChecked())
-    # Ticking it WITHOUT a sync root must refuse: the box reverts to off
-    # (with a toast advising to set one) and nothing lands in the cfg.
+    # Ticking it WITHOUT a sync root used to refuse (the box reverted, with
+    # a toast advising to set one). A sync root is never asked for any
+    # more - it follows the Remote Explorer's local pane, and Julien: "I
+    # don't want to annoy the user with that sync root folder the first
+    # time he uses the app" - so the tick ADOPTS one without a word
+    # (host._re_adopt_sync_root) and sticks. Only when no folder at all can
+    # be used is it still refused, visibly: the real error stays honest.
     # Since 9.7.52 a run with none saved gets the start folder as its
     # default sync root, so "none" is this check's own premise, set up here
     # (both places the toggle reads) and put back afterwards.
@@ -2779,19 +2784,53 @@ def inspect_phase6():
           repr(_cfgd.get(_zc.SETTING_NEXTSYNC_EXPLORERPATH)))
     _saved_root_cfg = _cfgd.get(_zc.SETTING_NEXTSYNC_EXPLORERPATH, "")
     _saved_root_re = getattr(win, "_re_sync_root", "")
-    _cfgd[_zc.SETTING_NEXTSYNC_EXPLORERPATH] = ""
-    win._re_sync_root = ""
+    _tick_toasts = []
+    _real_toast = win._show_toast
+    _real_adopt = win._re_adopt_sync_root
+    win._show_toast = lambda title, message="", **kw: _tick_toasts.append(
+        (title, message))
     try:
+        # The real error first: no folder at all can be a sync root.
+        _cfgd[_zc.SETTING_NEXTSYNC_EXPLORERPATH] = ""
+        win._re_sync_root = ""
+        win._re_adopt_sync_root = lambda: ""
         ac.setChecked(True)
         QCoreApplication.processEvents()
-        check("RE-autostart tick without a sync root reverts to off",
+        check("RE-autostart tick with NO usable folder reverts to off",
               not ac.isChecked())
-        check("...and is not persisted",
+        check("...is not persisted",
               not any(l.startswith("nextsync_re_autostart=true")
                       for l in cfg_lines()),
               str([l for l in cfg_lines()
                    if l.startswith("nextsync_re_autostart")]))
+        check("...and says why, visibly", len(_tick_toasts) == 1,
+              repr(_tick_toasts))
+        # Then the first-run case: none on record, one is adopted silently.
+        win._re_adopt_sync_root = _real_adopt
+        _tick_toasts.clear()
+        _cfgd[_zc.SETTING_NEXTSYNC_EXPLORERPATH] = ""
+        win._re_sync_root = ""
+        ac.setChecked(True)
+        QCoreApplication.processEvents()
+        check("RE-autostart tick without a sync root adopts one and sticks",
+              ac.isChecked())
+        check("...a real folder, on record for the listener and in the cfg",
+              os.path.isdir(win._re_sync_root or "")
+              and os.path.isdir(
+                  _cfgd.get(_zc.SETTING_NEXTSYNC_EXPLORERPATH) or ""),
+              f"{win._re_sync_root!r} "
+              f"{_cfgd.get(_zc.SETTING_NEXTSYNC_EXPLORERPATH)!r}")
+        check("...without a word to the user", _tick_toasts == [],
+              repr(_tick_toasts))
+        check("...and persists",
+              "nextsync_re_autostart=true" in cfg_lines(),
+              str([l for l in cfg_lines()
+                   if l.startswith("nextsync_re_autostart")]))
+        ac.setChecked(False)
+        QCoreApplication.processEvents()
     finally:
+        win._show_toast = _real_toast
+        win._re_adopt_sync_root = _real_adopt
         _cfgd[_zc.SETTING_NEXTSYNC_EXPLORERPATH] = _saved_root_cfg
         win._re_sync_root = _saved_root_re
     # With a sync root on record the tick sticks and persists.
@@ -4066,28 +4105,52 @@ def inspect_phase11():
     # 9.7.62: browsing the LOCAL pane persists the folder it shows, so the
     # next build reopens on it (reported: the app closed with the pane on
     # one folder and reopened on the sync root). Drive the real widget and
-    # read the real cfg; the sync root must not move, since browsing
-    # never commits (9.7.22). Last in the phase on purpose: the offer
-    # button this raises widens the local pane's floor, which the split
-    # checks above measure.
+    # read the real cfg. THE SYNC ROOT FOLLOWS: there is no 'Set current
+    # folder as new sync root folder' button any more (Julien: "we set
+    # automatically for the user the sync root folder to the root folder
+    # he is in"), so the same move is on record as the sync root too -
+    # in the host, in the cfg, with nothing asked and nothing said.
     _ldir = os.path.join(SCRATCH, "re_local_dir_11")
     os.makedirs(_ldir, exist_ok=True)
+    _fwd_ldir = _ldir.replace("\\", "/")
     _root_before = [ln for ln in cfg_lines()
                     if ln.startswith("nextsync_explorerpath=")]
-    re_widget._set_local_dir(_ldir, commit=False)
-    QCoreApplication.processEvents()
-    _want_ldir = "nextsync_re_local_dir=" + _ldir.replace("\\", "/")
-    check("browsing the local pane persists the folder to hdfg.cfg",
-          wait_until(lambda: _want_ldir in cfg_lines(), 5,
-                     "the browsed local folder to reach the cfg"),
-          _want_ldir + " | " + str([ln for ln in cfg_lines()
-                                   if ln.startswith("nextsync_re_local")]))
-    check("...and leaves the sync root alone",
-          [ln for ln in cfg_lines()
-           if ln.startswith("nextsync_explorerpath=")] == _root_before,
-          str(_root_before))
-    check("...with the offer button up, since the two now differ",
-          re_widget.local_set_syncroot_button.isVisibleTo(re_widget))
+    _log_before = win.nextsync_log.count()
+    _nav_toasts = []
+    _real_toast = win._show_toast
+    win._show_toast = lambda title, message="", **kw: _nav_toasts.append(
+        (title, message))
+    try:
+        re_widget._set_local_dir(_ldir)
+        QCoreApplication.processEvents()
+        _want_ldir = "nextsync_re_local_dir=" + _fwd_ldir
+        check("browsing the local pane persists the folder to hdfg.cfg",
+              wait_until(lambda: _want_ldir in cfg_lines(), 5,
+                         "the browsed local folder to reach the cfg"),
+              _want_ldir + " | " + str([ln for ln in cfg_lines()
+                                       if ln.startswith("nextsync_re_local")]))
+        _want_root = "nextsync_explorerpath=" + _fwd_ldir
+        check("...and the sync root follows it into hdfg.cfg",
+              wait_until(lambda: _want_root in cfg_lines(), 5,
+                         "the followed sync root to reach the cfg")
+              and [_want_root] != _root_before,
+              _want_root + " | " + str([ln for ln in cfg_lines()
+                                       if ln.startswith("nextsync_explorerpath=")]))
+        check("...the host's sync root is the folder the pane shows",
+              win._re_sync_root == _fwd_ldir
+              and re_widget.sync_root() == _fwd_ldir,
+              f"{win._re_sync_root!r} {re_widget.sync_root()!r}")
+        check("...with no 'Set current folder as new sync root folder' button",
+              not hasattr(re_widget, "local_set_syncroot_button")
+              and not any("sync root" in b.text().lower()
+                          for b in re_widget.findChildren(_QPushButton)))
+        check("...no toast, and not one line on the NextSync console",
+              _nav_toasts == [] and win.nextsync_log.count() == _log_before,
+              f"{_nav_toasts} {win.nextsync_log.count() - _log_before}")
+        check("...and the Start button still ready",
+              win.nextsync_re_start_button.isEnabled())
+    finally:
+        win._show_toast = _real_toast
     app.quit()
 
 
@@ -6141,11 +6204,18 @@ def inspect_phase17():
     check("the Classic sync-root box shows it",
           win.nextsync_file_explorer_path.text() == got,
           repr(win.nextsync_file_explorer_path.text()))
+    # THE EMPTY-CONFIGURATION START ASKS NOTHING AND SAYS NOTHING. Julien:
+    # "I don't want to annoy the user with that sync root folder the first
+    # time he uses the app since he likely doesn't know what that is (and
+    # the button is now gone)". The console used to announce the default
+    # and name the 'Set current folder as new sync root folder' button.
+    _boxes = []
+    _box_sweep = _arm_msgbox_autoclose(_boxes)
     _log = [win.nextsync_log.item(i).text()
             for i in range(win.nextsync_log.count())]
-    check("the NextSync console says what was chosen and how to change it",
-          any(got in ln and "Set current folder as new sync root folder" in ln
-              for ln in _log), repr(_log[:5]))
+    check("the NextSync console does not speak of the sync root on a first run",
+          not any("sync root" in ln.lower() for ln in _log),
+          repr([ln for ln in _log if "sync root" in ln.lower()]))
     # The SD Card pane's "Start NextSync Remote Explorer" from a session
     # that has not opened the Remote Explorer view yet - the first-run
     # state. It used to test host._re_sync_root BEFORE opening the view,
@@ -6177,6 +6247,26 @@ def inspect_phase17():
     check("the Remote Explorer takes it as its sync root",
           rew is not None and _same(rew.sync_root(), START17),
           repr(rew.sync_root() if rew is not None else None))
+    # No sync root in the configuration -> after the pane is built the sync
+    # root IS the folder the pane shows, and nobody was asked anything.
+    QCoreApplication.processEvents()
+    check("...which is the folder its local pane opened on",
+          rew is not None and _same(rew._browse_dir(), rew.sync_root())
+          and _same(win._re_sync_root, rew._browse_dir()),
+          repr((rew._browse_dir() if rew is not None else None,
+                getattr(win, "_re_sync_root", None))))
+    check("...with no 'Set current folder as new sync root folder' button",
+          rew is not None and not hasattr(rew, "local_set_syncroot_button"))
+    _box_sweep.stop()
+    check("...no dialog asked for anything", _boxes == [], repr(_boxes))
+    check("...no toast spoke of a sync root",
+          not any("sync root" in (str(t[0]) + str(t[1])).lower()
+                  for t in toasts), repr(toasts))
+    _log = [win.nextsync_log.item(i).text()
+            for i in range(win.nextsync_log.count())]
+    check("...and the console still has not a line about it",
+          not any("sync root" in ln.lower() for ln in _log),
+          repr([ln for ln in _log if "sync root" in ln.lower()]))
     check("its Start button is enabled straight away (the point of 9.7.52)",
           win.nextsync_re_start_button.isEnabled(),
           repr(win.nextsync_re_start_button.text()))

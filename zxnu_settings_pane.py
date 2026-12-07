@@ -3297,11 +3297,15 @@ def build_settings_pane(
         on = host.settings_re_autostart_checkbox.isChecked()
         if on:
             # Without a sync root the server could never start (the listen
-            # guard refuses) — so the tick itself is refused: revert the box
-            # unsaved and say why, visibly. The live mirror is authoritative
-            # once the Remote Explorer exists; the saved path covers the
-            # pane not having been opened yet this session.
-            _root = (getattr(host, "_re_sync_root", "") or str(
+            # guard refuses). One is never asked for, though: the folder
+            # the Remote Explorer's local pane shows is adopted, or the
+            # saved one while that pane has not been opened yet this
+            # session, or the default one (host._re_adopt_sync_root). Only
+            # when no folder at all can be used is the tick itself refused:
+            # the box is reverted unsaved and the reason said, visibly.
+            _adopt = getattr(host, "_re_adopt_sync_root", None)
+            _root = ((_adopt() if _adopt is not None else "")
+                     or getattr(host, "_re_sync_root", "") or str(
                 configuration_dictionary.get(
                     SETTING_NEXTSYNC_EXPLORERPATH, "") or "").strip())
             if not (_root and os.path.isdir(_root)):
@@ -3325,8 +3329,8 @@ def build_settings_pane(
     host.settings_re_autostart_checkbox.setToolTip(
         "Start the NextSync Remote Explorer '.sync5' server\n"
         "automatically when the application opens, so a Next can connect\n"
-        "without you pressing Start first. Needs a sync root folder (set it\n"
-        "on the NextSync tab's Remote Explorer view). Off by default.\n"
+        "without you pressing Start first. The sync root is the folder shown\n"
+        "in the left pane of the NextSync tab's Remote Explorer. Off by default.\n"
         "Saved to the configuration file.")
     host.settings_re_autostart_checkbox.stateChanged.connect(
         lambda _s: _settings_re_autostart_changed())

@@ -766,8 +766,13 @@ def build_mcp_ops(host, *, configuration_dictionary, save_configuration_file,
                     return False, f"not a folder: {path}"
                 widget = getattr(host, "_re_widget", None)
                 if widget is not None:
-                    widget._commit_sync_root(norm)     # notifies the host, persists
+                    # The sync root IS the folder the Remote Explorer's
+                    # local pane shows (it follows that pane), so the pane
+                    # is what moves: the widget then notifies the host,
+                    # which persists it.
+                    widget.set_local_dir(norm)
                 else:
+                    # Not built yet: it opens on the saved sync root.
                     configuration_dictionary[SETTING_NEXTSYNC_EXPLORERPATH] = norm
                     host._re_sync_root = norm
                     save_configuration_file()
@@ -779,12 +784,19 @@ def build_mcp_ops(host, *, configuration_dictionary, save_configuration_file,
                 if getattr(host, "_re_running", False):
                     return True, "the listener is already running"
                 if not getattr(host, "_re_sync_root", ""):
-                    root = configuration_dictionary.get(SETTING_NEXTSYNC_EXPLORERPATH, "") or ""
-                    if root and os.path.isdir(root):
-                        host._re_sync_root = root.replace("\\", "/").rstrip("/")
+                    # Never asked for: the folder the Remote Explorer's local
+                    # pane shows, the saved root while that pane is not built
+                    # yet, or the default one (host._re_adopt_sync_root).
+                    adopt = getattr(host, "_re_adopt_sync_root", None)
+                    if adopt is not None:
+                        adopt()
+                    else:
+                        root = configuration_dictionary.get(SETTING_NEXTSYNC_EXPLORERPATH, "") or ""
+                        if root and os.path.isdir(root):
+                            host._re_sync_root = root.replace("\\", "/").rstrip("/")
                 if not getattr(host, "_re_sync_root", ""):
-                    return False, ("no sync root is set: pass sync_root=<local folder> "
-                                   "(or nextsync_set_sync_root)")
+                    return False, ("no folder can be used as the sync root: pass "
+                                   "sync_root=<local folder> (or nextsync_set_sync_root)")
                 t = getattr(host, "_nextsync_thread", None)
                 if t is not None and t.is_alive():
                     return False, "the classic NextSync server is running: nextsync_classic_stop first"

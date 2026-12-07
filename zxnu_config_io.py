@@ -124,49 +124,59 @@ def build_config_io(
             getattr(_page, "tab_name_private", "") or tabw.tabText(target))
 
     def _fill_default_nextsync_root():
-        """Give a run with NO sync root saved the default one (9.7.52).
+        """Give a run with NO USABLE sync root saved one, WITHOUT A WORD.
 
-        Without it the Remote Explorer's Start button stayed disabled until
-        the user browsed to a folder and pressed "Set current folder as new
-        sync root folder". The default is the folder the app was started
-        from, or the app's data folder when that one would make a Classic
-        sync dangerous (see default_nextsync_sync_root). Only ever fills an
-        EMPTY setting - a sync root the user chose is never replaced - and
-        returns True when it did. Persisted by the next save (this runs while
-        __init__ still holds saves off), so it is the default once, not on
-        every launch from a different folder.
+        A first run (9.7.52), and since the sync root follows the Remote
+        Explorer's local pane also a saved root that is no longer on disk:
+        without this the Remote Explorer's Start button stayed disabled
+        until the user had found out what a sync root is. Nothing is asked
+        and nothing is said on screen - no dialog, no toast, no console
+        line (Julien: "I don't want to annoy the user with that sync root
+        folder the first time he uses the app since he likely doesn't know
+        what that is"); the file log keeps the record.
+
+        The folder taken is the one the Remote Explorer's local pane will
+        open on: the folder that pane was last in, when it is still there,
+        else the default - the folder the app was started from, or the
+        app's data folder when that one would make a Classic sync dangerous
+        (see default_nextsync_sync_root).
+
+        A root the user chose is never replaced while it is there. One that
+        is gone but whose PARENT is there is left to
+        _restore_nextsync_root_ui, which has always moved up to the parent.
+        Returns True when it filled the setting. Persisted by the next save
+        (this runs while __init__ still holds saves off), so it is the
+        default once, not on every launch from a different folder.
         """
-        if (configuration_dictionary.get(SETTING_NEXTSYNC_EXPLORERPATH)
-                or "").strip():
-            return False
-        root = default_nextsync_sync_root()
-        if not root:
-            logging.info("NextSync: no default sync root - neither the start "
-                         f"folder ({ZXNU_START_DIR!r}) nor the data folder "
-                         f"({ZXNU_DATA_ROOT!r}) is suitable")
-            return False
-        why = nextsync_root_unsuitable(ZXNU_START_DIR)
-        logging.info(f"NextSync: default sync root {root}"
-                     + (f" (the start folder {ZXNU_START_DIR!r} is {why})"
-                        if why else " (the folder the app was started from)"))
+        saved = (configuration_dictionary.get(SETTING_NEXTSYNC_EXPLORERPATH)
+                 or "").strip()
+        if saved:
+            if os.path.isdir(saved):
+                return False
+            parent = os.path.dirname(saved.rstrip("/\\"))
+            if parent and os.path.isdir(parent):
+                return False
+        last = normalize_history_folder(
+            configuration_dictionary.get(SETTING_NEXTSYNC_RE_LOCAL_DIR) or "")
+        if last and os.path.isdir(last):
+            root = last if last.endswith("/") else last + "/"
+            logging.info(f"NextSync: sync root {root} (the folder the Remote "
+                         "Explorer's local pane was last in"
+                         + (f"; the saved one, {saved!r}, is gone)"
+                            if saved else "; none was saved)"))
+        else:
+            root = default_nextsync_sync_root()
+            if not root:
+                logging.info("NextSync: no default sync root - neither the "
+                             f"start folder ({ZXNU_START_DIR!r}) nor the data "
+                             f"folder ({ZXNU_DATA_ROOT!r}) is suitable")
+                return False
+            why = nextsync_root_unsuitable(ZXNU_START_DIR)
+            logging.info(f"NextSync: default sync root {root}"
+                         + (f" (the start folder {ZXNU_START_DIR!r} is {why})"
+                            if why else " (the folder the app was started from)")
+                         + (f"; the saved one, {saved!r}, is gone" if saved else ""))
         configuration_dictionary[SETTING_NEXTSYNC_EXPLORERPATH] = root
-
-        # Said once the event loop runs, i.e. AFTER __init__ has applied the
-        # UI language: ui_tr_now translates against the language last
-        # applied, which is still the default while the config is loading,
-        # and a log line is list content the later widget walk never
-        # re-translates - so said now it would stay English for the session,
-        # naming a button the user sees translated.
-        def _say(_root=root):
-            try:
-                add_nextsync_log_window(ui_tr_now(
-                    "NextSync sync root set to {path}: none had been chosen yet. "
-                    "To use another folder, browse to it and press '{button}'."
-                    ).format(path=_root, button=ui_tr_now(
-                        "Set current folder as new sync root folder")))
-            except Exception:
-                logging.exception("could not log the default sync root")
-        QTimer.singleShot(0, _say)
         return True
 
     def _restore_nextsync_root_ui():
@@ -242,10 +252,15 @@ def build_config_io(
             if getattr(host, "_re_running", False):
                 return
             # The sync root the checkbox was gated on can be gone by
-            # now (folder deleted/renamed since). The listen guard
-            # would refuse with only a log line — say it visibly
-            # too, the same advisory the Settings tick shows.
-            if not getattr(host, "_re_sync_root", ""):
+            # now (folder deleted/renamed since). It is never asked
+            # for: the folder the local pane shows is adopted, or the
+            # default one (host._re_adopt_sync_root). Only when no
+            # folder at all can be used would the listen guard refuse
+            # with only a log line — said visibly too, then, the same
+            # advisory the Settings tick shows.
+            _adopt = getattr(host, "_re_adopt_sync_root", None)
+            if not (_adopt() if _adopt is not None
+                    else getattr(host, "_re_sync_root", "")):
                 host._show_toast(
                     "Remote Explorer autostart not enabled",
                     "Define a sync root folder first, on the "

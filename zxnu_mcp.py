@@ -1565,7 +1565,9 @@ def build_mcp_tools(host):
 
     @tool("nextsync_set_sync_root",
           "Set the NextSync sync root: the local folder the classic server "
-          "sends and the Remote Explorer's left pane shows. Persisted.",
+          "sends and the Remote Explorer's left pane shows. Persisted. The "
+          "pane moves there, and the sync root follows that pane: it "
+          "changes again when the user browses to another folder.",
           {"path": param("string", "an existing local folder")}, required=("path",))
     def nextsync_set_sync_root(args):
         path = str(args.get("path") or "").strip()

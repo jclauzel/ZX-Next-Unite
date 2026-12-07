@@ -1249,9 +1249,9 @@ class RemoteExplorerWidget(QWidget):
     enqueue(cmd_tuple) is the single channel to the listen worker; the host wires
     the worker's signals to on_connected/on_disconnected/on_listing/on_got/
     on_put_done/on_op_done.  `log` is an optional callable(str) for status lines.
-    `on_sync_root_changed` is an optional callable(str) fired whenever the user
-    picks (or clears) the local "sync root" folder, so the host can enable/disable
-    the 'Start NextSync server' button.
+    `on_sync_root_changed` is an optional callable(str) fired whenever the local
+    "sync root" folder changes - it follows the folder the local pane shows - so
+    the host can persist it and enable the 'Start NextSync server' button.
     """
 
     def __init__(self, enqueue, local_start_dir=None, log=None, parent=None,
@@ -1417,12 +1417,13 @@ class RemoteExplorerWidget(QWidget):
             on_local_history_changed or (lambda _raw: None))
         # The folder the local pane is BROWSING (9.7.62), handed in
         # (local_browse_dir) and reported back (on_local_dir_changed) the
-        # same way: it is the pane's own state, distinct from the sync
-        # root it COMMITS. Without it every restart put the pane back on
-        # the sync root - reported by a user who had browsed elsewhere,
-        # the offer button up and the sync root deliberately left alone,
-        # and found the previous folder on the next launch. The hook
-        # fires on every CHANGE of the browsed folder once the startup
+        # same way. It dates from when browsing left the sync root alone:
+        # every restart then put the pane back on the sync root - reported
+        # by a user who had browsed elsewhere and found the previous folder
+        # on the next launch. The sync root follows the pane now, so the
+        # two are the same folder at every close and this one is only the
+        # fallback the build opens on when the saved sync root is gone. The
+        # hook fires on every CHANGE of the browsed folder once the startup
         # restore is over, never during it: a build must rewrite nothing
         # (the rule the history list above was built under).
         self._on_local_dir_changed = (on_local_dir_changed
@@ -1731,66 +1732,53 @@ class RemoteExplorerWidget(QWidget):
         local_bar.addWidget(self.local_filter_label)
         local_bar.addWidget(self.local_filter_edit, 1)
 
-        # Under the tree: the sync-root box + "Set current folder as new sync
-        # root folder" button (same idea as classic sync's row). The box shows
-        # the committed sync root; it no longer follows clicks or navigation in
-        # the tree above. The button appears only while browsing a different
-        # folder than the sync root and asks for confirmation before
-        # committing. Typing a folder path and pressing Enter also commits.
-        # A history combo since 9.7.22 (it was a plain QLineEdit): every
-        # sync root committed here is remembered and persisted, so moving
+        # Above the tree: the path box. It shows the folder the pane is in,
+        # and THAT FOLDER IS THE SYNC ROOT: the sync root follows this pane
+        # (see _follow_sync_root). There used to be a 'Set current folder as
+        # new sync root folder' button beside it, shown while the two
+        # differed; Julien had it removed - "we set automatically for the
+        # user the sync root folder to the root folder he is in" - so there
+        # is nothing to press and no state where the two differ.
+        # A history combo since 9.7.22 (it was a plain QLineEdit), so moving
         # between a handful of projects is a pick rather than a retype.
         # The QLineEdit call sites below - .text() / .setText() - keep
         # working through FolderHistoryCombo's compatibility surface.
-        # offer_remember stays OFF: this box already shows a deliberate
-        # choice, and a second "remember" verb beside the pulsing 'Set
-        # current folder as new sync root folder' button would be ambiguous.
+        # offer_remember is ON, as on the SD Card tab's twin: this box
+        # follows the tree, so nothing would enter the list by
+        # double-clicking around - a typed or picked path is remembered,
+        # and the menu entry is the way in for the folder the pane is in.
         self.local_path_edit = FolderHistoryCombo(
             self, cap=MAX_PATH_HISTORY,
             on_changed=lambda raw: self._on_local_history_changed(raw),
             current_path=lambda: self._sync_root,
-            log=lambda msg: self._log(msg))
+            log=lambda msg: self._log(msg),
+            offer_remember=True)
         self.local_path_edit.setPlaceholderText("Sync root folder...")
         self.local_path_edit.setToolTip(
-            "The local folder this pane is showing.\n"
+            "The local folder this pane is showing: it is the NextSync sync root.\n"
             "Type a path here, or pick a remembered one from the arrow, to go\n"
-            "there; navigating the explorer above updates it too.\n"
-            "While it is not the sync root, 'Set current folder as new sync\n"
-            "root folder' appears beside it - that button is what moves the\n"
-            "sync root, so browsing never changes it by accident.\n"
-            "Right-click for list options, or press Delete on a dropdown entry.")
+            "there; navigating the explorer below updates it too, and the sync\n"
+            "root follows.\n"
+            "Right-click to remember this folder and for list options, or press\n"
+            "Delete on a dropdown entry.")
         self.local_path_edit.editingFinished.connect(self._on_path_edit)
-        # activated, NEVER currentIndexChanged: _commit_sync_root writes
-        # this box on every commit, and through currentIndexChanged each of
-        # those writes would re-enter the commit.
+        # activated, NEVER currentIndexChanged: the pane writes this box on
+        # every move, and through currentIndexChanged each of those writes
+        # would re-enter the navigation.
         self.local_path_edit.pathActivated.connect(self._on_local_history_picked)
+        self.local_path_edit.rememberRequested.connect(
+            self._on_local_remember_requested)
         self.local_path_clear = self.local_path_edit.clear_button
-        # BEFORE the startup _set_local_dir(commit=True) ~50 lines below:
-        # restored after it, the saved root would be appended to an empty
-        # list and the real list then loaded over the top of it, so the
-        # widget would rewrite hdfg.cfg at build time on every launch.
+        # BEFORE the startup _set_local_dir ~50 lines below, so the restore
+        # never runs over a list the build has already touched: a build
+        # must not rewrite hdfg.cfg.
         self.local_path_edit.set_history_from_cfg(local_history or "")
-
-        self.local_set_syncroot_button = QPushButton(
-            "Set current folder as new sync root folder", self)
-        self.local_set_syncroot_button.setToolTip(
-            "Make the folder currently shown in the explorer above the new sync root.")
-        self.local_set_syncroot_button.clicked.connect(self._on_set_syncroot_clicked)
-        self.local_set_syncroot_button.setVisible(False)
-        # Green attention pulse while the offer is on screen (started/stopped
-        # by _update_set_syncroot_button, mirroring the classic sync view's
-        # button — see zxnu_nextsync_pane).
-        self._syncroot_pulse_timer = None
 
         self.local_path_row_container = QWidget(self)
         local_path_row = QHBoxLayout(self.local_path_row_container)
         local_path_row.setContentsMargins(0, 0, 0, 0)
         local_path_row.addWidget(self.local_path_edit, 1)
-        # The '✕' sits BETWEEN the box and the sync-root offer, so it does
-        # not jump sideways each time that runtime-toggled button - the
-        # widest label in the pane - appears and disappears.
         local_path_row.addWidget(self.local_path_clear)
-        local_path_row.addWidget(self.local_set_syncroot_button)
 
         # Emulator strip (9.5.27): the session strip's mirror image, down
         # the OUTER left edge. Margin on the right only, so the tabs sit
@@ -1822,29 +1810,31 @@ class RemoteExplorerWidget(QWidget):
         local_container = QWidget(self)
         local_container.setLayout(local_box)
 
-        # No sync root at all: browse from home but leave the sync root unset,
-        # so the host keeps the Start button disabled until the user picks a
-        # folder. Since 9.7.52 that is rare - a run with none saved gets the
-        # folder the app was started from as its default before this widget is
-        # built (zxnu_config_io._fill_default_nextsync_root). A saved path
-        # (SETTING_NEXTSYNC_EXPLORERPATH) is restored as the sync root and
-        # enables Start straight away.
-        if local_start_dir and os.path.isdir(local_start_dir):
-            self._set_local_dir(local_start_dir, commit=True)
-        else:
-            self._set_local_dir(QDir.homePath(), commit=False)
-        # Then the folder the pane was BROWSING when the app last closed
-        # (9.7.62), restored UNCOMMITTED on top of the sync root: the pane,
-        # the box and the offer button come back exactly as they were
-        # left, the sync root above enabling Start. The sync root goes
-        # FIRST on purpose - committed after this browse it would move the
-        # pane back onto itself. A remembered folder that is gone (deleted,
-        # unplugged) leaves the pane on the sync root, as a vanished sync
-        # root leaves it at home; one that IS the sync root changes nothing.
+        # Where the pane opens, and with it what the sync root is - ONE
+        # folder, since the sync root follows this pane. Nothing is asked and
+        # nothing is refused: a first run, or a saved root that is gone,
+        # still ends with a sync root and a Start button that works.
+        #   1. the saved sync root (SETTING_NEXTSYNC_EXPLORERPATH; since
+        #      9.7.52 a run with none saved is given a default one before
+        #      this widget is built - zxnu_config_io
+        #      ._fill_default_nextsync_root);
+        #   2. else the folder the pane was in when the app last closed
+        #      (9.7.62, SETTING_NEXTSYNC_RE_LOCAL_DIR);
+        #   3. else the home folder.
+        # The saved sync root goes FIRST on purpose. A cfg written before
+        # the sync root followed the pane can hold two different folders
+        # (a root the user confirmed, and one merely browsed), and opening
+        # on the browsed one would make it the sync root with no action of
+        # the user's at all - the folder a Classic sync sends. From this
+        # build on the two are the same folder at every close, so the pane
+        # still comes back where it was left.
         browse = normalize_history_folder(local_browse_dir or "")
-        if (browse and os.path.isdir(browse)
-                and not _same_local_dir(browse, self._browse_root)):
-            self._set_local_dir(browse, commit=False)
+        if local_start_dir and os.path.isdir(local_start_dir):
+            self._set_local_dir(local_start_dir)
+        elif browse and os.path.isdir(browse):
+            self._set_local_dir(browse)
+        else:
+            self._set_local_dir(QDir.homePath())
         self._local_dir_restoring = False
         self._local_dir_reported = normalize_history_folder(
             self._browse_root or "")
@@ -6925,17 +6915,19 @@ class RemoteExplorerWidget(QWidget):
     #  local pane
     # ==================================================================
     def sync_root(self):
-        """The chosen sync-root folder ("" until the user picks one). The host
-        gates the 'Start NextSync server' button on this."""
+        """The sync-root folder: the folder the local pane is showing (""
+        only while that folder cannot be used). The host gates the 'Start
+        NextSync server' button on this."""
         return self._sync_root
 
     def set_local_dir(self, path):
-        """Public: point the local pane's browse root at `path` (e.g. a drive
-        root from the host's drive switcher). Leaves the sync root unchanged.
+        """Public: point the local pane at `path` (e.g. a drive root from
+        the host's drive switcher, or a sync root an MCP client asks for).
+        The sync root follows, as for every other move of the pane.
         Ignored if `path` isn't an existing directory.
         """
         if path and os.path.isdir(path):
-            self._set_local_dir(path, commit=False)
+            self._set_local_dir(path)
 
     # -- index mapping between the filter proxy (the view) and the file model --
     def _view_ix(self, path):
@@ -6960,12 +6952,11 @@ class RemoteExplorerWidget(QWidget):
         root once chosen, else the browse root" - and that was wrong in a way
         that stayed invisible while the two could not diverge.
 
-        9.7.23 let them diverge: the path box now FOLLOWS the folder being
-        browsed, and plain navigation deliberately leaves the sync root alone
-        (see _commit_sync_root - only a typed path, the "Set current folder"
-        button or the startup restore commits one). From then on, browsing
-        away from the sync root silently redirected EVERY local destination
-        back to it.
+        9.7.23 let them diverge: the path box FOLLOWED the folder being
+        browsed, while plain navigation left the sync root alone (only a
+        typed path, the "Set current folder" button of the time or the
+        startup restore committed one). From then on, browsing away from the
+        sync root silently redirected EVERY local destination back to it.
 
         Field report 2026-09-17: the pane was pointed at a new folder, a file
         was dragged in from the OS file manager, and it landed in the previous
@@ -6976,21 +6967,18 @@ class RemoteExplorerWidget(QWidget):
         already written down the intended contract - "the local pane's folder,
         same as Download" - which is precisely what this now returns.
 
-        The sync root keeps its real job: it is the Classic NextSync server's
-        root and it must NOT follow browsing, which is also why the fix is
-        here rather than committing a new sync root on every flip. Auto-
-        committing would make the "Set current folder as new sync root folder"
-        offer meaningless, change what the server serves as a side effect of
-        looking around, and write hdfg.cfg on every navigation.
+        The two can no longer diverge: the sync root follows the pane (see
+        _follow_sync_root), so this is the sync root as well - but it is
+        still read from the pane, which is the truth when the folder shown
+        cannot be a sync root (it has just been deleted, say).
 
         Deliberately the same value as _browse_dir(); the separate name is
         kept because it reads correctly at the call sites."""
         return self._browse_dir()
 
     def _on_local_drive_picked(self, _index=None):
-        """The local drive switcher: browse that drive's root. Navigation
-        only — the sync root is left alone, exactly as the classic tab's
-        switcher behaved."""
+        """The local drive switcher: browse that drive's root. A move of
+        the pane like any other: the sync root follows."""
         letter = self.local_drive_combo.currentText()
         if letter:
             self.set_local_dir(letter)
@@ -7013,10 +7001,16 @@ class RemoteExplorerWidget(QWidget):
                     self.local_drive_combo.setCurrentIndex(i)
                 return
 
-    def _set_local_dir(self, path, commit=True):
-        """Point the browse root at `path`. When `commit`, also make it the sync
-        root (a typed path or the restored saved path — plain navigation passes
-        commit=False and leaves the sync root alone)."""
+    def _set_local_dir(self, path, remember=False):
+        """Point the pane at `path`: EVERY move of the local pane comes
+        through here (a double-click, Up, the ".." row, the drive box, the
+        path box, the startup restore, the host's and MCP's set_local_dir),
+        and the sync root follows each of them (see _follow_sync_root).
+
+        `remember` puts the folder in the path box's list: a path typed or
+        picked in the box does, plain navigation does not - the SD Card
+        tab's rule, for the same reason (a list of every folder walked
+        through is no list at all)."""
         path = path.replace("\\", "/") if path else path
         # root_tree_at keeps the browsed folder past the name filter: a
         # folder whose own name does not match what is typed in the filter
@@ -7029,13 +7023,17 @@ class RemoteExplorerWidget(QWidget):
         self._browse_root = path
         self._sync_local_drive_combo(path)
         self._report_local_dir()
-        if commit:
-            self._commit_sync_root(path)
+        self._follow_sync_root()
+        if remember:
+            self.local_path_edit.remember(path)
+        if self._local_dir_restoring:
+            # The build: nothing is being typed, so the box is written now
+            # and reads right before the first event-loop turn.
+            self._show_browse_in_box()
         else:
             # The box follows the folder being browsed (9.7.23) - see
             # _show_browse_in_box for why, and why it is deferred.
             QTimer.singleShot(0, self._show_browse_in_box)
-        self._update_set_syncroot_button()
 
     def _report_local_dir(self):
         """Tell the host the folder the local pane is browsing changed
@@ -7054,120 +7052,64 @@ class RemoteExplorerWidget(QWidget):
         self._local_dir_reported = key
         self._on_local_dir_changed(key)
 
-    def _commit_sync_root(self, path):
-        """Record `path` as the sync root, show it in the path box, and notify the
-        host (which enables the Start button)."""
-        norm = (path or "").replace("\\", "/").rstrip("/")
+    def _follow_sync_root(self):
+        """Make the folder the pane is showing THE SYNC ROOT, and tell the
+        host when that is a change (it persists it and enables Start).
+
+        This is what a click on 'Set current folder as new sync root
+        folder' did, minus the button and minus its "Set this folder as the
+        new sync root?" question (Julien: "I'd like that button to
+        disappear and we set automatically for the user the sync root
+        folder to the root folder he is in"). The button's handler had no
+        other guard - it never looked at a transfer in flight or a running
+        server - and none is needed: the listener does not read the sync
+        root at all (every local operation lands in the folder the pane is
+        showing, see _local_dir), and the Classic server is handed its root
+        when it starts.
+
+        Quiet by design: no question, no toast, no console line, and
+        nothing at all when the root did not change (a re-root onto the
+        same folder, a Refresh). A folder that cannot be a sync root - it
+        was deleted or unplugged under the pane - changes nothing either:
+        the last usable root stays.
+
+        The spelling is the cfg's canonical one (normalize_history_folder):
+        forward slashes, no trailing slash, except on a drive root, which
+        keeps it - a bare "C:" is a per-drive RELATIVE path on Windows."""
+        folder = self._browse_root or ""
+        norm = (normalize_history_folder(folder)
+                or folder.replace("\\", "/").rstrip("/"))
         if not norm or not os.path.isdir(norm):
             return
+        if _same_local_dir(norm, self._sync_root):
+            return
         self._sync_root = norm
-        # Remembered here and nowhere else: every caller of this method is
-        # a deliberate commit (a typed path, the "Set current folder"
-        # button, the startup restore), while plain navigation goes through
-        # _set_local_dir(commit=False) and must stay silent. remember()
-        # reports nothing when the root is already at the top, which is
-        # what keeps the startup commit - and every focus-out, since this
-        # method deliberately has no unchanged-guard - out of hdfg.cfg.
-        self.local_path_edit.remember(norm)
-        if self.local_path_edit.text() != norm:
-            self.local_path_edit.setText(norm)
         self._on_sync_root_changed(norm)
-        self._update_set_syncroot_button()
-
-    def _update_set_syncroot_button(self):
-        """Offer "Set current folder as new sync root folder" only while the
-        browsed folder differs from the committed sync root — pulsing green
-        while it is on screen, like the classic sync view's button."""
-        cur = (self._browse_root or "").replace("\\", "/").rstrip("/")
-        root = (self._sync_root or "").rstrip("/")
-        same = (cur != "" and root != "" and
-                os.path.normcase(cur) == os.path.normcase(root))
-        visible = cur != "" and not same
-        self.local_set_syncroot_button.setVisible(visible)
-        self._set_syncroot_pulse(visible)
-
-    def _set_syncroot_pulse(self, on):
-        """Start/stop the green pulse on the set-sync-root offer (same look
-        as the host's server-start pulses: stylesheet alpha driven by a
-        triangle wave on a 55 ms QTimer)."""
-        if not on:
-            if self._syncroot_pulse_timer is not None:
-                self._syncroot_pulse_timer.stop()
-                self._syncroot_pulse_timer = None
-            try:
-                self.local_set_syncroot_button.setStyleSheet("")
-            except RuntimeError:
-                pass
-            return
-        if self._syncroot_pulse_timer is not None:
-            return                       # already pulsing
-        steps = 22
-        phase = {"n": 0}
-        r, g, b, fg = 46, 204, 113, "#eafff0"
-
-        def _tick():
-            phase["n"] = (phase["n"] + 1) % (2 * steps)
-            pos = phase["n"]
-            tri = pos / steps if pos <= steps else (2 * steps - pos) / steps
-            a = int(70 + 150 * tri)
-            try:
-                self.local_set_syncroot_button.setStyleSheet(
-                    "QPushButton { color: %s; font-weight: bold;"
-                    " padding: 4px 10px; border-radius: 6px;"
-                    " background-color: rgba(%d,%d,%d,%d);"
-                    " border: 1px solid rgba(%d,%d,%d,%d); }" % (
-                        fg, r, g, b, a, r, g, b, min(a + 60, 255)))
-            except RuntimeError:
-                pass
-        timer = QTimer(self)
-        timer.setInterval(55)
-        timer.timeout.connect(_tick)
-        timer.start()
-        self._syncroot_pulse_timer = timer
-
-    def _on_set_syncroot_clicked(self):
-        folder = self._browse_dir()
-        if not (folder and os.path.isdir(folder)):
-            return
-        if QMessageBox.question(
-                self, ui_tr_now("Set sync root"),
-                ui_tr_now("Set this folder as the new sync root?") + "\n\n" + folder,
-                QMessageBox.Yes | QMessageBox.Cancel,
-                QMessageBox.Yes) == QMessageBox.Yes:
-            self._commit_sync_root(folder)
 
     def _local_filter_changed(self, text):
         self.local_proxy.setFilterFixedString((text or "").strip())
 
     def _on_local_history_picked(self, path):
-        """A folder picked from the path box's dropdown: BROWSE there and
-        offer it, exactly as a typed path does (see :meth:`_on_path_edit`).
+        """A folder picked from the path box's dropdown: go there, exactly
+        as a typed path does (see :meth:`_on_path_edit`).
 
         One that has since been deleted or unplugged leaves the pane where it
         is, so it never ends up rooted on nothing - the row stays for the user
         to forget with the '✕'."""
         clean = normalize_history_folder(path)
         if clean and os.path.isdir(clean):
-            self._browse_and_offer(clean)
+            self._set_local_dir(clean, remember=True)
         else:
             self._log(ui_tr_now(
                 "Remembered folder is no longer there: {path}").format(
                     path=path))
             self._show_browse_in_box()      # put back where we ARE
 
-    def _browse_and_offer(self, folder):
-        """Point the local pane at *folder* WITHOUT committing it, so the 'Set
-        current folder as new sync root folder' offer is what changes the sync
-        root (9.7.22).
-
-        Typing a path here used to commit it on the spot. That made the box
-        the one route by which the sync root could change with no
-        confirmation and no visible offer - and, reported, it meant the offer
-        button "showed the first time and then never again" for anyone who
-        navigates by typing rather than through the tree, because after a
-        typed commit the browsed folder IS the sync root and there is nothing
-        left to offer. Typing now does what a double-click in the tree does."""
-        self._set_local_dir(folder, commit=False)
+    def _on_local_remember_requested(self):
+        """The path box menu's 'Remember this folder': the way the folder
+        the pane is SITTING in enters the list, since plain navigation
+        deliberately never puts one there (the SD Card tab's rule)."""
+        self.local_path_edit.remember(self._browse_root or "")
 
     def _show_browse_in_box(self):
         """Keep the path box showing the folder the pane is BROWSING (9.7.23).
@@ -7177,9 +7119,8 @@ class RemoteExplorerWidget(QWidget):
         display. Reported twice: you pick a folder from the dropdown, the pane
         goes there, and a beat later the box flips back to the previous path -
         which reads as the app undoing your choice. The box is a path box, and
-        the SD Card tab's twin has always shown the folder it is in; what the
-        sync root is now shows in the offer button instead, which appears
-        exactly while the browsed folder is not it.
+        the SD Card tab's twin has always shown the folder it is in. (The
+        sync root follows the pane now, so the box shows that as well.)
 
         DEFERRED by one event-loop turn by its callers, and that matters: this
         can run from the line edit's editingFinished, which Return emits
@@ -7194,12 +7135,12 @@ class RemoteExplorerWidget(QWidget):
             pass                    # widget gone mid-teardown
 
     def _on_path_edit(self):
-        """A typed or pasted path BROWSES there and raises the sync-root
-        offer (9.7.22) - it no longer commits on its own. See
-        :meth:`_browse_and_offer` for why."""
+        """A typed or pasted path: the pane goes there (the sync root
+        follows, as for any move) and the folder is remembered in the box's
+        list - typing one is a deliberate choice."""
         new = self.local_path_edit.text().strip()
         if new and os.path.isdir(new):
-            self._browse_and_offer(new)
+            self._set_local_dir(new, remember=True)
         else:
             # Nothing there: put back the folder the pane is showing
             # (empty falls back to the placeholder).
@@ -7209,7 +7150,7 @@ class RemoteExplorerWidget(QWidget):
         cur = self._browse_dir()
         parent = os.path.dirname(cur.rstrip("/\\"))
         if parent and os.path.isdir(parent):
-            self._set_local_dir(parent, commit=False)
+            self._set_local_dir(parent)
 
     def _local_refresh(self):
         """Force the local pane to re-read the current folder from disk.
@@ -7228,16 +7169,14 @@ class RemoteExplorerWidget(QWidget):
                          self.local_model, cur)
 
     def _local_double_clicked(self, index):
-        # Pure navigation: double-clicking a folder (or "..") only changes the
-        # folder being browsed. The sync root is only changed via the "Set
-        # current folder as new sync root folder" button or by typing a folder
-        # path into the box below.
+        # Double-clicking a folder (or "..") moves the pane there, and the
+        # sync root follows it (_set_local_dir).
         if self._is_local_updir(index):
             self._local_up()             # ".." goes one level up
             return
         path = self._path_of(index)
         if os.path.isdir(path):
-            self._set_local_dir(path, commit=False)
+            self._set_local_dir(path)
 
     def _selected_local_paths(self):
         """The local pane's selected paths: rows ON SCREEN only, minus "..".

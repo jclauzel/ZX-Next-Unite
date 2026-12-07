@@ -115,9 +115,11 @@ def test_setting_keys():
           == CONFIG_FILE_SETTINGS.index(SETTING_NEXTSYNC_EXPLORERPATH_HISTORY))
     # 9.7.62: the folder the Remote Explorer's local pane is BROWSING has
     # a key of its own beside the Next pane's (nextsync_remote_cwd) -
-    # distinct from the sync root the pane commits, which browsing never
-    # moves. Unregistered it would round-trip all session and vanish on
-    # restart, the very bug it exists to fix.
+    # distinct from the sync root's key (the sync root follows that pane
+    # now, so the two hold one folder; this one is the fallback the pane
+    # opens on when the saved sync root is gone). Unregistered it would
+    # round-trip all session and vanish on restart, the very bug it exists
+    # to fix.
     check("the Remote Explorer's browsed local folder has its own registered "
           "key, beside the Next pane's",
           SETTING_NEXTSYNC_RE_LOCAL_DIR in CONFIG_FILE_SETTINGS
@@ -200,9 +202,8 @@ def test_combo_remember():
     check("most-recent-first",
           [c.itemText(i) for i in range(c.count())] == ["C:/c", "C:/b", "C:/a"],
           str([c.itemText(i) for i in range(c.count())]))
-    # THE rule that keeps the Remote Explorer's startup commit - and every
-    # focus-out, since _commit_sync_root deliberately has no unchanged-guard -
-    # out of hdfg.cfg.
+    # THE rule that keeps a path typed or picked again in the Remote
+    # Explorer's box - the folder it is already on - out of hdfg.cfg.
     n = len(saved)
     check("re-remembering row 0 is not a change, and notifies nobody",
           c.remember("C:/c") is False and len(saved) == n, str(saved[n:]))

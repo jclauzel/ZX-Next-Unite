@@ -1300,8 +1300,8 @@ CATALOGS = {
             "Explorador remoto: se rechazó un segundo Next desde {address}: ya hay una sesión activa (Busy).",
         "Remote explorer: server keeps running in the background — stop it from the Remote Explorer view.":
             "Explorador remoto: el servidor sigue ejecutándose en segundo plano; deténlo desde la vista Remote Explorer.",
-        "Remote explorer: navigate to a folder in the left file explorer, press 'Set current folder as new sync root folder', click 'Start Remote Explorer NextSync server', then run {command} on your Next.":
-            "Explorador remoto: navega a una carpeta en el explorador izquierdo, pulsa 'Set current folder as new sync root folder', haz clic en 'Start Remote Explorer NextSync server' y luego ejecuta {command} en tu Next.",
+        "Remote explorer: navigate to a folder in the left file explorer, click 'Start Remote Explorer NextSync server', then run {command} on your Next.":
+            "Explorador remoto: navega a una carpeta en el explorador izquierdo, haz clic en 'Start Remote Explorer NextSync server' y luego ejecuta {command} en tu Next.",
         "Remote explorer: port {port} is already in use — is another ZX-Next-Unite (or NextSync server) already running?":
             "Explorador remoto: el puerto {port} ya está en uso, ¿hay otro ZX-Next-Unite (o servidor NextSync) en ejecución?",
         "Remote explorer: the Next disconnected (BREAK / Bye) — restarting the listen server; run {command} on your Next to reconnect.":
@@ -1320,8 +1320,8 @@ CATALOGS = {
             "Enviar por NextSync: no hay nada que enviar en {folder}.",
         "Sending {folder} via Remote Explorer (-listen) → {target} …":
             "Enviando {folder} por el Explorador remoto (-listen) → {target} …",
-        "Set a sync root folder first: navigate to the folder in the left local file explorer and press 'Set current folder as new sync root folder'.":
-            "Elige primero una carpeta raíz de sincronización: navega a ella en el explorador local izquierdo y pulsa 'Set current folder as new sync root folder'.",
+        "Set a sync root folder first: navigate to the folder in the left local file explorer.":
+            "Elige primero una carpeta raíz de sincronización: navega a ella en el explorador local izquierdo.",
         "Skipped (already exists): {path}":
             "Omitido (ya existe): {path}",
         "Refused {path}: it is one of ZX-Next-Unite's own files (its settings, logs, programs or downloads).":
@@ -3014,8 +3014,8 @@ CATALOGS = {
             "Explorador remoto: recusou-se um segundo Next em {address}: já há uma sessão ativa (Busy).",
         "Remote explorer: server keeps running in the background — stop it from the Remote Explorer view.":
             "Explorador remoto: o servidor continua a correr em segundo plano; pára-o na vista Remote Explorer.",
-        "Remote explorer: navigate to a folder in the left file explorer, press 'Set current folder as new sync root folder', click 'Start Remote Explorer NextSync server', then run {command} on your Next.":
-            "Explorador remoto: navega até uma pasta no explorador esquerdo, prime 'Set current folder as new sync root folder', clica em 'Start Remote Explorer NextSync server' e depois executa {command} no teu Next.",
+        "Remote explorer: navigate to a folder in the left file explorer, click 'Start Remote Explorer NextSync server', then run {command} on your Next.":
+            "Explorador remoto: navega até uma pasta no explorador esquerdo, clica em 'Start Remote Explorer NextSync server' e depois executa {command} no teu Next.",
         "Remote explorer: port {port} is already in use — is another ZX-Next-Unite (or NextSync server) already running?":
             "Explorador remoto: a porta {port} já está em uso — está outro ZX-Next-Unite (ou servidor NextSync) em execução?",
         "Remote explorer: the Next disconnected (BREAK / Bye) — restarting the listen server; run {command} on your Next to reconnect.":
@@ -3034,8 +3034,8 @@ CATALOGS = {
             "Enviar por NextSync: não há nada para enviar em {folder}.",
         "Sending {folder} via Remote Explorer (-listen) → {target} …":
             "A enviar {folder} pelo Explorador remoto (-listen) → {target} …",
-        "Set a sync root folder first: navigate to the folder in the left local file explorer and press 'Set current folder as new sync root folder'.":
-            "Escolhe primeiro uma pasta raiz de sincronização: navega até ela no explorador local esquerdo e prime 'Set current folder as new sync root folder'.",
+        "Set a sync root folder first: navigate to the folder in the left local file explorer.":
+            "Escolhe primeiro uma pasta raiz de sincronização: navega até ela no explorador local esquerdo.",
         "Skipped (already exists): {path}":
             "Ignorado (já existe): {path}",
         "Refused {path}: it is one of ZX-Next-Unite's own files (its settings, logs, programs or downloads).":
@@ -4724,8 +4724,8 @@ CATALOGS = {
             "Eksplorator zdalny: odrzucono drugiego Nexta z {address} — sesja jest już aktywna (Busy).",
         "Remote explorer: server keeps running in the background — stop it from the Remote Explorer view.":
             "Eksplorator zdalny: serwer nadal działa w tle — zatrzymaj go w widoku Remote Explorer.",
-        "Remote explorer: navigate to a folder in the left file explorer, press 'Set current folder as new sync root folder', click 'Start Remote Explorer NextSync server', then run {command} on your Next.":
-            "Eksplorator zdalny: przejdź do folderu w lewym eksploratorze, naciśnij 'Set current folder as new sync root folder', kliknij 'Start Remote Explorer NextSync server', a następnie uruchom {command} na swoim Next.",
+        "Remote explorer: navigate to a folder in the left file explorer, click 'Start Remote Explorer NextSync server', then run {command} on your Next.":
+            "Eksplorator zdalny: przejdź do folderu w lewym eksploratorze, kliknij 'Start Remote Explorer NextSync server', a następnie uruchom {command} na swoim Next.",
         "Remote explorer: port {port} is already in use — is another ZX-Next-Unite (or NextSync server) already running?":
             "Eksplorator zdalny: port {port} jest już zajęty — czy działa inny ZX-Next-Unite (lub serwer NextSync)?",
         "Remote explorer: the Next disconnected (BREAK / Bye) — restarting the listen server; run {command} on your Next to reconnect.":
@@ -4744,8 +4744,8 @@ CATALOGS = {
             "Wyślij przez NextSync: nie ma czego wysłać w {folder}.",
         "Sending {folder} via Remote Explorer (-listen) → {target} …":
             "Wysyłanie {folder} przez Eksplorator zdalny (-listen) → {target} …",
-        "Set a sync root folder first: navigate to the folder in the left local file explorer and press 'Set current folder as new sync root folder'.":
-            "Najpierw wybierz folder główny synchronizacji: przejdź do niego w lewym eksploratorze i naciśnij 'Set current folder as new sync root folder'.",
+        "Set a sync root folder first: navigate to the folder in the left local file explorer.":
+            "Najpierw wybierz folder główny synchronizacji: przejdź do niego w lewym eksploratorze.",
         "Skipped (already exists): {path}":
             "Pominięto (już istnieje): {path}",
         "Refused {path}: it is one of ZX-Next-Unite's own files (its settings, logs, programs or downloads).":
@@ -6436,8 +6436,8 @@ CATALOGS = {
             "Удалённый проводник: второй Next с {address} отклонён — сеанс уже активен (Busy).",
         "Remote explorer: server keeps running in the background — stop it from the Remote Explorer view.":
             "Удалённый проводник: сервер продолжает работать в фоне — остановите его в виде Remote Explorer.",
-        "Remote explorer: navigate to a folder in the left file explorer, press 'Set current folder as new sync root folder', click 'Start Remote Explorer NextSync server', then run {command} on your Next.":
-            "Удалённый проводник: перейдите к папке в левом проводнике, нажмите 'Set current folder as new sync root folder', затем 'Start Remote Explorer NextSync server' и выполните {command} на Next.",
+        "Remote explorer: navigate to a folder in the left file explorer, click 'Start Remote Explorer NextSync server', then run {command} on your Next.":
+            "Удалённый проводник: перейдите к папке в левом проводнике, нажмите 'Start Remote Explorer NextSync server' и выполните {command} на Next.",
         "Remote explorer: port {port} is already in use — is another ZX-Next-Unite (or NextSync server) already running?":
             "Удалённый проводник: порт {port} уже занят — возможно, запущен другой ZX-Next-Unite (или сервер NextSync)?",
         "Remote explorer: the Next disconnected (BREAK / Bye) — restarting the listen server; run {command} on your Next to reconnect.":
@@ -6456,8 +6456,8 @@ CATALOGS = {
             "Отправка через NextSync: в {folder} нечего отправлять.",
         "Sending {folder} via Remote Explorer (-listen) → {target} …":
             "Отправка {folder} через удалённый проводник (-listen) → {target} …",
-        "Set a sync root folder first: navigate to the folder in the left local file explorer and press 'Set current folder as new sync root folder'.":
-            "Сначала выберите корневую папку синхронизации: перейдите к ней в левом проводнике и нажмите 'Set current folder as new sync root folder'.",
+        "Set a sync root folder first: navigate to the folder in the left local file explorer.":
+            "Сначала выберите корневую папку синхронизации: перейдите к ней в левом проводнике.",
         "Skipped (already exists): {path}":
             "Пропущено (уже существует): {path}",
         "Refused {path}: it is one of ZX-Next-Unite's own files (its settings, logs, programs or downloads).":
@@ -8144,8 +8144,8 @@ CATALOGS = {
             "Vzdálený průzkumník: druhý Next z {address} byl odmítnut — relace už běží (Busy).",
         "Remote explorer: server keeps running in the background — stop it from the Remote Explorer view.":
             "Vzdálený průzkumník: server dál běží na pozadí — zastavte ho v pohledu Remote Explorer.",
-        "Remote explorer: navigate to a folder in the left file explorer, press 'Set current folder as new sync root folder', click 'Start Remote Explorer NextSync server', then run {command} on your Next.":
-            "Vzdálený průzkumník: přejděte do složky v levém průzkumníku, stiskněte 'Set current folder as new sync root folder', klikněte na 'Start Remote Explorer NextSync server' a pak na Nextu spusťte {command}.",
+        "Remote explorer: navigate to a folder in the left file explorer, click 'Start Remote Explorer NextSync server', then run {command} on your Next.":
+            "Vzdálený průzkumník: přejděte do složky v levém průzkumníku, klikněte na 'Start Remote Explorer NextSync server' a pak na Nextu spusťte {command}.",
         "Remote explorer: port {port} is already in use — is another ZX-Next-Unite (or NextSync server) already running?":
             "Vzdálený průzkumník: port {port} je již obsazen — neběží už jiný ZX-Next-Unite (nebo server NextSync)?",
         "Remote explorer: the Next disconnected (BREAK / Bye) — restarting the listen server; run {command} on your Next to reconnect.":
@@ -8164,8 +8164,8 @@ CATALOGS = {
             "Odeslat přes NextSync: v {folder} není co odeslat.",
         "Sending {folder} via Remote Explorer (-listen) → {target} …":
             "Odesílání {folder} přes Vzdálený průzkumník (-listen) → {target} …",
-        "Set a sync root folder first: navigate to the folder in the left local file explorer and press 'Set current folder as new sync root folder'.":
-            "Nejprve zvolte kořenovou složku synchronizace: přejděte k ní v levém průzkumníku a stiskněte 'Set current folder as new sync root folder'.",
+        "Set a sync root folder first: navigate to the folder in the left local file explorer.":
+            "Nejprve zvolte kořenovou složku synchronizace: přejděte k ní v levém průzkumníku.",
         "Skipped (already exists): {path}":
             "Přeskočeno (již existuje): {path}",
         "Refused {path}: it is one of ZX-Next-Unite's own files (its settings, logs, programs or downloads).":
@@ -9861,8 +9861,8 @@ CATALOGS = {
             "Explorateur distant : un second Next depuis {address} a été refusé — une session est déjà active (Busy).",
         "Remote explorer: server keeps running in the background — stop it from the Remote Explorer view.":
             "Explorateur distant : le serveur continue de tourner en arrière-plan — arrêtez-le depuis la vue Remote Explorer.",
-        "Remote explorer: navigate to a folder in the left file explorer, press 'Set current folder as new sync root folder', click 'Start Remote Explorer NextSync server', then run {command} on your Next.":
-            "Explorateur distant : accédez à un dossier dans l'explorateur de gauche, appuyez sur 'Set current folder as new sync root folder', cliquez sur 'Start Remote Explorer NextSync server', puis exécutez {command} sur votre Next.",
+        "Remote explorer: navigate to a folder in the left file explorer, click 'Start Remote Explorer NextSync server', then run {command} on your Next.":
+            "Explorateur distant : accédez à un dossier dans l'explorateur de gauche, cliquez sur 'Start Remote Explorer NextSync server', puis exécutez {command} sur votre Next.",
         "Remote explorer: port {port} is already in use — is another ZX-Next-Unite (or NextSync server) already running?":
             "Explorateur distant : le port {port} est déjà utilisé — un autre ZX-Next-Unite (ou serveur NextSync) tourne-t-il déjà ?",
         "Remote explorer: the Next disconnected (BREAK / Bye) — restarting the listen server; run {command} on your Next to reconnect.":
@@ -9881,8 +9881,8 @@ CATALOGS = {
             "Envoi via NextSync : rien à envoyer dans {folder}.",
         "Sending {folder} via Remote Explorer (-listen) → {target} …":
             "Envoi de {folder} via l'Explorateur distant (-listen) → {target} …",
-        "Set a sync root folder first: navigate to the folder in the left local file explorer and press 'Set current folder as new sync root folder'.":
-            "Choisissez d'abord un dossier racine de synchronisation : accédez-y dans l'explorateur local de gauche et appuyez sur 'Set current folder as new sync root folder'.",
+        "Set a sync root folder first: navigate to the folder in the left local file explorer.":
+            "Choisissez d'abord un dossier racine de synchronisation : accédez-y dans l'explorateur local de gauche.",
         "Skipped (already exists): {path}":
             "Ignoré (existe déjà) : {path}",
         "Refused {path}: it is one of ZX-Next-Unite's own files (its settings, logs, programs or downloads).":

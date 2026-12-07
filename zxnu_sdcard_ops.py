@@ -2063,9 +2063,16 @@ def build_local_explorer_ops(
                 tabs.setCurrentIndex(TRANSFER_SUBTAB_REMOTE)
             finally:
                 host._re_open_restoring = False
+        # The sync root is never asked for: it is the folder the Remote
+        # Explorer's local pane shows, adopted here if none is on record
+        # yet (host._re_adopt_sync_root).
+        _adopt = getattr(host, "_re_adopt_sync_root", None)
+        if _adopt is not None:
+            _adopt()
         if not getattr(host, "_re_sync_root", ""):
-            # The listen server refuses to start without a sync root; say
-            # so with a toast HERE instead of a log line on another tab.
+            # No folder at all can be used, and the listen server refuses
+            # to start without a sync root; say so with a toast HERE
+            # instead of a log line on another tab.
             host._show_toast(
                 "Remote Explorer NextSync server not started",
                 "Please select a sync root first on the NextSync Remote "

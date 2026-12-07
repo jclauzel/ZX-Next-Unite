@@ -87,11 +87,14 @@ emulator launch buttons below:
   A path with no drive letter needs no quotes: `.sync5 -send somefile.tap`
   sends from the folder you are in. On a first run the sync root defaults to
   the folder the app was started from, so the Remote Explorer server can
-  start straight away; choose another one any time. The Remote Explorer's listener does not
+  start straight away, with nothing asked. From then on the sync root is
+  simply the folder the Remote Explorer's left pane shows: browse to another
+  folder and the sync root follows, with no button to press. The Remote Explorer's listener does not
   serve `-send`, and `-send` cannot be combined with `-listen`.
 - ⭐ **Remote Explorer** — a two-pane file manager for your Next's **real
   filesystem over Wi-Fi**: browse, drag & drop, upload/download and manage files
-  (new folder, delete) directly — no SD-card swapping. Run `.sync5`
+  (new folder, delete) directly — no SD-card swapping. The folder the left
+  pane shows is the NextSync sync root: there is nothing to set. Run `.sync5`
   on the Next to connect, and launch the app with the
   `-start-remote-explorer-listener` switch to have the listen server running
   from startup with no clicks. See the

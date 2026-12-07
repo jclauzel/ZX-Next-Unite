@@ -47,8 +47,28 @@ Requires pygame.
 `python zx-next-unite.py -start-remote-explorer-listener` opens the NextSync
 tab's Remote Explorer view and starts its `.sync5 -listen` server right at
 startup using the saved sync root (this run only — the saved Settings are not
-modified; without a saved sync root the usual "pick a sync root first"
-advisory is logged instead).
+modified; without a saved sync root one is adopted silently, see below).
+
+**The sync root follows the Remote Explorer's local pane** (after 9.7.84, not
+yet versioned). The 'Set current folder as new sync root folder' button of
+that pane and its "Set this folder as the new sync root?" question are gone:
+every move of the pane goes through `RemoteExplorerWidget._set_local_dir`,
+which calls `_follow_sync_root` — the host (`_re_on_sync_root_changed`) is told
+once per CHANGE and persists it, with no question, toast or console line. The
+path box remembers only what is typed or picked in it (plus its menu's
+'Remember this folder', as on the SD Card tab). At build the pane opens on the
+saved sync root, else the folder it was last in, else home — the saved root
+FIRST on purpose: a cfg from before the follow can hold a confirmed root and a
+merely browsed folder, and opening on the latter would make it the folder a
+Classic sync sends with no action of the user's. Nothing asks for a sync root
+any more: `_fill_default_nextsync_root` (silent; also covers a saved root that
+is gone) and `host._re_adopt_sync_root` (the pane's folder, the saved root, the
+default) stand in before any guard refuses. The Legacy NextSync tab keeps its
+own explorer, its own button and its own run-time root
+(`left_file_nextsync_explorer_selection_full_filename_path`, read from the
+shared `SETTING_NEXTSYNC_EXPLORERPATH` at load only). Pinned by
+`test_sync_root_and_local_pane`, `test_sync_root_empty_configuration`,
+`test_default_sync_root.py` and the offscreen suite's phases 6, 11 and 17.
 
 ## Packaging (optional)
 
