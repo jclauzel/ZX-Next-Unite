@@ -3563,9 +3563,9 @@ def phase_props():
           all(shown(party=v) == [] for v in (311, "311", " 311 ", "", None, 0)),
           [shown(party=v) for v in (311, "311", " 311 ", "", None, 0)])
 
-    # ---- GetIt's rating: off unless allowed; then ONE attempt, for the property lines alone ----
-    check("GetIt's rating request is OFF as shipped: nothing says its address only reads",
-          zxnu_browse.GETIT_RATING_REQUEST is False)
+    # ---- GetIt's rating: one switch; ONE attempt, for the property lines alone ----
+    check("GetIt's rating request is ON as shipped (9.7.85: the rating is what was asked for)",
+          zxnu_browse.GETIT_RATING_REQUEST is True)
     calls, answer = [], [b"9.9:10"]
 
     def fetch_once(url, headers=None, timeout=None):
@@ -3595,7 +3595,8 @@ def phase_props():
         def rating_service(fail=()):
             return make_service(details=FakeDetails(fail=set(fail)))
 
-        # Off (as shipped): nothing leaves the PC, whatever is asked.
+        # Off (the switch): nothing leaves the PC, whatever is asked.
+        zxnu_browse.GETIT_RATING_REQUEST = False
         del calls[:]
         service, _src = rating_service()
         t = service.query("latest", src="getit")["t"]

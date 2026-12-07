@@ -40,6 +40,25 @@ on:
   pull_request:
   workflow_dispatch:
 
+# THE SAME FILES ARE TESTED ONCE (9.7.85). A release used to run the suite
+# three times over the same files: on the pull request, again on main after
+# the merge, and a third time in release.yml on the tag (Julien, looking at
+# the Actions page: "looks like we again have two merges going for two
+# branches"). A leg that passes now uploads a one-line artifact named after
+# the TREE it tested (tested-<tree>-py<version>): the files, not the commit,
+# so the merge commit on main and the tag on it are recognised as the pull
+# request's own files. A later leg that finds that artifact skips the
+# install, the lint and the suite, and still reports (the required checks
+# must always report). release.yml's test job asks the same question.
+# Anything that goes wrong while asking runs the suite: a false "already
+# tested" would be a green check for code nobody ran. A run started by
+# hand (workflow_dispatch) always runs the suite.
+#
+# actions: read is for listing those artifacts; nothing here writes.
+permissions:
+  contents: read
+  actions: read
+
 # A new push to the same branch supersedes an in-flight run: the suite
 # takes minutes and only the newest commit's result is interesting.
 concurrency:
@@ -69,7 +88,28 @@ jobs:
         # Fails OPEN - anything unexpected (a missing base sha, a diff that
         # errors) runs the suite, because a false "skip" would report a green
         # required check for code nobody tested.
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          # The tree under test: for a pull request, the merge of its head
+          # into its base, which is what the merge commit on main will hold.
+          tree=$(git rev-parse 'HEAD^{tree}')
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          echo "tree under test: $tree"
+          if [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
+            # Already tested on this Python (the note on the triggers)? Any
+            # failure of the question is "no".
+            seen=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=tested-$tree-py${{ matrix.python-version }}&per_page=5" \
+                     --jq '[.artifacts[] | select(.expired | not)] | length' 2>/dev/null || echo 0)
+            case "$seen" in
+              (''|*[!0-9]*) seen=0 ;;
+            esac
+            if [ "$seen" -gt 0 ]; then
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::these same files already passed the suite on Python ${{ matrix.python-version }} (artifact tested-$tree-py${{ matrix.python-version }}): not run again"
+              exit 0
+            fi
+          fi
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             echo "Not a pull request - running the suite."
@@ -135,3 +175,16 @@ jobs:
         # test_retro_log_widget.py NEEDS the real platform — pygame crashes
         # natively under a forced offscreen (segfaulted the 3.10 leg on CI).
         run: xvfb-run -a python tests/run_all.py
+      # Only after the lint and the suite have passed (the note on the
+      # triggers): what a later run of the same files looks for.
+      - name: Note these files as tested
+        if: steps.scope.outputs.run == 'true'
+        run: echo "tree ${{ steps.scope.outputs.tree }} passed the lint and the suite on Python ${{ matrix.python-version }} in run $GITHUB_RUN_ID" > tested.txt
+      - name: Record these files as tested
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: tested-${{ steps.scope.outputs.tree }}-py${{ matrix.python-version }}
+          path: tested.txt
+          retention-days: 30
+          if-no-files-found: error

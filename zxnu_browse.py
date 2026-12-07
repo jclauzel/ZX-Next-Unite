@@ -1304,16 +1304,20 @@ def _party_place(value):
     return str(place) if place > 0 else ""
 
 
-#: Whether GetIt is asked for an entry's rating (GET /nx/<id>/r/). OFF. That
-#: address was found by trying the entry's sibling paths; it answered
-#: 'score:votes' once ('9.9:10', what GetIt-II showed for that entry), and
-#: NOTHING says it only reads: no documentation of GetIt's server and no
-#: source of GetIt-II is at hand. A request that might record a vote, or
-#: count as a download, is not made on a guess: while this is False no such
-#: request leaves the PC and a GetIt entry has no Rating line (a rating that
-#: a `details` stand-in gives is still shown). Switch it on once GetIt's
-#: author says the address is a read.
-GETIT_RATING_REQUEST = False
+#: Whether GetIt is asked for an entry's rating (GET /nx/<id>/r/). ON
+#: (9.7.85): the rating is what Julien asked this change for ("Getit shows
+#: the right meta information including rating can you please add the
+#: same?"). The address is not documented anywhere at hand: it was found
+#: beside the entry's other addresses and answers 'score:votes' ('9.9:10',
+#: what GetIt-II showed for that entry). What says it only READS: a vote
+#: would need a score, and the request carries none; and the entry's vote
+#: count stayed at 10 across the several requests made while this was
+#: written and run on MAME (GetIt-II showed 10 before them, the Next showed
+#: 10 after). That is evidence, not GetIt's author's word: set this False
+#: and no such request leaves the PC, a GetIt entry then having no Rating
+#: line (a rating a `details` stand-in gives is still shown). One attempt,
+#: four seconds, only for the property lines (BrowseService._rating_for).
+GETIT_RATING_REQUEST = True
 
 
 def _fetch_once(url, headers=None, timeout=RATING_REQUEST_TIMEOUT):
