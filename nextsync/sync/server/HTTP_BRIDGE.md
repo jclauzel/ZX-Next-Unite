@@ -1105,7 +1105,7 @@ for as long as the result lives.
 
 | Source | Asked | Gives |
 |---|---|---|
-| GetIt | the entry's own record (`/nx/<id>/f/`), ONE request. Its rating is not asked for: see **GetIt's rating** below | its description, version and date; one picture; for the property lines its file's name (the base name of its link) and its downloads |
+| GetIt | the entry's own record (`/nx/<id>/f/`), ONE request; for the property lines one more, for its rating: see **GetIt's rating** below | its description, version and date; one picture; for the property lines its file's name (the base name of its link) and its downloads |
 | ZXDB | the entry (`/entries/<id>`; the request a sheet's thumbnail makes, made once for both) | its description or, without one, its remarks; the whole genre; every screen and inlay; for the property lines its publisher, machine and language |
 | zxArt | the production, its releases, its authors | its description; the names of its groups and authors, which the list has as numbers; its pictures and those its releases add; for the property lines the number of votes its rating is made of |
 | itch.io | nothing: the library's record came whole with the list, so this is never pending for long and cannot fail | its short text as the description; one picture, its cover |
@@ -1222,7 +1222,7 @@ value.** What each source sends, the most useful first:
 
 | Source | Lines |
 |---|---|
-| GetIt | `Author`, `File` (the download's file name alone, without the folders of its link), `Size`, `Downloads`, `GetIt id`, `Date`, as GetIt-II shows them; then `Category`, `Version`, and last `Rating` - **which is not sent as shipped**: see **GetIt's rating** below. When all nine are known the version shares the size's line (`Size      37KB v1.2`), so none is dropped |
+| GetIt | `Author`, `File` (the download's file name alone, without the folders of its link), `Size`, `Downloads`, `GetIt id`, `Date`, as GetIt-II shows them; then `Category`, `Version`, and last `Rating` (one more request, with a switch: see **GetIt's rating** below). When all nine are known the version shares the size's line (`Size      37KB v1.2`), so none is dropped |
 | ZXDB | `Author`, `Publisher` (when it is not the author), `Genre`, `Year`, `Machine`, `Language` |
 | zxArt | `Author`, `Genre`, `Year`, `Rating`; a picture: `Author`, `Type`, `Year`, `Party` (by name only), `Place` (when it is one), `Views`, `Tags`, `Rating` |
 | itch.io | `Author`, `Type` (the library's record gives no more) |
@@ -1241,22 +1241,22 @@ values first, then the space after its stars, and its votes last. An entry
 nobody rated has no rating line. The header's own rating byte (6) is what
 it always was.
 
-**GetIt's rating is not asked for, as shipped.** GetIt's list and its
-record of an entry carry no rating; GetIt-II shows one, and the only
-address found that gives it is `GET /nx/<id>/r/` (it answered `9.9:10`,
-score and votes, for the entry of the picture). Nothing at hand says that
-address only READS - there is no documentation of GetIt's server here and
-no source of GetIt-II - and a request that might count as a vote or a
-download is not made on a guess. So the bridge does not make it
-(`zxnu_browse.GETIT_RATING_REQUEST`, `False`), a GetIt entry has **no
-`Rating` line**, and zxArt's rating is unchanged. When GetIt's author
-confirms the address is a read, switching that one constant on is all it
-takes, and the request is then held to this: **one attempt** (no retry), a
-4-second wait, made by itself after the entry's own record has come, only
-when the property lines are asked for (`p=1`), once per entry of a result,
-never for an entry whose record failed - and a rating that does not come
-is a line left out, never a failure and never a wait of more than six
-seconds.
+**GetIt's rating is one more request, and one switch.** GetIt's list and
+its record of an entry carry no rating; GetIt-II shows one, and the only
+address found that gives it is `GET /nx/<id>/r/` (it answers `9.9:10`,
+score and votes, for the entry of the picture). There is no documentation
+of GetIt's server at hand and no source of GetIt-II. What says the address
+only READS: the request carries no score, which a vote would need, and the
+entry's vote count stayed at 10 across the several requests made while
+this was built and run. On that evidence the request is made
+(`zxnu_browse.GETIT_RATING_REQUEST`, `True`: the rating is what the lines
+were asked for); set it `False` and no such request leaves the PC, a GetIt
+entry then having **no `Rating` line** (zxArt's rating is unchanged either
+way). The request is held to this: **one attempt** (no retry), a 4-second
+wait, made by itself after the entry's own record has come, only when the
+property lines are asked for (`p=1`), once per entry of a result, never
+for an entry whose record failed - and a rating that does not come is a
+line left out, never a failure and never a wait of more than six seconds.
 
 The GetIt entry of the picture, as it is sent today:
 
@@ -1268,9 +1268,10 @@ Downloads 595
 GetIt id  e1a936
 Date      05-11-26
 Category  App
+Rating ***** 9.9(10)
 ```
 
-(With the rating allowed, one more line: `Rating ***** 9.9(10)`.)
+(With the switch off, the last line is not sent.)
 
 **The JSON form** with `p=1` has one key more, `props`: the facts with
 their values whole, `[{"label": "Author", "value": "em00k", "ink": 255},
