@@ -89,7 +89,12 @@ emulator launch buttons below:
   the folder the app was started from, so the Remote Explorer server can
   start straight away, with nothing asked. From then on the sync root is
   simply the folder the Remote Explorer's left pane shows: browse to another
-  folder and the sync root follows, with no button to press. The Remote Explorer's listener does not
+  folder and the sync root follows, with no button to press. One exception,
+  for safety: a drive's root, your home folder (or a folder above it) and a
+  system folder never become the sync root just because you walked there —
+  a Legacy sync sends everything under its root. You can still browse and
+  transfer there; the sync root stays the last folder that may be one, and
+  the path box's tooltip shows which. The Remote Explorer's listener does not
   serve `-send`, and `-send` cannot be combined with `-listen`.
 - ⭐ **Remote Explorer** — a two-pane file manager for your Next's **real
   filesystem over Wi-Fi**: browse, drag & drop, upload/download and manage files

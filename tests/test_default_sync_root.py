@@ -352,8 +352,28 @@ _sync = pane_src[pane_src.index("def _re_on_sync_root_changed"):]
 _sync = _sync[:_sync.index("def _re_adopt_sync_root")]
 check("a sync root that follows the pane is saved unless it is the value already "
       "on record (a build rewrites nothing), and never spoken of on screen",
-      "!= host._re_sync_root:" in _sync and "save_configuration_file()" in _sync
+      "!= host._re_sync_root:" in _sync and "_re_save_soon()" in _sync
       and "add_nextsync_log_window" not in _sync and "_show_toast" not in _sync)
+
+
+def _handler(name):
+    body = pane_src[pane_src.index(f"    def {name}("):]
+    return body[:body.index("\n    def ", 10)]
+
+
+check("...by the ONE save a navigation step makes: the folder browsed, the sync root "
+      "and the remembered list set their key and share _re_save_soon, none saves "
+      "by itself (tests/test_ui_offscreen.py phase 11 counts the writes)",
+      all("_re_save_soon()" in _handler(name)
+          and "save_configuration_file()" not in _handler(name)
+          for name in ("_re_on_local_dir_changed", "_re_on_sync_root_changed",
+                       "_re_on_local_history_changed")))
+check("a root that is no longer a folder is no root: the adoption checks the one in "
+      "hand before it returns it, and the pane's own before it takes it",
+      "os.path.isdir(host._re_sync_root)" in _adopt
+      and _adopt.index("os.path.isdir(host._re_sync_root)")
+      < _adopt.index("return host._re_sync_root")
+      and "if shown and os.path.isdir(shown):" in _adopt)
 _build = pane_src[pane_src.index("def _nextsync_build_remote_explorer"):]
 _build = _build[:_build.index("widget = RemoteExplorerWidget(")]
 check("the Remote Explorer is never built on nothing: the default stands in when "
@@ -382,6 +402,30 @@ _ms = mcp_src[mcp_src.index("def set_sync_root"):]
 _ms = _ms[:_ms.index("def listener_start")]
 check("MCP's nextsync_set_sync_root moves the pane (the sync root follows it)",
       "widget.set_local_dir(norm)" in _ms and "_commit_sync_root" not in mcp_src)
+check("...after refusing, with the reason, a folder that must not be a sync root (a "
+      "drive root, the home folder...): the pane would go there and keep the old "
+      "root, and the tool would have answered \"set\"",
+      "nextsync_root_unsuitable(norm)" in _ms
+      and _ms.index("nextsync_root_unsuitable(norm)") < _ms.index("widget.set_local_dir(norm)")
+      and "cannot be the sync root" in _ms)
+
+# ---- the texts no longer send the user to SET a sync root (the button is gone) --------
+i18n_src = open(os.path.join(REPO, "zxnu_i18n.py"), encoding="utf-8").read()
+_GONE = ("Please set a sync root folder on the left local file explorer",
+         "Next: Select a sync root folder",
+         "Set a sync root folder first: navigate to the folder in the left local file explorer.",
+         "Define a sync root folder first, on the NextSync tab's Remote Explorer view.",
+         "Please select a sync root first on the NextSync Remote Explorer tab and retry.")
+_everything = pane_src + sd_src + set_src + i18n_src + open(
+    os.path.join(REPO, "zxnu_config_io.py"), encoding="utf-8").read()
+check("no text tells the user to set, select or define a sync root any more",
+      not any(text in _everything for text in _GONE),
+      str([text for text in _GONE if text in _everything]))
+check("...they say what is true now: browse to a folder, it becomes the sync root",
+      'Browse to a folder on the left: it becomes the sync root"' in pane_src
+      and '"Next: Browse to a folder on the left"' in pane_src
+      and pane_src.count("it becomes the sync root") >= 2
+      and "it becomes the sync root" in set_src and "it becomes the sync root" in sd_src)
 
 print()
 if FAIL:

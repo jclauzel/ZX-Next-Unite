@@ -799,24 +799,33 @@ curl "http://localhost/u/list?mode=latest&src=zxart&k=2&json=1"
 * `k` with any other `src`, or with none, is ignored: the usual list, byte
   15 zero, no `kind` in the JSON. A `k` that is not 0, 1 or 2 is a `400`
   (`bad k`), whatever the source.
-* **By letter is not the tab's own request.** The tab asks zxArt for
-  `filter:title~<letter>`, and zxArt ignores that filter today (2026-12:
-  every letter answers the whole catalogue, from `!` on). The bridge finds
-  the first title that starts with the text by walking zxArt's title order,
-  as the tab's own SEARCH does, and lists the run of titles that follow:
-  200 at the most. It takes some seventeen small requests, about ten
-  seconds: the list is pending meanwhile, like any list. The picture search
-  walks the pictures' title order the same way, for the same reason.
+* **By letter is the tab's own list, and not by zxArt's title filter.**
+  zxArt ignores `filter:title~<letter>` today (2026-12: every letter
+  answers the whole catalogue, from `!` on), which is what the tab's By
+  letter view and its picture search asked until 9.7.85: every letter
+  listed the same productions. Both, in the tab and here, now find the
+  first title that starts with the text by walking zxArt's title order, as
+  the tab's SEARCH always has, and list the run of titles that follow: 200
+  at the most. `#` is the titles that start with a digit. It takes some
+  seventeen small requests, about ten seconds: the list is pending
+  meanwhile, like any list (and the tab shows its busy state). The picture
+  search walks the pictures' title order the same way.
 * **A picture is an entry like any other**: zxArt's source byte, its
   thumbnail in `/u/sheet`, and in `/u/item` its own record (the names of
   its authors, its text) with the picture itself as its one picture for
   `/u/pic`. Its property lines (`p=1`) are `Author`, `Type` (its format:
-  `standard`...), `Year`, `Views`, `Tags` and `Rating`; `Party` and `Place`
-  when its record has them. zxArt counts no votes for a picture, so its
-  rating has none. Its download follows the app's rule for zxArt, as a
-  production's does: where the tab offers one, the manifest is ONE file,
-  the original as its author made it (`.scr` and the like); otherwise
-  `/u/files` is a `403` and the picture is to look at.
+  `standard`...), `Year`, `Views`, `Tags` and `Rating`; `Place` when it
+  was placed at a party (zxArt writes `0` for a picture that was not: no
+  line), and `Party` only when its record NAMES one - zxArt's records carry
+  the party's number, which is never shown. zxArt counts no votes for a
+  picture, so its rating has none. Its download follows the app's rule for
+  zxArt, as a production's does: where the tab offers one, the manifest is
+  ONE file, the original as its author made it (`.scr` and the like);
+  otherwise `/u/files` is a `403` and the picture is to look at. **A
+  picture with no original file is always to look at**: it never carries
+  the download flag, in `/u/list` or in `/u/item`, and its `/u/files` is a
+  `403` - with the flag up a Next would offer D and then be told there is
+  nothing to download.
 
 **Results and tokens.** The first request (no `t`) asks the catalogues and
 makes a *result*; every answer carries its token `t`, a number from 1 to
@@ -1096,7 +1105,7 @@ for as long as the result lives.
 
 | Source | Asked | Gives |
 |---|---|---|
-| GetIt | the entry's own record (`/nx/<id>/f/`), then its rating (`/nx/<id>/r/`, which answers `score:votes`; a rating that does not come is a line left out, never a failure) | its description, version and date; one picture; for the property lines its file's name, its downloads and its rating |
+| GetIt | the entry's own record (`/nx/<id>/f/`), ONE request. Its rating is not asked for: see **GetIt's rating** below | its description, version and date; one picture; for the property lines its file's name (the base name of its link) and its downloads |
 | ZXDB | the entry (`/entries/<id>`; the request a sheet's thumbnail makes, made once for both) | its description or, without one, its remarks; the whole genre; every screen and inlay; for the property lines its publisher, machine and language |
 | zxArt | the production, its releases, its authors | its description; the names of its groups and authors, which the list has as numbers; its pictures and those its releases add; for the property lines the number of votes its rating is made of |
 | itch.io | nothing: the library's record came whole with the list, so this is never pending for long and cannot fail | its short text as the description; one picture, its cover |
@@ -1213,9 +1222,9 @@ value.** What each source sends, the most useful first:
 
 | Source | Lines |
 |---|---|
-| GetIt | `Author`, `File` (the download's file name), `Size`, `Downloads`, `GetIt id`, `Date`, as GetIt-II shows them; then `Category`, `Version`, and last `Rating`. When all nine are known the version shares the size's line (`Size      37KB v1.2`), so none is dropped |
+| GetIt | `Author`, `File` (the download's file name alone, without the folders of its link), `Size`, `Downloads`, `GetIt id`, `Date`, as GetIt-II shows them; then `Category`, `Version`, and last `Rating` - **which is not sent as shipped**: see **GetIt's rating** below. When all nine are known the version shares the size's line (`Size      37KB v1.2`), so none is dropped |
 | ZXDB | `Author`, `Publisher` (when it is not the author), `Genre`, `Year`, `Machine`, `Language` |
-| zxArt | `Author`, `Genre`, `Year`, `Rating` |
+| zxArt | `Author`, `Genre`, `Year`, `Rating`; a picture: `Author`, `Type`, `Year`, `Party` (by name only), `Place` (when it is one), `Views`, `Tags`, `Rating` |
 | itch.io | `Author`, `Type` (the library's record gives no more) |
 | the program's own update (`/u/update`) | `Version`, `For` (ZX Next Remote or ZX Next Transfer), `Size` once the file is on this PC |
 
@@ -1232,7 +1241,24 @@ values first, then the space after its stars, and its votes last. An entry
 nobody rated has no rating line. The header's own rating byte (6) is what
 it always was.
 
-The GetIt entry of the picture:
+**GetIt's rating is not asked for, as shipped.** GetIt's list and its
+record of an entry carry no rating; GetIt-II shows one, and the only
+address found that gives it is `GET /nx/<id>/r/` (it answered `9.9:10`,
+score and votes, for the entry of the picture). Nothing at hand says that
+address only READS - there is no documentation of GetIt's server here and
+no source of GetIt-II - and a request that might count as a vote or a
+download is not made on a guess. So the bridge does not make it
+(`zxnu_browse.GETIT_RATING_REQUEST`, `False`), a GetIt entry has **no
+`Rating` line**, and zxArt's rating is unchanged. When GetIt's author
+confirms the address is a read, switching that one constant on is all it
+takes, and the request is then held to this: **one attempt** (no retry), a
+4-second wait, made by itself after the entry's own record has come, only
+when the property lines are asked for (`p=1`), once per entry of a result,
+never for an entry whose record failed - and a rating that does not come
+is a line left out, never a failure and never a wait of more than six
+seconds.
+
+The GetIt entry of the picture, as it is sent today:
 
 ```
 Author    em00k
@@ -1242,8 +1268,9 @@ Downloads 595
 GetIt id  e1a936
 Date      05-11-26
 Category  App
-Rating ***** 9.9(10)
 ```
+
+(With the rating allowed, one more line: `Rating ***** 9.9(10)`.)
 
 **The JSON form** with `p=1` has one key more, `props`: the facts with
 their values whole, `[{"label": "Author", "value": "em00k", "ink": 255},
@@ -1267,11 +1294,11 @@ Next; nothing is asked on this PC.**
 | Parameter | Meaning |
 |---|---|
 | `f` | the program's flavor, the `.nex` it is: `n2n`, `httpbridge` or `zxnt`. Required |
-| `v` | the version it runs, digits and dots, 11 characters at most (`1.21.0`). Required |
+| `v` | the version it runs: numbers with ONE dot between them, 11 characters at most (`1.21.0`, `1.21`, `2`). Required |
 
 | Status | When |
 |---|---|
-| `400` | `f` or `v` is missing or is not one |
+| `400` | `f` or `v` is missing or is not one. A `v` that is not a version is refused, never guessed at: `1.`, `.1`, `1..2`, `1.21a`, `...` are all `400`s |
 | `401` | the bearer token, as for every route |
 | `501` | this bridge has no catalogue service |
 | `204`, `Content-Length: 0` | nothing newer to offer: the check is switched off (Settings, the ZX Next Remote update check), nothing newer is known, or the newest package has no `zxnextremote-<flavor>.nex` |
@@ -1330,9 +1357,14 @@ other:
    answer serves the next ask. When itch.io has a version newer than both
    the Next's and the package's, THAT version is offered; it is downloaded
    and extracted (where the Settings tab's update check puts it) when the
-   Next asks for the manifest, not during `/u/update`.
+   Next asks for the manifest, not during `/u/update`. That download and
+   the Settings tab's own "update now" write the same zip into the same
+   folder: they take one lock, so only one of them downloads at a time and
+   the other then finds the package on the PC.
 
-"Newer" compares the dotted numbers (`1.22.0` is newer than `1.9.3`); an
+"Newer" compares the versions as their NUMBERS, the shorter one padded
+with zeros: `1.22.0` is newer than `1.9.3`, and `1.21` and `1.21.0` are
+the same version - a Next that says `1.21` is not offered `1.21.0`. An
 equal or an older version is a `204`.
 
 Each ask is one line of the app's NextSync console:

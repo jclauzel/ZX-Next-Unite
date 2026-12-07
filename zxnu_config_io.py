@@ -29,6 +29,7 @@ from PySide6.QtCore import (Qt, QTimer)
 from PySide6.QtGui import (QGuiApplication, QPixmap)
 
 from zxnu_config import *
+from zxnu_api import zxart_repair_favorite
 from zxnu_i18n import ui_tr_now
 from zxnu_gallery import *
 from zxnu_http_bridge import flask_available
@@ -263,8 +264,9 @@ def build_config_io(
                     else getattr(host, "_re_sync_root", "")):
                 host._show_toast(
                     "Remote Explorer autostart not enabled",
-                    "Define a sync root folder first, on the "
-                    "NextSync tab's Remote Explorer view.",
+                    "No folder can be the sync root yet: browse to a "
+                    "folder in the left pane of the NextSync tab's Remote "
+                    "Explorer view, it becomes the sync root.",
                     variant="yellow", duration_ms=5000)
                 return
             host._nextsync_re_toggle_server()
@@ -1441,6 +1443,9 @@ def build_config_io(
                             _id  = str(_it.get("id") or "")
                             if not _src or not _id:
                                 continue
+                            # A zxArt picture starred on 9.7.84 or earlier
+                            # may carry a kind nothing knows ("zxart_pic").
+                            zxart_repair_favorite(_it)
                             host._favorites.append(_it)
                             host._favorites_index.add((_src, _id))
                 if hasattr(host, "_fav_update_tab_badge"):

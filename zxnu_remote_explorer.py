@@ -515,6 +515,63 @@ def _same_local_dir(a, b):
     return _norm(a) == _norm(b)
 
 
+def sync_root_may_not_follow(path, home=None, env=None):
+    """Why the sync root must not FOLLOW the local pane to *path*, or ""
+    when it may: a drive root, the home folder, a folder above it or a
+    system folder never becomes the sync root because the pane was walked
+    there (a Classic sync sends everything under its root).
+
+    These are the rules of zxnu_config.nextsync_root_unsuitable, the one
+    the default sync root is chosen by, WITHOUT its last one, the write
+    test. On Windows that test creates and removes a file in the folder,
+    and that changes the folder's modified date (measured: it does, in
+    under a millisecond). Once, for a default being chosen, nobody sees it;
+    here it would run at every step of a walk through the disk and stamp
+    today's date on every folder merely looked at. A folder that cannot be
+    written to may therefore become the sync root by being browsed, as it
+    could with the button this replaced: a sync that needs to write there
+    says so then. tests/test_remote_explorer_widget.py holds the two
+    functions to the same answers on everything but that test.
+
+    *home* and *env* are for tests (default: the real home folder and
+    ``os.environ``)."""
+    if not path:
+        return "no folder"
+    try:
+        real = os.path.realpath(os.path.abspath(path))
+    except (OSError, ValueError):
+        return "unresolvable"
+    if not os.path.isdir(real):
+        return "not a folder"
+    if os.path.dirname(real) == real:
+        return "a drive or filesystem root"
+    key = os.path.normcase(real)
+    try:
+        home_dir = os.path.realpath(home if home is not None
+                                    else os.path.expanduser("~"))
+    except (OSError, ValueError):
+        home_dir = ""
+    if home_dir:
+        home_key = os.path.normcase(home_dir)
+        if key == home_key:
+            return "the home folder itself"
+        if home_key.startswith(key.rstrip("\\/") + os.sep):
+            return "a folder above the home folder"
+    env = os.environ if env is None else env
+    for var in ("SystemRoot", "windir", "ProgramFiles", "ProgramFiles(x86)",
+                "ProgramW6432"):
+        base = (env.get(var) or "").strip()
+        if not base:
+            continue
+        try:
+            base_key = os.path.normcase(os.path.realpath(base))
+        except (OSError, ValueError):
+            continue
+        if key == base_key or key.startswith(base_key.rstrip("\\/") + os.sep):
+            return "a system folder"
+    return ""
+
+
 def _norm_remote_dir(p):
     """Normalise a saved Next-side folder path to an absolute posix dir.
 
@@ -1754,13 +1811,11 @@ class RemoteExplorerWidget(QWidget):
             log=lambda msg: self._log(msg),
             offer_remember=True)
         self.local_path_edit.setPlaceholderText("Sync root folder...")
-        self.local_path_edit.setToolTip(
-            "The local folder this pane is showing: it is the NextSync sync root.\n"
-            "Type a path here, or pick a remembered one from the arrow, to go\n"
-            "there; navigating the explorer below updates it too, and the sync\n"
-            "root follows.\n"
-            "Right-click to remember this folder and for list options, or press\n"
-            "Delete on a dropdown entry.")
+        # Its tooltip says what the sync root IS, and is rewritten whenever
+        # that changes (_show_sync_root_hint): on a folder that cannot be a
+        # sync root - a drive root, the home folder - the pane and the root
+        # are two folders, and this is where the real one is to be read.
+        self.local_path_edit.setToolTip(self.LOCAL_PATH_TIP)
         self.local_path_edit.editingFinished.connect(self._on_path_edit)
         # activated, NEVER currentIndexChanged: the pane writes this box on
         # every move, and through currentIndexChanged each of those writes
@@ -1826,11 +1881,21 @@ class RemoteExplorerWidget(QWidget):
         # (a root the user confirmed, and one merely browsed), and opening
         # on the browsed one would make it the sync root with no action of
         # the user's at all - the folder a Classic sync sends. From this
-        # build on the two are the same folder at every close, so the pane
-        # still comes back where it was left.
+        # build on the two differ at a close in one case only: the pane was
+        # left on a folder the sync root does not follow to (a drive root,
+        # the home folder: sync_root_may_not_follow). The pane comes back
+        # THERE, where it was left, and the sync root stays the saved one.
+        # The saved root is taken as it is (saved=True): the user chose it,
+        # or the app's own default chooser did. The rule that keeps a drive
+        # root or the home folder from BECOMING the sync root is for the
+        # folders the pane walks to afterwards (and for the two fallbacks).
         browse = normalize_history_folder(local_browse_dir or "")
         if local_start_dir and os.path.isdir(local_start_dir):
-            self._set_local_dir(local_start_dir)
+            self._set_local_dir(local_start_dir, saved=True)
+            if (browse and os.path.isdir(browse)
+                    and not _same_local_dir(browse, local_start_dir)
+                    and sync_root_may_not_follow(browse)):
+                self._set_local_dir(browse)     # the root stays where it is
         elif browse and os.path.isdir(browse):
             self._set_local_dir(browse)
         else:
@@ -1904,8 +1969,8 @@ class RemoteExplorerWidget(QWidget):
 
         # Idle-status provider: the host app can plug in a callable that
         # returns the "Next: …" text to show while DISCONNECTED, so the
-        # label reflects the real setup stage ("Select a sync root folder",
-        # "Start NextSync server", "waiting for .sync5 -listen…") instead
+        # label reflects the real setup stage ("Browse to a folder on the
+        # left", "Start NextSync server", "waiting for .sync5 …") instead
         # of always claiming to be waiting for the dot.
         self._idle_status_provider = None
         # Idle-DETAILS provider: a second host callable whose multi-line text
@@ -7001,7 +7066,16 @@ class RemoteExplorerWidget(QWidget):
                     self.local_drive_combo.setCurrentIndex(i)
                 return
 
-    def _set_local_dir(self, path, remember=False):
+    #: The path box's tooltip while the folder shown is the sync root.
+    LOCAL_PATH_TIP = (
+        "The local folder this pane is showing: it is the NextSync sync root.\n"
+        "Type a path here, or pick a remembered one from the arrow, to go\n"
+        "there; navigating the explorer below updates it too, and the sync\n"
+        "root follows.\n"
+        "Right-click to remember this folder and for list options, or press\n"
+        "Delete on a dropdown entry.")
+
+    def _set_local_dir(self, path, remember=False, saved=False):
         """Point the pane at `path`: EVERY move of the local pane comes
         through here (a double-click, Up, the ".." row, the drive box, the
         path box, the startup restore, the host's and MCP's set_local_dir),
@@ -7010,8 +7084,19 @@ class RemoteExplorerWidget(QWidget):
         `remember` puts the folder in the path box's list: a path typed or
         picked in the box does, plain navigation does not - the SD Card
         tab's rule, for the same reason (a list of every folder walked
-        through is no list at all)."""
-        path = path.replace("\\", "/") if path else path
+        through is no list at all). `saved` is for the build alone: the
+        folder is the sync root on record, taken as it is.
+
+        The folder is made ABSOLUTE first, before anything reads it: a
+        relative path typed in the box ('..', '.') was otherwise shown,
+        reported and saved as typed - a sync root of '..', read against
+        whatever folder the app is started from next time. A bare drive
+        ('C:') is that drive's root, not "the current folder of drive C"."""
+        if path:
+            path = str(path).replace("\\", "/")
+            if len(path) == 2 and path[1] == ":" and path[0].isalpha():
+                path += "/"
+            path = os.path.abspath(path).replace("\\", "/")
         # root_tree_at keeps the browsed folder past the name filter: a
         # folder whose own name does not match what is typed in the filter
         # box would otherwise map to an invalid index and blank the pane
@@ -7023,7 +7108,7 @@ class RemoteExplorerWidget(QWidget):
         self._browse_root = path
         self._sync_local_drive_combo(path)
         self._report_local_dir()
-        self._follow_sync_root()
+        self._follow_sync_root(saved=saved)
         if remember:
             self.local_path_edit.remember(path)
         if self._local_dir_restoring:
@@ -7052,9 +7137,21 @@ class RemoteExplorerWidget(QWidget):
         self._local_dir_reported = key
         self._on_local_dir_changed(key)
 
-    def _follow_sync_root(self):
+    def _follow_sync_root(self, saved=False):
         """Make the folder the pane is showing THE SYNC ROOT, and tell the
         host when that is a change (it persists it and enables Start).
+
+        NOT EVERY FOLDER MAY BECOME ONE. The sync root is saved, and after a
+        restart it is the folder a Classic sync sends, everything under it:
+        a drive root, the home folder (or a folder above it) or a system
+        folder must not become it just because the pane was walked there
+        (sync_root_may_not_follow, the rule the default sync root is chosen
+        by minus its write test). On such a folder the pane shows it, every
+        local operation
+        still lands in it, and the sync root STAYS the last suitable one:
+        nothing is said, and the path box's tooltip tells which it is
+        (_show_sync_root_hint). `saved` (the build's, for the root on
+        record) skips the rule: that folder was chosen before.
 
         This is what a click on 'Set current folder as new sync root
         folder' did, minus the button and minus its "Set this folder as the
@@ -7079,12 +7176,43 @@ class RemoteExplorerWidget(QWidget):
         folder = self._browse_root or ""
         norm = (normalize_history_folder(folder)
                 or folder.replace("\\", "/").rstrip("/"))
-        if not norm or not os.path.isdir(norm):
-            return
-        if _same_local_dir(norm, self._sync_root):
-            return
-        self._sync_root = norm
-        self._on_sync_root_changed(norm)
+        try:
+            if not norm or not os.path.isdir(norm):
+                return
+            if _same_local_dir(norm, self._sync_root):
+                return
+            if not saved and sync_root_may_not_follow(norm):
+                return                  # the last suitable root stays
+            self._sync_root = norm
+            self._on_sync_root_changed(norm)
+        finally:
+            self._show_sync_root_hint()
+
+    def _show_sync_root_hint(self):
+        """Say in the path box's tooltip what the sync root is: the folder
+        shown (the usual text), or - on a folder that cannot be one - the
+        folder it stays. The one place on screen the real sync root is read
+        when the pane is elsewhere."""
+        try:
+            shown = self._browse_root or ""
+            if not self._sync_root:
+                tip = ("The local folder this pane is showing.\n"
+                       + self.LOCAL_PATH_TIP.split("\n", 1)[1] + "\n\n"
+                       "This folder cannot be the sync root (a drive root, "
+                       "the home folder\nor a system folder): browse to "
+                       "another folder and it becomes\nthe sync root.")
+            elif _same_local_dir(shown, self._sync_root):
+                tip = self.LOCAL_PATH_TIP
+            else:
+                tip = ("The local folder this pane is showing.\n"
+                       + self.LOCAL_PATH_TIP.split("\n", 1)[1] + "\n\n"
+                       "This folder cannot be the sync root (a drive root, "
+                       "the home folder\nor a system folder). The sync root "
+                       "stays:\n" + self._sync_root)
+            if self.local_path_edit.toolTip() != tip:
+                self.local_path_edit.setToolTip(tip)
+        except RuntimeError:
+            pass                    # widget gone mid-teardown
 
     def _local_filter_changed(self, text):
         self.local_proxy.setFilterFixedString((text or "").strip())
@@ -7137,8 +7265,15 @@ class RemoteExplorerWidget(QWidget):
     def _on_path_edit(self):
         """A typed or pasted path: the pane goes there (the sync root
         follows, as for any move) and the folder is remembered in the box's
-        list - typing one is a deliberate choice."""
+        list - typing one is a deliberate choice.
+
+        A RELATIVE path ('..', '.', 'sub') is read against the folder the
+        box was showing, as a shell reads it - not against the folder the
+        app happens to have been started from - and _set_local_dir makes
+        the result absolute before anything shows, reports or saves it."""
         new = self.local_path_edit.text().strip()
+        if new and not os.path.isabs(new) and not os.path.splitdrive(new)[0]:
+            new = os.path.join(self._browse_dir(), new)
         if new and os.path.isdir(new):
             self._set_local_dir(new, remember=True)
         else:

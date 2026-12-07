@@ -72,8 +72,8 @@ with the tool names.
 | Disk image | `image_status`, `image_load`, `image_unload`, `image_recent`, `image_download_nextzxos` (the stock 2/4/8 GB zxnext.uk image; never replaces a zip or an image already in the folder unless `overwrite` is true), `image_ls`, `image_get`, `image_put` (a file or a whole folder), `image_mkdir`, `image_rm` (`recursive` for folders), `image_rename`, and since 9.7.65 `image_create_nextzxos` (a fresh 2/4/8 GB FAT32 image holding the latest System/Next distribution from specnext.com; needs hdfmonkey; never replaces an existing path unless `overwrite` is true), `image_mame_check` (will MAME boot this image? its FAT type and cluster count) and `image_make_mame_bootable` (rebuild an image as a fresh FAT32 one MAME boots) |
 | Emulators | `emulator_list`, `emulator_start` (MAME / CSpect on the loaded image, optionally starting a program file; CSpect optionally with its own MCP server), `emulator_processes`, `emulator_stop` |
 | RS232 ESP emulation | `esp_emulation_status`, `esp_emulation_start` (optionally on another port), `esp_emulation_stop` |
-| NextSync servers | `nextsync_status`, `nextsync_listener_start` / `_stop` (the Remote Explorer's `-listen` server), `nextsync_set_sync_root`, `nextsync_classic_start` / `_stop` (Jari Komppa's one-shot or continuous sync), `nextsync_http_bridge_start` / `_stop` |
-| The Unite! browser on a Next *(9.7.83)* | `nextsync_browser_info` (is this PC ready for it, what the Next must be set to, the routes, how the bearer token is asked for), `nextsync_browser_list` (the page of twelve a Next would be shown: Latest, Random or a search, every source or one) |
+| NextSync servers | `nextsync_status`, `nextsync_listener_start` / `_stop` (the Remote Explorer's `-listen` server), `nextsync_set_sync_root` (the Remote Explorer's left pane goes there and the sync root follows; since 9.7.85 a drive root, the home folder or a folder above it, a system folder or one that cannot be written to is refused with the reason), `nextsync_classic_start` / `_stop` (Jari Komppa's one-shot or continuous sync), `nextsync_http_bridge_start` / `_stop` |
+| The Unite! browser on a Next *(9.7.83)* | `nextsync_browser_info` (is this PC ready for it, what the Next must be set to, the routes, how the bearer token is asked for), `nextsync_browser_list` (the page of twelve a Next would be shown: Latest, Random or a search, every source or one; since 9.7.85 `kind` picks zxArt's productions, its By letter list or its pictures) |
 | Online catalogues *(9.7.58)* | `catalog_sources`, `catalog_search`, `catalog_latest`, `catalog_random` (GetIt, ZXDB, zxArt, your itch.io library, or `unite` = the Unite! global search), `catalog_detail`, `catalog_download`, `catalog_send_to_image`, `catalog_send_to_next` (download, unpack, then the same verified put as `image_put` / `next_put`) |
 | The seated Nexts | `next_sessions`, `next_select`, `next_version`, `next_drives`, `next_free`, `next_ls`, `next_get`, `next_put` (verified by the CRC-32 the Next computes, or a read-back on an older listener), `next_mkdir`, `next_rmdir`, `next_rm`, `next_rmtree`, `next_rename`, `next_copy`, `next_size`, `next_crc`, `next_exit`, **`next_deploy`** |
 
@@ -85,7 +85,14 @@ agent whether the bridge and its catalogue routes are up and what the Next's
 Settings must hold (this PC's address, the bridge's port), and
 `nextsync_browser_list` returns the very page the Next gets (`GET /u/list`
 with `&json=1`, from the same service; a `pending` result is asked again with
-its `t`). `nextsync_status` now also says whether the bridge asks for its
+its `t`). Since 9.7.85 it takes `kind`, for `source: "zxart"` alone (ignored
+with any other): which of zxArt's three lists, as the route's `k=` says —
+`"productions"` (the default, `k=0`), `"letter"` (By letter, `k=1`: `mode:
+"search"` with a `query` of ONE character or more lists the titles that
+start with it, `#` those that start with a digit; `latest` is the letter a,
+`random` a letter drawn at random) or `"pictures"` (`k=2`: zxArt's pictures,
+latest, random, or a search of their titles). The answer's own `kind` says
+the word back. `nextsync_status` now also says whether the bridge asks for its
 bearer token (`token_required`), whether one is stored, whether the catalogue
 routes answer, and under `token_ask` which machine is asking for the token
 right now and which were answered lately. Since 9.7.85 the route list of

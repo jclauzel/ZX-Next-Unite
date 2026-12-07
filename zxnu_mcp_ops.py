@@ -738,11 +738,13 @@ def build_mcp_ops(host, *, configuration_dictionary, save_configuration_file,
         def browser_bridge_status(self):
             return ui.call(self._bridge_status_ui)
 
-        def browser_list(self, mode, query, source, page, t):
+        def browser_list(self, mode, query, source, page, t, kind=0):
             """The page of twelve a Next's Unite! browser is shown for this
             question: the catalogue service's own answer, the one its
-            /u/list route gives with &json=1. On the caller's thread, as
-            the bridge calls it on its own: the service asks no Qt."""
+            /u/list route gives with &json=1. `kind` is that route's k=
+            (zxArt's three lists: 0 productions, 1 By letter, 2 Pictures).
+            On the caller's thread, as the bridge calls it on its own: the
+            service asks no Qt."""
             svc = getattr(host, "_browse_service", None)
             if svc is None:
                 raise McpToolError(
@@ -750,7 +752,8 @@ def build_mcp_ops(host, *, configuration_dictionary, save_configuration_file,
                     "first starts: call nextsync_http_bridge_start")
             try:
                 if source:
-                    snap = svc.query(mode, query, t=t or None, src=source)
+                    snap = svc.query(mode, query, t=t or None, src=source,
+                                     kind=kind)
                 else:
                     snap = svc.query(mode, query, t=t or None)
                 return svc.page_json(snap, page, 12)
@@ -762,8 +765,25 @@ def build_mcp_ops(host, *, configuration_dictionary, save_configuration_file,
         def set_sync_root(self, path):
             def on_ui():
                 norm = (path or "").replace("\\", "/").rstrip("/")
+                if len(norm) == 2 and norm[1] == ":":
+                    norm += "/"         # a bare "C:" is drive-relative
                 if not norm or not os.path.isdir(norm):
                     return False, f"not a folder: {path}"
+                norm = os.path.abspath(norm).replace("\\", "/")
+                # The rule the default sync root is chosen by, and (minus
+                # its write test) the one the pane's own walk is held to: a
+                # drive root, the home folder, a system folder or one that
+                # cannot be written to is refused, with the reason, and
+                # nothing moves. Said here rather than left to the pane,
+                # which would go there, keep the previous sync root without
+                # a word - its rule for a walk - and leave this tool
+                # answering "set" for a root that was not.
+                why = nextsync_root_unsuitable(norm)
+                if why:
+                    return False, (f"{norm} cannot be the sync root ({why}): "
+                                   "the sync root stays "
+                                   + (getattr(host, "_re_sync_root", "")
+                                      or "unset"))
                 widget = getattr(host, "_re_widget", None)
                 if widget is not None:
                     # The sync root IS the folder the Remote Explorer's
@@ -771,6 +791,11 @@ def build_mcp_ops(host, *, configuration_dictionary, save_configuration_file,
                     # is what moves: the widget then notifies the host,
                     # which persists it.
                     widget.set_local_dir(norm)
+                    now = widget.sync_root() or ""
+                    if os.path.normcase(now.rstrip("/")) != os.path.normcase(
+                            norm.rstrip("/")):
+                        return False, (f"the pane is on {norm}, but the sync "
+                                       f"root stays {now or 'unset'}")
                 else:
                     # Not built yet: it opens on the saved sync root.
                     configuration_dictionary[SETTING_NEXTSYNC_EXPLORERPATH] = norm

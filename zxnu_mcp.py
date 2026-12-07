@@ -837,10 +837,12 @@ def stdio_main(argv=None, stdin=None, stdout=None, environ=None):
 #       "flask_installed", "token_required", "token_stored",
 #       "catalogue_routes", "token_ask": {"asking", "granted", "refused"}
 #       or None} - never the token itself
-#   browser_list(mode, query, source, page, t) -> dict               (9.7.83)
+#   browser_list(mode, query, source, page, t, kind) -> dict         (9.7.83)
 #       the page of twelve the bridge's /u/list answers with &json=1, from
 #       the same catalogue service; source "" = every source, t 0 = a new
-#       question; raises McpToolError (no service yet, a refused question)
+#       question; kind (9.7.85) is the route's k= for source "zxart": 0 its
+#       productions, 1 By letter, 2 Pictures (0 with any other source);
+#       raises McpToolError (no service yet, a refused question)
 #   next_sessions() -> (active, [(sid, addr, name)], max_peers) | None
 #   next_cmd(op, a1, a2, session, timeout) -> dict    the worker's reply dict
 #   next_select(sid) -> (ok, message)
@@ -903,6 +905,10 @@ c:/dot, m:/. Tool failures come back as isError results with the reason.
 CATALOG_SOURCES = ("unite", "getit", "zxdb", "zxart", "itchio")
 CATALOG_MAX_LIMIT = 200
 CATALOG_MIN_QUERY = 3          # the tabs' own SEARCH_MIN_CHARS
+# nextsync_browser_list's `kind`: zxArt's three lists, in the order of the
+# bridge route's k= (0, 1, 2) - zxnu_browse.ZXART_KINDS, the word the JSON
+# answer says back (tests/test_mcp_server.py holds the two together).
+BROWSER_LIST_KINDS = ("productions", "letter", "pictures")
 CATALOG_TIMEOUT = 75.0         # Unite!'s own fan-out watchdog is 30 s
 # What an agent is shown of an entry. The app's entries also carry whole
 # server payloads (zxArt's "_source") and rendering hints; none of that helps
@@ -1567,7 +1573,10 @@ def build_mcp_tools(host):
           "Set the NextSync sync root: the local folder the classic server "
           "sends and the Remote Explorer's left pane shows. Persisted. The "
           "pane moves there, and the sync root follows that pane: it "
-          "changes again when the user browses to another folder.",
+          "changes again when the user browses to another folder. A drive "
+          "root, the home folder (or a folder above it), a system folder "
+          "or a folder that cannot be written to is refused, with the "
+          "reason: a Classic sync sends everything under its root.",
           {"path": param("string", "an existing local folder")}, required=("path",))
     def nextsync_set_sync_root(args):
         path = str(args.get("path") or "").strip()
@@ -1707,6 +1716,17 @@ def build_mcp_tools(host):
            "source": param("string", "one source alone; absent or 'unite' = "
                            "every source, as the browser opens",
                            enum=list(CATALOG_SOURCES)),
+           "kind": param("string", "source 'zxart' alone (ignored with any "
+                         "other): which of its three lists, the bridge "
+                         "route's k= 0 / 1 / 2 - 'productions' (the "
+                         "default), 'letter' (By letter: mode search with a "
+                         "query of one character or more lists the titles "
+                         "that start with it, '#' those that start with a "
+                         "digit; latest is the letter a, random a letter "
+                         "drawn at random) or 'pictures' (zxArt's pictures: "
+                         "latest, random, or a search of their titles). The "
+                         "answer's `kind` says the word back",
+                         default="productions", enum=list(BROWSER_LIST_KINDS)),
            "page": param("integer", "the page, from 1", minimum=1, default=1),
            "t": param("integer", "a result token from an earlier answer: read "
                       "THAT result again (its next page, or a pending one)",
@@ -1714,13 +1734,22 @@ def build_mcp_tools(host):
     def nextsync_browser_list(args):
         mode = str(args.get("mode") or "latest").strip()
         query = str(args.get("query") or "").strip()
-        if mode == "search" and len(query) < CATALOG_MIN_QUERY and not args.get("t"):
-            raise McpToolError("the query needs at least %d characters" % CATALOG_MIN_QUERY)
         source = str(args.get("source") or "").strip()
         if source == "unite":
             source = ""
+        name = str(args.get("kind") or "productions").strip().lower()
+        if name not in BROWSER_LIST_KINDS:
+            raise McpToolError("unknown kind '%s' (want %s)"
+                               % (name, ", ".join(BROWSER_LIST_KINDS)))
+        # zxArt's alone, as the route's k=: ignored with any other source.
+        kind = BROWSER_LIST_KINDS.index(name) if source == "zxart" else 0
+        # By letter takes one character: a letter is its question.
+        least = 1 if kind == 1 else CATALOG_MIN_QUERY
+        if mode == "search" and len(query) < least and not args.get("t"):
+            raise McpToolError("the query needs at least %d character%s"
+                               % (least, "s" * (least > 1)))
         return host.browser_list(mode, query, source, int(args.get("page") or 1),
-                                 int(args.get("t") or 0))
+                                 int(args.get("t") or 0), kind)
 
     # ---- the Nexts seated on the listener ------------------------------------
     def _roster():

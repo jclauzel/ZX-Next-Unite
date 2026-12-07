@@ -1541,11 +1541,16 @@ def _zxart_title_at(offset: int, export: str = "zxProd") -> str:
 
 def zxart_prefix_search(query: str, progress_cb=None,
                         window: int = 200, max_results: int = 200,
-                        export: str = "zxProd") -> tuple:
+                        export: str = "zxProd", keep=None) -> tuple:
     """Find zxART productions whose title *starts with* ``query`` - or, with
     ``export="zxPicture"``, the pictures whose title does (the same walk
     over the pictures' own title order; their entries are
     zxart_parse_picture_list's).
+
+    ``keep`` replaces the "starts with ``query``" test for the titles kept
+    (a predicate of the lowercase title): the walk still starts at the
+    first title that is not before ``query``. zxart_letter_search uses it
+    for '#', the titles that start with a digit.
 
     Strategy:
       1. Probe the total catalog size via the sentinel.
@@ -1634,7 +1639,7 @@ def zxart_prefix_search(query: str, progress_cb=None,
     seen_match = False
     for e in entries:
         title = (e.get("title") or "").lower()
-        if title.startswith(q_lower):
+        if keep(title) if keep is not None else title.startswith(q_lower):
             matched.append(e)
             seen_match = True
         elif seen_match:
@@ -1646,6 +1651,25 @@ def zxart_prefix_search(query: str, progress_cb=None,
             e["_kind"] = "zxart_prod"
     _notify("")
     return matched[:max_results], len(matched)
+
+
+def zxart_letter_search(letter: str, progress_cb=None) -> tuple:
+    """The productions whose title starts with ``letter`` - a letter, or
+    more text - in the order of their titles: the ZXArt.ee tab's "By
+    letter" view, and the list a Next asks with ``k=1``. '#' is the titles
+    that start with a digit.
+
+    By the walk over zxArt's title order (zxart_prefix_search), NOT by
+    asking zxArt for ``filter:title~<letter>``: it ignores that filter
+    (2026-12: every letter answered the whole catalogue, from '!' on, with
+    its totalAmount unchanged), so the view listed the same productions
+    whatever the letter. Returns ``(entries, total_matched)``; 200 entries
+    at the most."""
+    letter = str(letter or "").strip()
+    if letter == "#":
+        return zxart_prefix_search("0", progress_cb=progress_cb,
+                                   keep=lambda title: title[:1].isdigit())
+    return zxart_prefix_search(letter, progress_cb=progress_cb)
 
 
 def zxart_client_search(query: str, progress_cb=None) -> tuple:
@@ -1696,6 +1720,22 @@ def zxart_parse_picture_list(response: dict) -> tuple:
         })
 
     return entries, total
+
+
+def zxart_repair_favorite(entry):
+    """Put right, IN PLACE, a favourite saved with a kind nothing knows,
+    and return it.
+
+    Up to 9.7.84 the zxArt tab's Random pictures were stamped "zxart_pic",
+    where every consumer asks for "zxart_picture" (the tile's fetcher, the
+    detail view, the downloads). A picture starred from that view was saved
+    with that kind and would still read as a production with no picture:
+    a "FILE" tile in the Favourites tab, the wrong detail and no download.
+    Called on each favourite as the configuration loads; any other entry,
+    and anything that is not an entry, comes back untouched."""
+    if isinstance(entry, dict) and entry.get("_kind") == "zxart_pic":
+        entry["_kind"] = "zxart_picture"
+    return entry
 
 
 # House idiom (zxnu_config / zxnu_workers do the same): export EVERYTHING,

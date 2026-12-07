@@ -462,10 +462,10 @@ def test_idle_status_provider():
     # classic waiting text stays. Connected state is never touched.
     root = tdir("idle_status_root")
     w, _calls = make_widget(local_start_dir=root)
-    state = {"text": "Next: Select a sync root folder"}
+    state = {"text": "Next: Browse to a folder on the left"}
     w.set_idle_status_provider(lambda: state["text"])
     check("provider text applied on install",
-          w.next_path_label.text() == "Next: Select a sync root folder")
+          w.next_path_label.text() == "Next: Browse to a folder on the left")
     state["text"] = "Next: Start NextSync server"
     w.refresh_idle_status()
     check("refresh follows the host state",
@@ -2374,25 +2374,43 @@ def test_sync_root_empty_configuration():
     app since he likely doesn't know what that is (and the button is now
     gone)."
 
-    The widget half: whatever folder the pane opens on IS the sync root,
-    the host is told once, and nothing is asked, logged or toasted. (The
-    host half - which folder it hands in when the cfg holds none - is
-    test_default_sync_root.py's.)"""
+    The widget half: the folder the pane opens on IS the sync root, the
+    host is told once, and nothing is asked, logged or toasted. (The host
+    half - which folder it hands in when the cfg holds none - is
+    test_default_sync_root.py's; the app always hands one in.)
+
+    ONE EXCEPTION, since 9.7.85: the widget's own last fallback, the home
+    folder (nothing handed in, or nothing handed in is there any more). The
+    home folder never becomes the sync root by itself - a Classic sync
+    would send everything under it - so there the widget has NO sync root,
+    still says nothing, and its path box's tooltip tells what to do."""
     app = QApplication.instance()
 
     def same(a, b):
         return (os.path.normcase((a or "").replace("\\", "/").rstrip("/"))
                 == os.path.normcase((b or "").replace("\\", "/").rstrip("/")))
 
-    def quiet(what, w, calls):
+    def quiet(what, w, calls, rooted=True):
         app.processEvents()
-        check(f"{what}: the sync root is the folder the pane shows",
-              bool(w.sync_root()) and same(w.sync_root(), w._browse_dir()),
-              f"{w.sync_root()!r} / {w._browse_dir()!r}")
-        check(f"{what}: the host was told once",
-              len(calls["sync_root"]) == 1
-              and same(calls["sync_root"][0], w._browse_dir()),
-              str(calls["sync_root"]))
+        if rooted:
+            check(f"{what}: the sync root is the folder the pane shows",
+                  bool(w.sync_root()) and same(w.sync_root(), w._browse_dir()),
+                  f"{w.sync_root()!r} / {w._browse_dir()!r}")
+            check(f"{what}: the host was told once",
+                  len(calls["sync_root"]) == 1
+                  and same(calls["sync_root"][0], w._browse_dir()),
+                  str(calls["sync_root"]))
+        else:
+            check(f"{what}: the pane opened on the home folder, which is NOT made the sync "
+                  "root: there is none, and the host is told of none",
+                  same(w._browse_dir(), rex.QDir.homePath()) and w.sync_root() == ""
+                  and calls["sync_root"] == [],
+                  f"{w._browse_dir()!r} {w.sync_root()!r} {calls['sync_root']}")
+            tip = w.local_path_edit.toolTip()
+            check(f"{what}: the path box's tooltip says so, and what to do",
+                  "cannot be the sync root" in tip
+                  and "browse to another folder and it becomes" in tip.replace("\n", " ")
+                  and "it is the NextSync sync root" not in tip, repr(tip))
         check(f"{what}: the box shows it",
               same(w.local_path_edit.text(), w._browse_dir()),
               w.local_path_edit.text())
@@ -2409,9 +2427,15 @@ def test_sync_root_empty_configuration():
     # ---- nothing saved at all: the pane's own fallback, the home folder ---
     FakeMsg.questions.clear()
     w, calls = make_widget(local_start_dir=None, local_browse_dir=None)
-    quiet("empty configuration", w, calls)
-    check("empty configuration: the pane opened on the home folder",
-          same(w._browse_dir(), rex.QDir.homePath()), w._browse_dir())
+    quiet("empty configuration", w, calls, rooted=False)
+    first = tdir("empty_cfg_first_walk")
+    w.set_local_dir(first)
+    app.processEvents()
+    check("empty configuration: the first folder walked to that may be one becomes the "
+          "sync root, and the tooltip is the usual one",
+          same(w.sync_root(), first) and len(calls["sync_root"]) == 1
+          and "it is the NextSync sync root" in w.local_path_edit.toolTip(),
+          f"{w.sync_root()!r} {calls['sync_root']}")
     w.deleteLater()
 
     # ---- the host hands in its default (the folder the app started from) --
@@ -2439,7 +2463,185 @@ def test_sync_root_empty_configuration():
     w, calls = make_widget(
         local_start_dir=os.path.join(TMP, "empty-cfg-gone-root"),
         local_browse_dir=os.path.join(TMP, "empty-cfg-gone-browse"))
-    quiet("everything saved is gone", w, calls)
+    quiet("everything saved is gone", w, calls, rooted=False)
+    w.deleteLater()
+
+
+def test_sync_root_not_everywhere():
+    """THE SYNC ROOT FOLLOWS THE PANE - BUT NOT ANYWHERE (9.7.85, review).
+
+    The sync root is saved, and it is the folder a Classic sync sends,
+    everything under it. Since it follows the pane, merely walking to a
+    drive root or to the home folder made that the saved root. Now such a
+    folder is shown, every local operation still lands in it, and the sync
+    root STAYS the last folder that may be one: nothing is asked or said,
+    the host is told of no new root, and the path box's tooltip shows the
+    real one.
+
+    And a path typed RELATIVE ('..', '.', a child's name) is read against
+    the folder shown and made absolute before anything shows, reports or
+    saves it: '..' used to be saved as the sync root, as typed."""
+    app = QApplication.instance()
+    root = tdir("nw_root")
+    sub = os.path.join(root, "deeper")
+    os.makedirs(sub, exist_ok=True)
+    f_root, f_sub = root.replace("\\", "/"), sub.replace("\\", "/")
+    home = rex.QDir.homePath()
+    drive = os.path.splitdrive(os.path.abspath(root))[0]
+    drive_root = (drive + "/") if drive else "/"
+
+    def same(a, b):
+        return (os.path.normcase((a or "").replace("\\", "/").rstrip("/"))
+                == os.path.normcase((b or "").replace("\\", "/").rstrip("/")))
+
+    # ---- the rule itself, against the one the default root is chosen by ----
+    fake_home = tdir("nw_home")
+    above = os.path.dirname(fake_home)
+    system = tdir("nw_system")
+    inside = os.path.join(system, "System32")
+    plain = tdir("nw_plain")
+    os.makedirs(inside, exist_ok=True)
+    env = {"SystemRoot": system}
+    samples = [("a drive root", drive_root, "a drive or filesystem root"),
+               ("the home folder", fake_home, "the home folder itself"),
+               ("a folder above the home folder", above, "a folder above the home folder"),
+               ("a system folder", system, "a system folder"),
+               ("a folder inside a system folder", inside, "a system folder"),
+               ("a folder that is gone", os.path.join(TMP, "nw-gone"), "not a folder"),
+               ("no folder", "", "no folder"),
+               ("an ordinary folder", plain, "")]
+    for what, path, want in samples:
+        got = rex.sync_root_may_not_follow(path, home=fake_home, env=env)
+        check(f"the rule: {what} -> {want or 'may be the sync root'}", got == want, repr(got))
+        check(f"...the same answer as the rule the default sync root is chosen by ({what})",
+              got == zxnu_config.nextsync_root_unsuitable(path, home=fake_home, env=env),
+              repr(zxnu_config.nextsync_root_unsuitable(path, home=fake_home, env=env)))
+    stamp = os.stat(plain).st_mtime_ns
+    time.sleep(0.05)
+    for _ in range(3):
+        rex.sync_root_may_not_follow(plain, home=fake_home, env=env)
+    check("the rule only LOOKS at a folder: asking leaves its modified date alone (the "
+          "default chooser's write test does not, which is why a walk does not use it)",
+          os.stat(plain).st_mtime_ns == stamp and os.listdir(plain) == [])
+
+    # ---- a walk to a folder that must not become the sync root ----
+    w, calls = make_widget(local_start_dir=root)
+    FakeMsg.questions.clear()
+    app.processEvents()
+    check("premise: the sync root is the start folder, the host told once",
+          w.sync_root() == f_root and calls["sync_root"] == [f_root], str(calls["sync_root"]))
+    usual = w.local_path_edit.toolTip()
+    check("premise: the path box's usual tooltip", "it is the NextSync sync root" in usual, usual)
+    for what, folder in (("a drive root", drive_root), ("the home folder", home)):
+        calls["sync_root"].clear()
+        calls["local_dir"].clear()
+        w.set_local_dir(folder)
+        app.processEvents()
+        check(f"{what}: the pane goes there, and local operations land there",
+              same(w._browse_dir(), folder) and same(w._local_dir(), folder)
+              and same(w.local_path_edit.text(), folder),
+              f"{w._browse_dir()!r} {w.local_path_edit.text()!r}")
+        check(f"{what}: the sync root stays, and the host is told of no new one",
+              w.sync_root() == f_root and calls["sync_root"] == [],
+              f"{w.sync_root()!r} {calls['sync_root']}")
+        check(f"{what}: the folder BROWSED is still reported (the pane reopens there)",
+              len(calls["local_dir"]) == 1 and same(calls["local_dir"][0], folder),
+              str(calls["local_dir"]))
+        tip = w.local_path_edit.toolTip()
+        check(f"{what}: the tooltip shows the real sync root, and that it stays",
+              tip.endswith("The sync root stays:\n" + f_root)
+              and "it is the NextSync sync root" not in tip, repr(tip))
+    calls["sync_root"].clear()
+    w.set_local_dir(sub)
+    app.processEvents()
+    check("the next folder that may be one becomes the sync root, the usual tooltip back",
+          w.sync_root() == f_sub and calls["sync_root"] == [f_sub]
+          and w.local_path_edit.toolTip() == usual, f"{w.sync_root()!r} {calls['sync_root']}")
+    if drive:
+        calls["sync_root"].clear()
+        w.set_local_dir(drive)               # the Legacy tab's drive box hands in "C:"
+        app.processEvents()
+        check("a bare drive ('C:') is that drive's ROOT, never \"the current folder of the "
+              "drive\" - and no sync root either",
+              w._browse_dir().lower() == drive_root.lower() and w.sync_root() == f_sub
+              and calls["sync_root"] == [], f"{w._browse_dir()!r} {w.sync_root()!r}")
+    check("nothing was asked, logged or toasted along the way",
+          FakeMsg.questions == [] and calls["toasts"] == []
+          and not any("sync root" in str(line).lower() for line in calls["log"]),
+          f"{FakeMsg.questions} {calls['toasts']}")
+
+    # ---- a relative path typed in the box ----
+    def typed(text):
+        w.local_path_edit.setText(text)
+        w._on_path_edit()
+        app.processEvents()
+
+    w.set_local_dir(sub)
+    app.processEvents()
+    for key in ("sync_root", "local_dir", "local_history"):
+        calls[key].clear()
+    typed("..")
+    check("'..' typed in the box: the parent of the folder shown, ABSOLUTE everywhere - the "
+          "pane, the box, the sync root, what the host is told",
+          w._browse_dir() == f_root and w.local_path_edit.text() == f_root
+          and w.sync_root() == f_root and calls["sync_root"] == [f_root]
+          and calls["local_dir"] == [f_root],
+          f"{w._browse_dir()!r} {calls['sync_root']} {calls['local_dir']}")
+    check("...and the folder remembered in the box's list is the absolute one",
+          calls["local_history"] and all(
+              ".." not in raw and f_root in raw for raw in calls["local_history"][-1:]),
+          str(calls["local_history"]))
+    typed("deeper")
+    check("a child's name typed alone is the child of the folder shown",
+          w._browse_dir() == f_sub and w.sync_root() == f_sub
+          and calls["sync_root"][-1] == f_sub, f"{w._browse_dir()!r} {calls['sync_root']}")
+    told = list(calls["sync_root"])
+    typed(".")
+    check("'.' is the folder shown: nothing moves, the host is told nothing",
+          w._browse_dir() == f_sub and w.sync_root() == f_sub and calls["sync_root"] == told
+          and w.local_path_edit.text() == f_sub, f"{w._browse_dir()!r} {calls['sync_root']}")
+    typed("../no-such-folder")
+    check("a relative path that leads nowhere restores the box and moves nothing",
+          w._browse_dir() == f_sub and w.local_path_edit.text() == f_sub
+          and calls["sync_root"] == told, w.local_path_edit.text())
+    w._set_local_dir(os.path.join(sub, "..", "deeper", "."))
+    app.processEvents()
+    check("however the pane is moved, a path with '..' in it is shown and reported absolute",
+          w._browse_dir() == f_sub and calls["sync_root"] == told
+          and not any(".." in str(p) for p in calls["local_dir"] + calls["sync_root"]),
+          f"{w._browse_dir()!r} {calls['local_dir']}")
+    w.deleteLater()
+
+    # ---- the next start: where the pane comes back, what the root is ----
+    FakeMsg.questions.clear()
+    w, calls = make_widget(local_start_dir=root, local_browse_dir=home)
+    app.processEvents()
+    check("the pane was left on a folder the root did not follow to: it comes back THERE, "
+          "and the sync root is the saved one",
+          same(w._browse_dir(), home) and w.sync_root() == f_root
+          and calls["sync_root"] == [f_root]
+          and w.local_path_edit.toolTip().endswith("The sync root stays:\n" + f_root),
+          f"{w._browse_dir()!r} {w.sync_root()!r} {calls['sync_root']}")
+    check("...with nothing written at build, and nothing asked",
+          calls["local_dir"] == [] and calls["local_history"] == []
+          and FakeMsg.questions == [] and calls["toasts"] == [],
+          f"{calls['local_dir']} {calls['local_history']}")
+    w.deleteLater()
+    w, calls = make_widget(local_start_dir=root, local_browse_dir=sub)
+    app.processEvents()
+    check("a cfg from before, with a folder merely browsed that MAY be a sync root: the pane "
+          "opens on the saved root, never making the browsed one the root by itself",
+          w._browse_dir() == f_root and w.sync_root() == f_root
+          and calls["sync_root"] == [f_root], f"{w._browse_dir()!r} {calls['sync_root']}")
+    w.deleteLater()
+    w, calls = make_widget(local_start_dir=home, local_browse_dir=None)
+    app.processEvents()
+    check("a root SAVED before this rule (the home folder, chosen with the button of the "
+          "time) is taken as it is: the rule is for where the pane walks, not for what "
+          "the user chose",
+          same(w.sync_root(), home) and len(calls["sync_root"]) == 1
+          and "it is the NextSync sync root" in w.local_path_edit.toolTip(),
+          f"{w.sync_root()!r} {calls['sync_root']}")
     w.deleteLater()
 
 
@@ -4190,18 +4392,24 @@ def test_local_drive_combo():
           and widgets[i_combo - 1].text() == "Refresh",
           _bar_order_detail(w))
 
-    # Picking a drive is a move of the pane like any other: the sync root
-    # follows it (there is no 'Set current folder…' button to press), and
-    # it keeps the root's slash - a bare "C:" is a per-drive RELATIVE path.
+    # Picking a drive moves the pane to the drive's ROOT - with its slash:
+    # a bare "C:" is a per-drive RELATIVE path. A drive root never becomes
+    # the sync root by being walked to (a Classic sync sends everything
+    # under its root): the sync root stays the folder it was, and the host
+    # is told of no new one.
     drive = os.path.splitdrive(os.path.abspath(root))[0]
     ix = combo.findText(drive + os.sep) if drive else -1
     if ix >= 0:
+        f_root = root.replace("\\", "/")
+        told = list(calls["sync_root"])
         combo.setCurrentIndex(ix)
         w._on_local_drive_picked()
-        check("picking a drive moves the pane there and the sync root follows",
-              w._sync_root.lower() == (drive + "/").lower()
-              and calls["sync_root"][-1:] == [w._sync_root],
-              f"{w._sync_root!r} {calls['sync_root'][-1:]}")
+        check("picking a drive moves the pane to the drive's root",
+              w._browse_dir().lower() == (drive + "/").lower(), repr(w._browse_dir()))
+        check("...and the sync root does NOT follow to a drive root: it stays, "
+              "and the host is told nothing",
+              w.sync_root() == f_root and calls["sync_root"] == told,
+              f"{w.sync_root()!r} {calls['sync_root']}")
 
     # Navigating any other way keeps the combo honest.
     w.set_local_dir(root)
@@ -5627,6 +5835,7 @@ def main():
         test_cancel_and_disconnect_mid_op()
         test_sync_root_and_local_pane()
         test_sync_root_empty_configuration()
+        test_sync_root_not_everywhere()
         test_sync_root_history()
         test_sync_root_follows_typing_and_picks()
         test_box_follows_the_pane()

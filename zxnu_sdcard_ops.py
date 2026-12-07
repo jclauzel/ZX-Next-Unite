@@ -2055,7 +2055,7 @@ def build_local_explorer_ops(
         # Remote Explorer widget is built - the first time its view shows -
         # from the saved sync root (or, since 9.7.52, the default one). Asked
         # before that, a session that had not opened the view yet was told
-        # to "select a sync root first" with one saved all along.
+        # it had no sync root with one saved all along.
         tabs = getattr(host, "nextsync_mode_tabs", None)
         if tabs is not None and tabs.currentIndex() != TRANSFER_SUBTAB_REMOTE:
             host._re_open_restoring = True
@@ -2075,8 +2075,9 @@ def build_local_explorer_ops(
             # instead of a log line on another tab.
             host._show_toast(
                 "Remote Explorer NextSync server not started",
-                "Please select a sync root first on the NextSync Remote "
-                "Explorer tab and retry.",
+                "No folder can be the sync root yet: browse to a folder in "
+                "the left pane of the NextSync tab's Remote Explorer view "
+                "(it becomes the sync root) and retry.",
                 variant="yellow", duration_ms=10000)
             return
         toggle = getattr(host, "_nextsync_re_toggle_server", None)

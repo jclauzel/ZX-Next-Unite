@@ -383,9 +383,8 @@ def entry_props(entry, detail, size=""):
                  _prop("Version", detail.get("version")),
                  _prop("Machine", facts.get("machine")),
                  _prop("Language", facts.get("language")),
-                 _prop("Party", " ".join(str(v) for v in (
-                     facts.get("party"), facts.get("compo")) if v)),
-                 _prop("Place", facts.get("place")),
+                 _prop("Party", _party_name(facts.get("party"))),
+                 _prop("Place", _party_place(facts.get("place"))),
                  _prop("Views", facts.get("views")),
                  _prop("Tags", facts.get("tags")),
                  None if rating is None else rating_prop(
@@ -669,18 +668,17 @@ class ZxartSource:
         letter, or more - in the order of their titles. Latest (no text
         yet) is the letter 'a', Random a letter drawn at random.
 
-        Not the tab's own request: its 'filter:title~<letter>' is ignored
-        by zxArt today (2026-12: every letter answers the whole catalogue
-        from '!' on, totalAmount unchanged), so this walks the title order
-        the way the tab's own SEARCH does (zxart_prefix_search), which is
-        the list a letter stands for."""
+        The list the tab's "By letter" view shows for that letter
+        (zxnu_api.zxart_letter_search, which both call: '#' is the titles
+        that start with a digit): the walk over zxArt's title order, since
+        zxArt ignores the 'filter:title~<letter>' the view used to ask."""
         if mode == "search":
             text = query
         elif mode == "random":
             text = random.choice(self.LETTERS)
         else:
             text = "a"
-        return [self._plain(e) for e in api.zxart_prefix_search(text)[0]]
+        return [self._plain(e) for e in api.zxart_letter_search(text)[0]]
 
     @staticmethod
     def _picture(e):
@@ -708,10 +706,8 @@ class ZxartSource:
         newest (zxart_run_search with no text), Random a page drawn at
         random and shuffled (zxart_on_random). Search is the pictures
         whose title starts with the text, by the walk over the title order
-        the productions' search uses: the tab's own picture search asks
-        'filter:title~<text>', which zxArt ignores today (it answers the
-        whole list), and a list that ignores what was typed is no
-        search."""
+        the productions' search uses - the tab's picture search too, since
+        zxArt ignores the 'filter:title~<text>' it used to ask."""
         if mode == "search":
             found = api.zxart_prefix_search(query, export="zxPicture")[0]
         elif mode == "random":
@@ -994,8 +990,9 @@ class ZxnrUpdateSource:
 
     Nothing is offered while Settings -> the ZX Next Remote update check
     is switched off. "Newer" compares the dotted numbers: 1.21.0 is newer
-    than 1.9.3, and an equal or an older version is no update. `why` says
-    why the last ask offered nothing, for the console.
+    than 1.9.3, 1.21 and 1.21.0 are one version, and an equal or an older
+    version is no update. ask() gives the reason nothing is offered with
+    its answer, for the console.
 
     `latest` and `install` stand in for the two zxnu_itchio calls (tests).
     """
@@ -1013,8 +1010,6 @@ class ZxnrUpdateSource:
         self._lock = threading.Lock()
         self._listed = None        # (when, key, itch.io's answer or None)
         self._asking = None        # the Event of the ask under way
-        self._fetching = threading.Lock()      # one download at a time
-        self.why = ""
 
     def _setting(self, name):
         try:
@@ -1028,6 +1023,18 @@ class ZxnrUpdateSource:
         parts = str(version or "").split(".")
         return (tuple(int(p) for p in parts)
                 if parts and all(p.isdigit() for p in parts) else ())
+
+    @classmethod
+    def _newer(cls, version, than):
+        """Whether `version` is a NEWER version than `than`: their numbers,
+        the shorter padded with zeros - 1.21 and 1.21.0 are one version,
+        and neither is newer. A text that is no version is never newer;
+        any version is newer than none."""
+        a, b = cls._numbers(version), cls._numbers(than)
+        if not a:
+            return False
+        width = max(len(a), len(b))
+        return (a + (0,) * (width - len(a))) > (b + (0,) * (width - len(b)))
 
     def _local(self, flavor):
         """(version, path of its .nex for `flavor`, why not) of the newest
@@ -1084,8 +1091,13 @@ class ZxnrUpdateSource:
     def _fetch_itch(self, flavor, info, key, version):
         """Download and extract the package itch.io listed (unless it is
         on this PC by now) and return its .nex for `flavor`. May take as
-        long as the download; raises with the reason."""
-        with self._fetching:
+        long as the download; raises with the reason.
+
+        Under zxnu_itchio's own install lock, the one the Settings tab's
+        updater takes through install_zxnextremote_update: the two write
+        the same zip into the same folder, and must not at once. Whoever
+        comes second finds the package on the PC and downloads nothing."""
+        with itch.ZXNR_INSTALL_LOCK:
             have, nex, _why = self._local(flavor)
             if have == version and nex:
                 return nex              # fetched meanwhile: not twice
@@ -1101,17 +1113,17 @@ class ZxnrUpdateSource:
                 raise DownloadError("The update has no file for this program")
             return nex
 
-    def __call__(self, flavor, have):
-        self.why = ""
+    def ask(self, flavor, have):
+        """(the offer or None, why there is none): the reason travels with
+        the answer it belongs to, never through this object, which every
+        Next that asks shares."""
         if self._setting(cfg.SETTING_ZXNEXTREMOTE_UPDATE_CHECK).lower() in (
                 "false", "0", "no"):
-            self.why = ("the ZX Next Remote update check is switched off "
-                        "in Settings")
-            return None
-        mine = self._numbers(have)
+            return None, ("the ZX Next Remote update check is switched off "
+                          "in Settings")
         local, nex, why_not = self._local(flavor)
         offer = None
-        if local and self._numbers(local) > mine:
+        if local and self._newer(local, have):
             offer = {"version": local, "size": os.path.getsize(nex),
                      "fetch": lambda path=nex: path}
         key = self._setting(cfg.SETTING_ITCHIO_API_KEY)
@@ -1120,19 +1132,22 @@ class ZxnrUpdateSource:
             info = self._itch(key)
             listed = cfg.zxnextremote_name_version(
                 (info or {}).get("filename") or "")
-            if (listed and self._numbers(listed) > mine
-                    and self._numbers(listed) > self._numbers(local)):
+            if (listed and self._newer(listed, have)
+                    and self._newer(listed, local)):
                 offer = {"version": listed,
                          "fetch": lambda: self._fetch_itch(
                              flavor, info, key, listed)}
-        if offer is None:
-            known = " and ".join(
-                [f"this PC has {local}"] * bool(local)
-                + [f"itch.io lists {listed}"] * bool(listed))
-            self.why = (f"up to date ({known})" if known else
-                        why_not + ("" if key else
-                                   "; no itch.io API key is set"))
-        return offer
+        if offer is not None:
+            return offer, ""
+        known = " and ".join(
+            [f"this PC has {local}"] * bool(local)
+            + [f"itch.io lists {listed}"] * bool(listed))
+        return None, (f"up to date ({known})" if known else
+                      why_not + ("" if key else "; no itch.io API key is set"))
+
+    def __call__(self, flavor, have):
+        """The hook as BrowseService documents it: the offer, or None."""
+        return self.ask(flavor, have)[0]
 
 
 #: ZXDB's own record of an entry, as the app's parser reads it: id -> (when,
@@ -1260,14 +1275,54 @@ def _zxart_picture_detail(entry, timeout):
             "category": pic.get("type"), "date": pic.get("year"),
             "description": pic.get("description"),
             "pictures": [url] if url else [],
-            # zxArt gives a picture no vote count; its party and place are
-            # sent when its record has them.
+            # zxArt gives a picture no vote count. Its record names a party
+            # by a NUMBER (partyId), which is not a thing to show: a party
+            # line is sent only when the record carries a name. Its place at
+            # the party is sent when it is one: 0 means it had none.
             "facts": {"views": pic.get("views"),
                       "tags": ", ".join(str(t) for t in tags)
                       if isinstance(tags, (list, tuple)) else "",
-                      "party": pic.get("partyName") or pic.get("party"),
-                      "place": pic.get("partyPlace"),
-                      "compo": pic.get("compo")}}
+                      "party": _party_name(pic.get("partyName")
+                                           or pic.get("party")),
+                      "place": _party_place(pic.get("partyPlace"))}}
+
+
+def _party_name(value):
+    """A party's name as a fact, or '' for none: never a number (zxArt's
+    records carry the party's id, which says nothing to a reader)."""
+    text = " ".join(str("" if value is None else value).split())
+    return "" if not text or text.isdigit() else text
+
+
+def _party_place(value):
+    """A place at a party as a fact ('1', '23'), or '' for none: zxArt
+    writes 0 for a picture that was placed nowhere."""
+    try:
+        place = int(str(value).strip())
+    except (TypeError, ValueError):
+        return ""
+    return str(place) if place > 0 else ""
+
+
+#: Whether GetIt is asked for an entry's rating (GET /nx/<id>/r/). OFF. That
+#: address was found by trying the entry's sibling paths; it answered
+#: 'score:votes' once ('9.9:10', what GetIt-II showed for that entry), and
+#: NOTHING says it only reads: no documentation of GetIt's server and no
+#: source of GetIt-II is at hand. A request that might record a vote, or
+#: count as a download, is not made on a guess: while this is False no such
+#: request leaves the PC and a GetIt entry has no Rating line (a rating that
+#: a `details` stand-in gives is still shown). Switch it on once GetIt's
+#: author says the address is a read.
+GETIT_RATING_REQUEST = False
+
+
+def _fetch_once(url, headers=None, timeout=RATING_REQUEST_TIMEOUT):
+    """One GET, ONE attempt, a short wait: the first 4096 bytes of the
+    answer. Not zxnu_api's fetchers, which try three times with a back-off
+    (sixteen seconds when the server hangs)."""
+    request = urllib.request.Request(url, headers=headers or {})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return response.read(4096)
 
 
 def _getit_rating(entry_id, timeout=RATING_REQUEST_TIMEOUT):
@@ -1275,10 +1330,15 @@ def _getit_rating(entry_id, timeout=RATING_REQUEST_TIMEOUT):
     answers 'score:votes' ('9.9:10': 9.9 out of ten, from ten votes).
     Returns (score, votes) as the two texts, or ('', '') when the entry has
     no rating or the request did not answer: a rating is one more line of
-    the detail view, never a reason for the detail to fail."""
+    the detail view, never a reason for the detail to fail. ONE attempt
+    (_fetch_once). Asked for the property lines alone, apart from the
+    detail, and only while GETIT_RATING_REQUEST is on
+    (BrowseService._rating_for)."""
     try:
-        text = api.getit_fetch(
-            f"/nx/{urllib.parse.quote(str(entry_id))}/r/", timeout=timeout)
+        text = _fetch_once(
+            f"{cfg.GETIT_BASE_URL}/nx/{urllib.parse.quote(str(entry_id))}/r/",
+            headers={"User-Agent": cfg.GETIT_USER_AGENT},
+            timeout=timeout).decode("utf-8", "replace")
         found = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*:\s*(\d+)\s*", text or "")
     except Exception:                   # noqa: BLE001 - no rating line
         return "", ""
@@ -1300,8 +1360,10 @@ def fetch_detail(entry, timeout=DETAIL_REQUEST_TIMEOUT):
 
     * GetIt: GET /nx/<id>/f/ (getit_parse_detail): DESC, VER, DATE, and one
       picture, the one its address is made from; as facts, LINK (the
-      download's file name) and HITS (how often it was downloaded), and
-      the rating, which is one more request (_getit_rating).
+      download's file name) and HITS (how often it was downloaded). Its
+      rating is NOT asked here: that is one more request, which the
+      service makes by itself, for the property lines alone and only when
+      it is allowed to (GETIT_RATING_REQUEST, BrowseService._rating_for).
     * ZXDB: GET /entries/<id> (zxdb_parse_game_detail): the description or
       the remarks, the whole genre, every screen and inlay; as facts, the
       publisher when it is not the author, the machine and the language.
@@ -1320,13 +1382,14 @@ def fetch_detail(entry, timeout=DETAIL_REQUEST_TIMEOUT):
         d = api.getit_parse_detail(api.getit_fetch(
             f"/nx/{urllib.parse.quote(entry_id)}/f/", timeout=timeout))
         url = entry.get("picture_url")
-        score, votes = _getit_rating(entry_id)
+        # The file's name alone: LINK may be a path (fetch_download takes
+        # its base name too).
+        link = os.path.basename(str(d.get("LINK") or "").replace("\\", "/"))
         return {"title": d.get("TITL"), "author": d.get("AUTH"),
                 "size": d.get("FSIZ"), "date": d.get("DATE"),
                 "version": d.get("VER"), "description": d.get("DESC"),
                 "pictures": [url] if url else [],
-                "facts": {"file": d.get("LINK"), "downloads": d.get("HITS"),
-                          "score": score, "votes": votes}}
+                "facts": {"file": link, "downloads": d.get("HITS")}}
     if source == "zxdb":
         d = _zxdb_entry(entry_id, timeout)
         return {"title": d.get("title"),
@@ -1740,6 +1803,10 @@ class _Item:
         self.state, self.detail, self.why = "pending", None, ""
         self.started = self.ended = now
         self.told = False          # its failure was handed out
+        # GetIt's rating, asked apart from the detail and for the property
+        # lines alone (BrowseService._rating_for): None while it was not
+        # asked, 'pending', then (score, votes) - two '' for none.
+        self.rating, self.rating_asked = None, now
 
 
 class _Download:
@@ -1795,8 +1862,10 @@ class BrowseService:
     raise. WHAT is newer is the source's to say: the service trusts an
     answer that is not None. Two things are optional and read when they
     are there: a 'size' in the answer (the file's bytes, for the entry's
-    line) and a `why` attribute on the source (why its last answer was
-    None, for the console). With no source there is never an update."""
+    line), and a method ask(flavor, have) on the source, called in its
+    place, that returns (that same answer, why it is None): the reason is
+    for the console, and comes back with the answer it belongs to. With no
+    source there is never an update."""
 
     MAX_RESULTS = 8            # results held; the least recently used goes
     RESULT_TTL = 600.0         # seconds a result outlives its last use
@@ -2094,11 +2163,13 @@ class BrowseService:
     # ---- the program's own update -------------------------------------
     @staticmethod
     def _version_text(value):
-        """Whether `value` is a version as /u/update carries one: 1 to
-        UPDATE_VERSION_MAX characters, digits and dots, a digit at least."""
+        """Whether `value` is a version as /u/update carries one: numbers
+        with a dot between them ('1.21.0', '2'), UPDATE_VERSION_MAX
+        characters at the most. '1.', '.1' and '1..2' are none: read as
+        numbers they would be older than everything."""
         value = str(value or "")
-        return bool(re.fullmatch(r"[0-9.]{1,%d}" % UPDATE_VERSION_MAX, value)
-                    and any(ch.isdigit() for ch in value))
+        return bool(len(value) <= UPDATE_VERSION_MAX
+                    and re.fullmatch(r"\d+(\.\d+)*", value))
 
     def update(self, flavor, have):
         """Whether a newer build of the ZX Next Remote that asks can be
@@ -2128,30 +2199,38 @@ class BrowseService:
             raise BrowseError(400, "bad f (want n2n, httpbridge or zxnt)")
         if not self._version_text(have):
             raise BrowseError(400, "bad v (want the program's own version: "
-                                   f"1 to {UPDATE_VERSION_MAX} characters, "
-                                   "digits and dots)")
+                                   "numbers with dots between them, "
+                                   f"{UPDATE_VERSION_MAX} characters at the "
+                                   "most, such as 1.21.0)")
         source = self._update_source
         if source is None:
             return {"update": False,
                     "why": "this service has no update source"}
+        # A source may also have ask(flavor, have) -> (the answer, why not):
+        # the reason comes back WITH the answer, so two Nexts asking at once
+        # can never be told each other's (it was an attribute of the source
+        # once, which they shared).
+        ask, why = getattr(source, "ask", None), ""
         try:
-            offer = source(flavor, have)
+            if callable(ask):
+                offer, why = ask(flavor, have)
+            else:
+                offer = source(flavor, have)
         except Exception as exc:        # noqa: BLE001 - a failed question is
             return {"update": False,    # never read as "there is an update"
                     "why": "the update source failed "
                            f"({type(exc).__name__}: {exc})"[:240]}
         if offer is None:
-            return {"update": False,
-                    "why": str(getattr(source, "why", "") or "up to date")}
+            return {"update": False, "why": str(why or "up to date")}
         version = str(offer.get("version") or "") if isinstance(
             offer, dict) else ""
         fetch = offer.get("fetch") if isinstance(offer, dict) else None
         if not self._version_text(version) or not callable(fetch):
             return {"update": False,
                     "why": "the update source's answer cannot be sent "
-                           f"(version {version!r:.40}: want 1 to "
-                           f"{UPDATE_VERSION_MAX} characters, digits and "
-                           "dots, and a fetch)"}
+                           f"(version {version!r:.40}: want numbers with "
+                           f"dots between them, {UPDATE_VERSION_MAX} "
+                           "characters at the most, and a fetch)"}
         with self._cond:
             now = self._clock()
             self._forget_old(now)
@@ -2221,6 +2300,13 @@ class BrowseService:
         for entry in entries:
             if entry.get("update"):     # the program's own update: always
                 out.append(True)
+                continue
+            if entry.get("picture") and not entry.get("original"):
+                # One of zxArt's pictures with no original file to give:
+                # to look at, whatever the app offers for zxArt. With the
+                # flag up the Next would offer D and be told "Nothing to
+                # download".
+                out.append(False)
                 continue
             if entry["source"] != "itchio":
                 out.append(download_offered(entry["source"]))
@@ -2663,6 +2749,39 @@ class BrowseService:
             502, f"{SOURCE_LABELS[entry['source']]} did not answer for this "
                  f"entry ({item.why[:120]})", log)
 
+    RATING_GIVE_UP = RATING_REQUEST_TIMEOUT + 2.0   # a rating this late: none
+
+    def _rating_for(self, item):
+        """GetIt's rating of the entry of `item`, asked ONCE, by itself, in
+        the background, for the property lines alone - and only while
+        GETIT_RATING_REQUEST allows the request at all. One attempt
+        (_getit_rating); a rating that has not come RATING_GIVE_UP seconds
+        later is no rating. It never fails the item, and is asked only once
+        the entry's detail has come: an entry whose source did not answer
+        is asked nothing more. A caller that did not ask for the property
+        lines neither starts it nor waits for it. Call with the lock
+        held."""
+        now = time.monotonic()
+        if (item.rating == "pending"
+                and now - item.rating_asked >= self.RATING_GIVE_UP):
+            item.rating = ("", "")
+        if (item.rating is not None or not GETIT_RATING_REQUEST
+                or item.state != "ok"
+                or item.entry.get("source") != "getit"
+                or item.entry.get("update")):
+            return
+        item.rating, item.rating_asked = "pending", now
+
+        def work():
+            found = _getit_rating(item.entry.get("id"))
+            with self._cond:
+                if item.rating == "pending":    # else it was given up on
+                    item.rating = found
+                self._cond.notify_all()
+
+        threading.Thread(target=work, daemon=True,
+                         name="zxnu-browse-rating").start()
+
     def item(self, t, i, hold=None, props=False):
         """What the detail view shows of entry `i` of the result `t` (its
         number in the result, from 0): the list's line, and what its source
@@ -2694,16 +2813,29 @@ class BrowseService:
             i = self._index(result, i)
             while True:
                 item = self._item_for(result, i)
+                if props:
+                    self._rating_for(item)
                 now = self._clock()
-                if item.state != "pending" or now >= limit:
+                # The rating is waited for only by a caller that asked for
+                # the property lines, and only once the detail is there.
+                rating_due = (props and item.state == "ok"
+                              and item.rating == "pending")
+                if (item.state != "pending" and not rating_due) or now >= limit:
                     break
                 self._cond.wait(max(0.01, min(0.5, limit - now)))
             result.last_used = self._clock()
             if item.state == "failed":
                 raise self._item_failed(result, i, item)
-            entry, done = item.entry, item.state == "ok"
-            detail = item.detail if done else self._detail_of(
+            entry = item.entry
+            done = item.state == "ok" and not (props
+                                               and item.rating == "pending")
+            detail = item.detail if item.state == "ok" else self._detail_of(
                 entry, {"pictures": []})
+            if isinstance(item.rating, tuple) and item.rating[0]:
+                # GetIt's rating, asked apart from the detail.
+                detail = dict(detail, facts=dict(
+                    detail["facts"], score=item.rating[0],
+                    votes=item.rating[1]))
             lines, cut = wrap_text(detail["description"])
             out = {"t": result.token, "i": i,
                    "state": "complete" if done else "pending",

@@ -25,6 +25,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1048,7 +1049,27 @@ def install_zxnextremote_update(game, api_key, dest_dir, upload, key_id=None,
     produced (``None`` = creator). The extract step is the shared one, so
     each build keeps its own folder side by side - the layout the future
     send-via-NextSync automation reads. Returns the extracted folder path;
-    raises ``RuntimeError`` with a readable reason on failure."""
+    raises ``RuntimeError`` with a readable reason on failure.
+
+    ONE install at a time (``ZXNR_INSTALL_LOCK``): the Settings tab's updater
+    and the HTTP bridge's ``/u/update`` (a Next asking for the newer build,
+    zxnu_browse.ZxnrUpdateSource) both come through here, for the same zip
+    in the same folder, and two writers of one file leave a broken archive.
+    The second waits for the first."""
+    with ZXNR_INSTALL_LOCK:
+        return _install_zxnextremote_update(
+            game, api_key, dest_dir, upload, key_id, log_cb, progress_cb)
+
+
+#: Held for a whole ZX Next Remote package install (download and extract).
+#: Re-entrant: zxnu_browse takes it around its own "is it on the PC by now?"
+#: check and the install that follows.
+ZXNR_INSTALL_LOCK = threading.RLock()
+
+
+def _install_zxnextremote_update(game, api_key, dest_dir, upload, key_id,
+                                 log_cb, progress_cb):
+    """install_zxnextremote_update's work, the lock held."""
     def _log(line):
         if log_cb:
             try:

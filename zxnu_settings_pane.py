@@ -3314,8 +3314,9 @@ def build_settings_pane(
                 host.settings_re_autostart_checkbox.blockSignals(False)
                 host._show_toast(
                     "Remote Explorer autostart not enabled",
-                    "Define a sync root folder first, on the NextSync tab's "
-                    "Remote Explorer view.",
+                    "No folder can be the sync root yet: browse to a "
+                    "folder in the left pane of the NextSync tab's Remote "
+                    "Explorer view, it becomes the sync root.",
                     variant="yellow", duration_ms=5000)
                 return
         configuration_dictionary[SETTING_NEXTSYNC_RE_AUTOSTART] = (
@@ -3377,13 +3378,13 @@ def build_settings_pane(
         "NextSync — Verify CRC of every file sent to the Next (Remote Explorer)")
     host.settings_nextsync_verify_crc_checkbox.setChecked(True)   # default on
     host.settings_nextsync_verify_crc_checkbox.setToolTip(
-        "After the Remote Explorer sends a file to a Next running '.sync5'\n"
+        "After the Remote Explorer sends a file to a Next listening with '.sync5'\n"
         "(drag & drop, paste, a gallery's Send via NextSync), ask the Next for the\n"
         "CRC-32 of the copy that landed and compare it with what was sent. On a\n"
         "definite mismatch the corrupted copy is deleted from the Next and a red\n"
         "line + toast report it. Needs .sync5 v5.9.2+ or ZX Next Remote 1.0.8+ on\n"
         "the Next: an older listener is not asked and the file is kept, unverified.\n"
-        "Classic '.sync5' syncs cannot be verified. On by default.\n"
+        "A Classic sync (the Classic server's one-way push) cannot be verified. On by default.\n"
         "Saved to the configuration file.")
     host.settings_nextsync_verify_crc_checkbox.stateChanged.connect(
         lambda _s: _settings_nextsync_verify_crc_changed())
@@ -3413,7 +3414,7 @@ def build_settings_pane(
     host.settings_nextsync_sessions_checkbox.setChecked(True)   # default on
     host.settings_nextsync_sessions_checkbox.setToolTip(
         "On (default): the Remote Explorer NextSync server seats up to four Nexts\n"
-        "running '.sync5' at once — the machine list and the session tabs\n"
+        "listening with '.sync5' at once — the machine list and the session tabs\n"
         "switch which one the pane drives, and a fifth is turned away as Busy.\n"
         "Off: exactly ONE seat. A Next that dials in while one is seated is taken\n"
         "for the SAME machine coming back over a dead link (its ESP module reset,\n"
@@ -3429,7 +3430,7 @@ def build_settings_pane(
         "treated as the same one — leave it On whenever more than one may connect.\n"
         "Turned Off while several are seated, the next Next to dial in replaces them all.\n"
         "Read when a Next dials in, so a change applies to the next connection.\n"
-        "Classic '.sync5' syncs are not affected. Saved to the configuration file.")
+        "A Classic sync (the Classic server's one-way push) is not affected. Saved to the configuration file.")
     host.settings_nextsync_sessions_checkbox.stateChanged.connect(
         lambda _s: _settings_nextsync_sessions_changed())
     _place("nextsync_sessions", host.settings_nextsync_sessions_checkbox, 0, 1, 2)

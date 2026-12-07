@@ -70,6 +70,30 @@ shared `SETTING_NEXTSYNC_EXPLORERPATH` at load only). Pinned by
 `test_sync_root_and_local_pane`, `test_sync_root_empty_configuration`,
 `test_default_sync_root.py` and the offscreen suite's phases 6, 11 and 17.
 
+**...but not anywhere** (9.7.85, review). `_follow_sync_root` leaves the sync
+root where it is when the pane is on a drive root, the home folder, a folder
+above it or a system folder (`zxnu_remote_explorer.sync_root_may_not_follow`):
+the pane shows it, local operations land in it, the host is told of no new
+root, nothing is said, and the path box's tooltip names the real root
+(`_show_sync_root_hint`). That rule is `zxnu_config.nextsync_root_unsuitable`
+MINUS its write test, on purpose: on Windows that test creates and removes a
+file in the folder, which changes the folder's modified date (measured), and
+a walk would stamp every folder merely looked at —
+`test_sync_root_not_everywhere` holds the two functions to the same answers
+otherwise. The saved root is still taken as it is at build (`saved=True`),
+and the pane then goes back to the folder it was left on when that one could
+not be a root. `_set_local_dir` makes its folder ABSOLUTE first, and a
+relative path typed in the box is read against the folder shown (`..` used to
+be saved as the sync root). The three host handlers a navigation step reaches
+(`_re_on_local_dir_changed`, `_re_on_sync_root_changed`,
+`_re_on_local_history_changed`) set their key and share ONE single-shot save
+(`_re_save_soon`): hdfg.cfg was written two or three times a double-click.
+`_re_adopt_sync_root` never returns a root that is no longer a folder, and
+MCP's `nextsync_set_sync_root` refuses an unsuitable folder with the reason
+(the full rule there: one probe, asked for). Pinned by
+`test_sync_root_not_everywhere` and the offscreen suite's phase 11
+(`_phase11_sync_root_review`: the real cfg, the writes counted).
+
 ## Packaging (optional)
 
 Releases are built by CI: pushing a `v*` tag runs `.github/workflows/release.yml`,

@@ -11,6 +11,7 @@ folder made here and removed at the end, never in the app's own.
 Run with: python test_browse_routes.py
 """
 import atexit
+import inspect
 import io
 import json
 import os
@@ -3209,15 +3210,11 @@ def phase_real_sources():
              zxnu_api._http_fetch_bytes_with_retry)
     broken = set()
 
-    rating = ["9.9:10"]
+    link = ["santa.nex"]
 
     def getit_fetch(path, timeout=10):
         asked.append(("getit", path, timeout))
-        if path.endswith("/r/"):           # the rating, as GetIt-II asks it
-            if rating[0] is None:
-                raise OSError("timed out")
-            return rating[0]
-        return ("^IDID^022dd3^TITL^Santa & The Magic Wagon^LINK^santa.nex^FSIZ^364KB^AUTH^Hi8Bytes"
+        return (f"^IDID^022dd3^TITL^Santa & The Magic Wagon^LINK^{link[0]}^FSIZ^364KB^AUTH^Hi8Bytes"
                 "^HITS^12^MD5^abc^VER^1.2^DESC^A game.\r\nIts second line.^DATE^2026-11-30^URL^http://x^")
 
     def zxdb_fetch_json(path, **kw):                                       # noqa: F811
@@ -3259,24 +3256,24 @@ def phase_real_sources():
         wait = zxnu_browse.DETAIL_REQUEST_TIMEOUT
         got = REAL_FETCH_DETAIL({"source": "getit", "id": "022dd3",
                                  "picture_url": "https://zxnext.uk/nx/022dd3/i/"})
-        check("GetIt: the entry's own record: its description on one line, version, date, one picture; "
-              "as facts its file, its downloads and (one more request, a shorter wait) its rating",
-              asked == [("getit", "/nx/022dd3/f/", wait),
-                        ("getit", "/nx/022dd3/r/", zxnu_browse.RATING_REQUEST_TIMEOUT)] and got ==
+        check("GetIt: the entry's own record, in ONE request: its description on one line, version, "
+              "date, one picture; as facts its file and its downloads - and no rating asked",
+              asked == [("getit", "/nx/022dd3/f/", wait)] and got ==
               {"title": "Santa & The Magic Wagon", "author": "Hi8Bytes", "size": "364KB",
                "date": "2026-11-30", "version": "1.2", "description": "A game. Its second line.",
                "pictures": ["https://zxnext.uk/nx/022dd3/i/"],
-               "facts": {"file": "santa.nex", "downloads": "12", "score": "9.9", "votes": "10"}},
+               "facts": {"file": "santa.nex", "downloads": "12"}},
               (asked, got))
-        for said, why in (("0:0", "an entry nobody rated"), ("", "an empty answer"),
-                          ("<html>404</html>", "an answer that is not a rating"),
-                          (None, "a request that fails")):
-            rating[0] = said
+        for said in ("https://zxnext.uk/files/games/santa.nex", "games/2026/santa.nex",
+                     "games\\2026\\santa.nex", "/santa.nex"):
+            link[0] = said
             got = REAL_FETCH_DETAIL({"source": "getit", "id": "022dd3", "picture_url": "u"})
-            check(f"GetIt: {why} is no rating, and never a detail that fails",
-                  got["facts"] == {"file": "santa.nex", "downloads": "12", "score": "", "votes": ""}
-                  and got["version"] == "1.2", got["facts"])
-        rating[0] = "9.9:10"
+            check(f"GetIt: the File fact is the link's base name ({said})",
+                  got["facts"]["file"] == "santa.nex", got["facts"])
+        link[0] = ""
+        check("GetIt: no link is no File fact",
+              REAL_FETCH_DETAIL({"source": "getit", "id": "022dd3"})["facts"]["file"] == "")
+        link[0] = "santa.nex"
         del asked[:]
         entry = {"source": "zxdb", "id": "0046485", "picture_url": None}
         got = REAL_FETCH_DETAIL(entry)
@@ -3550,30 +3547,139 @@ def phase_props():
           [zxnu_browse.rating_prop(s, 10, 1)["value"] for s in ("9.9", "7.4", "0.9")]
           == ["***** 9.9(1)", "**** 7.4(1)", "0.9(1)"])
 
+    # ---- zxArt's party facts: a name or nothing, a place or nothing ----
+    pic = {"source": "zxart", "id": "p", "title": "A picture", "rating": None, "picture": True}
+
+    def shown(**facts):
+        return [(p["label"], p["value"]) for p in zxnu_browse.entry_props(
+            pic, dict(detail, author="", category="", facts=facts))]
+    check("a party is shown by its name, its place when it is one",
+          shown(party="Chaos Constructions 2019", place="3")
+          == [("Party", "Chaos Constructions 2019"), ("Place", "3")], shown(party="CC", place="3"))
+    check("place 0 is no place: no line for 0, '0', nothing, or what is no number",
+          all(shown(place=v) == [] for v in (0, "0", " 0 ", "", None, "-1", "n/a")),
+          [shown(place=v) for v in (0, "0", " 0 ", "", None, "-1", "n/a")])
+    check("a party that is only a number (zxArt's partyId) is no line: a party is shown by name",
+          all(shown(party=v) == [] for v in (311, "311", " 311 ", "", None, 0)),
+          [shown(party=v) for v in (311, "311", " 311 ", "", None, 0)])
+
+    # ---- GetIt's rating: off unless allowed; then ONE attempt, for the property lines alone ----
+    check("GetIt's rating request is OFF as shipped: nothing says its address only reads",
+          zxnu_browse.GETIT_RATING_REQUEST is False)
+    calls, answer = [], [b"9.9:10"]
+
+    def fetch_once(url, headers=None, timeout=None):
+        calls.append((url, dict(headers or {}), timeout))
+        if isinstance(answer[0], Exception):
+            raise answer[0]
+        return answer[0]
+    saved = (zxnu_browse._fetch_once, zxnu_browse.GETIT_RATING_REQUEST)
+    zxnu_browse._fetch_once = fetch_once
+    try:
+        check("_getit_rating: 'score:votes', by ONE request with GetIt's user agent and the short wait",
+              zxnu_browse._getit_rating("022dd3") == ("9.9", "10") and calls == [
+                  (zxnu_config.GETIT_BASE_URL + "/nx/022dd3/r/",
+                   {"User-Agent": zxnu_config.GETIT_USER_AGENT}, zxnu_browse.RATING_REQUEST_TIMEOUT)],
+              calls)
+        for said, why in ((b"0:0", "an entry nobody rated"), (b"", "an empty answer"),
+                          (b"<html>404</html>", "an answer that is not a rating"),
+                          (OSError("timed out"), "a request that fails")):
+            del calls[:]
+            answer[0] = said
+            check(f"_getit_rating: {why} is no rating - and ONE attempt, never a second",
+                  zxnu_browse._getit_rating("022dd3") == ("", "") and len(calls) == 1, calls)
+        answer[0] = b"9.9:10"
+        check("the one request is no retrying fetcher: _fetch_once has no loop and no sleep",
+              not any(word in inspect.getsource(saved[0]) for word in ("for ", "while ", "sleep", "retry")))
+
+        def rating_service(fail=()):
+            return make_service(details=FakeDetails(fail=set(fail)))
+
+        # Off (as shipped): nothing leaves the PC, whatever is asked.
+        del calls[:]
+        service, _src = rating_service()
+        t = service.query("latest", src="getit")["t"]
+        first = service.item(t, 0, props=True)
+        check("switched off: the property lines are asked and NO rating request is made; the entry "
+              "is complete, with no rating of GetIt's",
+              calls == [] and first["state"] == "complete"
+              and service._results[t].items[0].rating is None, (calls, first["state"]))
+
+        # On: once per entry, for the property lines alone.
+        zxnu_browse.GETIT_RATING_REQUEST = True
+        service, _src = rating_service()
+        t = service.query("latest", src="getit")["t"]
+        plain = service.item(t, 0)
+        check("switched on: the detail asked WITHOUT its property lines makes no rating request",
+              calls == [] and plain["state"] == "complete", calls)
+        got = service.item(t, 0, props=True)
+        check("...asked WITH them: one request, and the rating is a fact of the entry",
+              len(calls) == 1 and got["state"] == "complete"
+              and service._results[t].items[0].rating == ("9.9", "10"), (calls, got["state"]))
+        for _again in range(3):
+            service.item(t, 0, props=True)
+        check("...asked again and again: still that one request (the answer is kept with the entry)",
+              len(calls) == 1, calls)
+        del calls[:]
+        answer[0] = OSError("timed out")
+        got = service.item(t, 1, props=True)
+        for _again in range(3):
+            service.item(t, 1, props=True)
+        check("a rating request that fails: the entry is complete without it, and it is not asked "
+              "again - one attempt, in all",
+              len(calls) == 1 and got["state"] == "complete"
+              and service._results[t].items[1].rating == ("", ""), (calls, got["state"]))
+        answer[0] = b"9.9:10"
+
+        # Never for an entry whose own detail failed, nor for another source's.
+        del calls[:]
+        service, _src = rating_service(fail={getit_entries()[0]["id"]})
+        t = service.query("latest", src="getit")["t"]
+        try:
+            service.item(t, 0, props=True)
+            check("an entry whose source gave no detail: its 502", False)
+        except BrowseError as ex:
+            check("an entry whose source gave no detail: its 502, and NO rating request for it",
+                  ex.http_status == 502 and calls == [], (ex.http_status, calls))
+        service, _src = make_service()
+        snap = service.query("latest")
+        for k, e in enumerate(snap["entries"]):
+            if e["source"] != "getit":
+                try:
+                    service.item(snap["t"], k, props=True)
+                except BrowseError:
+                    pass
+        check("no rating request for an entry of another source", calls == [], calls)
+    finally:
+        zxnu_browse._fetch_once, zxnu_browse.GETIT_RATING_REQUEST = saved
+
 
 class UpdateFolder:
     """An update source that points at a folder: `versions` maps a flavor to
     the version it offers (a Next that has that one or a newer is offered
     nothing), the file being <folder>/zxnextremote-<flavor>.nex. `gate` holds
     a fetch; `fail` makes it raise. `asked` lists the asks, `fetched` the
-    fetches."""
+    fetches. Like ZxnrUpdateSource it has ask(), which gives the reason
+    WITH the answer, and holds no reason of its own."""
 
     def __init__(self, folder, versions, gate=None, fail=None):
         self.folder, self.versions, self.gate, self.fail = folder, versions, gate, fail
-        self.asked, self.fetched, self.why = [], [], ""
+        self.asked, self.fetched = [], []
         self.raises = self.says = None
 
     def __call__(self, flavor, have):
+        return self.ask(flavor, have)[0]
+
+    def ask(self, flavor, have):
         self.asked.append((flavor, have))
         if self.raises is not None:
             raise self.raises
         if self.says is not None:
-            return self.says
+            return self.says, ""
         version = self.versions.get(flavor)
         mine = tuple(int(p) for p in have.split(".") if p)
         if not version or tuple(int(p) for p in version.split(".")) <= mine:
-            self.why = "up to date (the folder has %s)" % (version or "nothing")
-            return None
+            return None, "up to date (the folder has %s)" % (version or "nothing")
 
         def fetch():
             self.fetched.append(flavor)
@@ -3582,7 +3688,7 @@ class UpdateFolder:
             if self.fail is not None:
                 raise self.fail
             return os.path.join(self.folder, f"zxnextremote-{flavor}.nex")
-        return {"version": version, "fetch": fetch}
+        return {"version": version, "fetch": fetch}, ""
 
 
 def phase_update():
@@ -3611,6 +3717,10 @@ def phase_update():
                           ("/u/update?f=n2n&v=1.21a", "a v with a letter"),
                           ("/u/update?f=n2n&v=1.21.0-beta", "a v with more than digits and dots"),
                           ("/u/update?f=n2n&v=...", "a v with no digit"),
+                          ("/u/update?f=n2n&v=1.", "a v that ends on a dot"),
+                          ("/u/update?f=n2n&v=1..2", "a v with two dots in a row"),
+                          ("/u/update?f=n2n&v=.1", "a v that starts with a dot"),
+                          ("/u/update?f=n2n&v=1.21.", "a version and a dot"),
                           ("/u/update?f=n2n&v=123456789.12", "a v of twelve characters")):
             st, body, _ = http(P_UPDATE, path)
             check(f"{why}: 400, the usual refusal", st == 400 and body.startswith(b"ERR "), (st, body))
@@ -3640,6 +3750,8 @@ def phase_update():
                           ({"version": "", "fetch": lambda: ""}, "an empty version"),
                           ({"version": "123456789.12", "fetch": lambda: ""}, "twelve characters"),
                           ({"version": "....", "fetch": lambda: ""}, "no digit"),
+                          ({"version": "1.22.", "fetch": lambda: ""}, "a version that ends on a dot"),
+                          ({"version": "1..22", "fetch": lambda: ""}, "two dots in a row"),
                           ({"version": "1.22.0"}, "no fetch"), ("1.22.0", "not a dict")):
             source.says = says
             st, body, _ = http(P_UPDATE, "/u/update?f=n2n&v=1.21.0")
@@ -3649,9 +3761,39 @@ def phase_update():
         check("the source raises: 204, never an update made of a failure", st == 204 and body == b"")
         source.raises = None
         check("...and the console says why each time",
-              sum("the update source's answer cannot be sent" in ln for ln in logs) == 6
-              and any("the update source failed (OSError: no network)" in ln for ln in logs), logs[-8:])
+              sum("the update source's answer cannot be sent" in ln for ln in logs) == 8
+              and any("the update source failed (OSError: no network)" in ln for ln in logs), logs[-10:])
         check("still no result", not service._results)
+
+        # ---- the plain hook, with no ask(): update_source(flavor, have) ----
+        plain = make_service(update_source=lambda flavor, have: None)[0]
+        check("a source that is only a callable still answers: None is nothing newer, the reason "
+              "the service's own",
+              plain.update("n2n", "1.21.0") == {"update": False, "why": "up to date"})
+        fetched = make_service(update_source=lambda flavor, have: {
+            "version": "9.9", "fetch": lambda: ""})[0].update("zxnt", "1.21.0")
+        check("...and its dict is the update", fetched["update"] and fetched["version"] == "9.9", fetched)
+
+        # ---- the reason comes back with the answer: never another Next's ----
+        class TwoAtOnce:
+            """Two asks inside the source at the same moment, each with its own reason."""
+            def __init__(self):
+                self.inside = threading.Barrier(2, timeout=10)
+
+            def ask(self, flavor, have):
+                self.inside.wait()              # both asks are in before either answers
+                return None, f"up to date for {flavor} {have}"
+        both, said = make_service(update_source=TwoAtOnce())[0], {}
+
+        def one(flavor, have):
+            said[flavor] = both.update(flavor, have)["why"]
+        pair = [threading.Thread(target=one, args=a) for a in (("n2n", "1.1"), ("zxnt", "2.2"))]
+        for th in pair:
+            th.start()
+        for th in pair:
+            th.join(15)
+        check("two Nexts asking at the same moment are each told their own reason",
+              said == {"n2n": "up to date for n2n 1.1", "zxnt": "up to date for zxnt 2.2"}, said)
 
         # ---- no source at all: 204 ----
         check("a service with no update source: nothing newer, ever",
@@ -3851,26 +3993,38 @@ def phase_update_source():
           offer is not None and offer["version"] == "1.22.0" and offer["fetch"]() == nex
           and offer["size"] == os.path.getsize(nex), offer)
     check("the same version, or an older package, is no update - and why not is said",
-          source("n2n", "1.22.0") is None and source.why == "up to date (this PC has 1.22.0)"
-          and source("n2n", "1.30.0") is None, source.why)
+          source("n2n", "1.22.0") is None
+          and source.ask("n2n", "1.22.0") == (None, "up to date (this PC has 1.22.0)")
+          and source("n2n", "1.30.0") is None, source.ask("n2n", "1.22.0"))
+    check("the reason comes back with the answer: the source keeps none of its own to be read "
+          "by the next ask", not hasattr(source, "why"))
     check("dotted numbers, not text: 1.22.0 is newer than 1.9.3", source("n2n", "1.9.3") is not None)
+    check("a version is its numbers, whatever their count: a Next on 1.22 or 1.22.0.0 HAS 1.22.0 "
+          "(it was offered it again: (1, 22, 0) > (1, 22))",
+          source("n2n", "1.22") is None and source("n2n", "1.22.0.0") is None
+          and source("n2n", "01.022.0") is None and source("n2n", "1.21") is not None
+          and source("n2n", "1.21.9.9") is not None and source("n2n", "1.22.0.1") is None)
+    served = BrowseService(sources={}, update_source=source)
+    check("...so the route's answer to v=1.22 is nothing newer (204), and to v=1.21 the update",
+          served.update("n2n", "1.22") == {"update": False, "why": "up to date (this PC has 1.22.0)"}
+          and served.update("n2n", "1.21")["update"], served.update("n2n", "1.22"))
     check("the check switched off in Settings: nothing, whatever is on the PC",
           all(Source({key_check: off}, data_root=root, latest=no_itch)("n2n", "1.0.0") is None
               for off in ("false", "0", "no", "False"))
           and Source({key_check: "true"}, data_root=root, latest=no_itch)("n2n", "1.0.0") is not None)
-    off = Source({key_check: "false"}, data_root=root, latest=no_itch)
-    off("n2n", "1.0.0")
-    check("...and the console is told", "switched off in Settings" in off.why, off.why)
+    off = Source({key_check: "false"}, data_root=root, latest=no_itch).ask("n2n", "1.0.0")
+    check("...and the console is told", off[0] is None and "switched off in Settings" in off[1], off)
     root2, _files2 = data_root("1.22.0", flavors=("n2n", "httpbridge"))
     source = Source({}, data_root=root2, latest=no_itch)
+    none = source.ask("zxnt", "1.21.0")
     check("the newest package has no .nex of this flavor: nothing, and said",
-          source("zxnt", "1.21.0") is None and "has no zxnextremote-zxnt.nex" in source.why
-          and source("n2n", "1.21.0") is not None, source.why)
+          none[0] is None and "has no zxnextremote-zxnt.nex" in none[1]
+          and source("n2n", "1.21.0") is not None, none)
     source = Source({}, data_root=new_root(), latest=no_itch)
     check("no package on this PC and no itch.io key: nothing, and said",
-          source("n2n", "1.21.0") is None
-          and source.why == "no ZX Next Remote package is on this PC; no itch.io API key is set",
-          source.why)
+          source.ask("n2n", "1.21.0")
+          == (None, "no ZX Next Remote package is on this PC; no itch.io API key is set"),
+          source.ask("n2n", "1.21.0"))
 
     # ---- rule 2: itch.io, when an API key is set ----
     clock = Clock()
@@ -3913,6 +4067,31 @@ def phase_update_source():
           "within ten minutes",
           offer["version"] == "1.23.0" and offer["fetch"]() == path and asked == ["the-key"]
           and "size" in offer, (offer, asked))
+    # ---- one writer of the package at a time: the bridge's fetch and the Settings updater ----
+    check("the Settings tab's updater (zxnu_itchio.install_zxnextremote_update) installs under "
+          "ZXNR_INSTALL_LOCK",
+          "with ZXNR_INSTALL_LOCK:" in inspect.getsource(zxnu_itchio.install_zxnextremote_update))
+    installed_before, held = len(installed), threading.Event()
+    waiting = Source({key_api: "k"}, data_root=data_root("1.20.0")[0], clock=clock, latest=latest,
+                     install=install)("n2n", "1.21.0")
+    got = []
+
+    def fetch_it():
+        held.set()
+        got.append(waiting["fetch"]())
+    with zxnu_itchio.ZXNR_INSTALL_LOCK:         # the Settings updater is writing the zip
+        th = threading.Thread(target=fetch_it)
+        th.start()
+        held.wait(5)
+        time.sleep(0.3)
+        check("while the Settings updater holds the install lock the bridge's fetch downloads "
+              "nothing: it waits its turn", len(installed) == installed_before and not got,
+              (len(installed), got))
+    th.join(15)
+    check("...and has the package once the lock is free",
+          len(installed) == installed_before + 1 and got
+          and got[0].endswith("zxnextremote-n2n.nex"), (len(installed), got))
+
     try:
         Source({key_api: "k"}, data_root=data_root("1.20.0")[0], latest=latest,
                install=install)("zxnt", "1.21.0")["fetch"]()
@@ -3935,8 +4114,9 @@ def phase_update_source():
           offer["version"] == "1.22.0" and offer["fetch"]() == os.path.join(
               files3, "zxnextremote-1.22.0", "zxnextremote-n2n.nex"))
     check("itch.io and the PC both no newer than the Next: nothing, both named",
-          source("n2n", "1.22.0") is None
-          and source.why == "up to date (this PC has 1.22.0 and itch.io lists 1.22.0)", source.why)
+          source.ask("n2n", "1.22.0")
+          == (None, "up to date (this PC has 1.22.0 and itch.io lists 1.22.0)"),
+          source.ask("n2n", "1.22.0"))
     listing[0] = None
     source = Source({key_api: "k"}, data_root=root3, latest=latest, install=install)
     check("itch.io lists nothing for the account: the package on the PC still answers",
@@ -4024,6 +4204,12 @@ def phase_kind():
              "originalUrl": f"https://zxart.ee/file/id:{2000 + i}/filename:Artist_-_Pic{i}_(1994).scr"}
             for i, title in enumerate(("Combat Lynx", "ZX Format V", "Cat nap", "Catalogue",
                                        "Dog", "castle"))]
+    # What zxArt's records say of a party today: its NUMBER (never its name), the compo, and a
+    # place that is "0" for a picture placed nowhere. One picture was placed; one has no original.
+    for pic in pics:
+        pic.update(partyId=311, compo="standard", partyPlace="0")
+    pics[1]["partyPlace"] = "23"
+    del pics[4]["originalUrl"]
     fake = FakeZxart(prods, pics, [{"id": 5001, "title": "First Artist"},
                                    {"id": 5002, "title": "Second Artist"}])
     fetched = []
@@ -4150,7 +4336,8 @@ def phase_kind():
               any(p.endswith("/filter:zxPictureId=2000") for p in fake.asked)
               and any("export:author/filter:zxPictureId=2000" in p for p in fake.asked), fake.asked[-3:])
         check("its property lines: Author, Type, Year, Views, Tags, and its rating (zxArt counts "
-              "no votes for a picture; no party is in its record)",
+              "no votes for a picture). Its record has a party's NUMBER and the place \"0\": neither "
+              "is a line - a party is shown by its name alone, and 0 is no place",
               prop_records(body) == [
                   prop(0xFF, 7, b"Author First Artist,"), prop(0xFF, 0, b"  Second Artist"),
                   prop(0xFF, 10, b"Type      standard"), prop(0xFF, 10, b"Year      1994"),
@@ -4169,6 +4356,30 @@ def phase_kind():
         st, body, _ = http(P_KIND, f"/u/file?t={t2}&i=0&f=0")
         check("...and the file", st == 200 and body == b"the original .scr of Artist_-_Pic0_(1994).scr",
               (st, body))
+        st, body, _ = http(P_KIND, f"/u/item?t={t2}&i=1&p=1")
+        check("a picture that was placed at a party: its Place is a line, the party's number still "
+              "is not",
+              st == 200 and prop(0xFF, 10, b"Place     23") in prop_records(body)
+              and not any(b"Party" in p or b"311" in p for p in prop_records(body)), prop_records(body))
+
+        # ---- a picture with no original file: to look at, never offered as a download ----
+        dog, had = [p["title"] for p in pics].index("Dog"), len(fetched)
+        st, body, _ = lst(f"t={t2}&page=1&n=12")
+        flags = [r[0] for r in records_of(body)]
+        check("a picture with no original file carries NO download flag in the list, while the app "
+              "offers zxArt's downloads and every other picture carries it",
+              st == 200 and flags[dog] & 0x01 and not flags[dog] & 0x02
+              and all(f & 0x02 for k, f in enumerate(flags) if k != dog), flags)
+        j = json.loads(lst(f"t={t2}&json=1")[1])
+        check("...its JSON twin: download false for that one alone",
+              [e["download"] for e in j["entries"]] == [k != dog for k in range(len(pics))],
+              [e["download"] for e in j["entries"]])
+        st, body, _ = http(P_KIND, f"/u/item?t={t2}&i={dog}")
+        check("...nor in its detail view, which still shows its picture",
+              st == 200 and body[4] & 0x01 and not body[4] & 0x02 and body[7] == 1, body[:16].hex())
+        st, body, _ = http(P_KIND, f"/u/files?t={t2}&i={dog}")
+        check("...and its manifest is refused like any download that is not offered: 403, nothing "
+              "fetched", st == 403 and len(fetched) == had, (st, body, fetched[had:]))
 
         # ---- k elsewhere, and a k that is none ----
         st, plain, _ = lst("mode=latest&src=getit")

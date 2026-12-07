@@ -36,6 +36,7 @@ REPO = os.path.abspath(os.path.join(HERE, ".."))
 sys.path.insert(0, REPO)
 
 from zxnu_mcp import (  # noqa: E402
+    BROWSER_LIST_KINDS,
     INVALID_PARAMS, INVALID_REQUEST, MCP_DEFAULT_PORT, MCP_PATH, MCP_TOKEN_HEADER,
     METHOD_NOT_FOUND, NEXT_DEFAULT_DEPLOY_PATH, PARSE_ERROR, PROTOCOL_VERSIONS,
     SERVER_REFUSED, SERVER_UNREACHABLE, McpHttpServer, McpServer, McpTool,
@@ -275,8 +276,8 @@ class FakeHost:
     def browser_bridge_status(self):
         return dict(self.bridge_status)
 
-    def browser_list(self, mode, query, source, page, t):
-        self.calls.append(("browser_list", mode, query, source, page, t))
+    def browser_list(self, mode, query, source, page, t, kind=0):
+        self.calls.append(("browser_list", mode, query, source, page, t) + ((kind,) if kind else ()))
         return {"ok": True, "state": "complete", "t": t or 4660, "src": source,
                 "page": page, "pages": 3, "total": 30, "sources": {"getit": "ok"},
                 "entries": [{"i": 0, "source": "getit", "id": "570b3c",
@@ -1016,6 +1017,48 @@ def test_tools():
         check("nextsync_browser_list: a search needs three characters", is_err, text)
         is_err, text, _ = result_of(call(srv, "nextsync_browser_list", {"mode": "newest"}))
         check("nextsync_browser_list: an unknown mode is refused by the schema", is_err, text)
+        # kind (9.7.85): zxArt's three lists, the bridge route's k=
+        with open(os.path.join(REPO, "zxnu_browse.py"), encoding="utf-8") as f:
+            browse_src = f.read()
+        check("nextsync_browser_list: its kinds are the catalogue service's own, in the order of k=",
+              BROWSER_LIST_KINDS == ("productions", "letter", "pictures")
+              and "\nZXART_KINDS = %s\n" % json.dumps(list(BROWSER_LIST_KINDS)).replace(
+                  "[", "(").replace("]", ")") in browse_src)
+        is_err, _, s = result_of(call(srv, "nextsync_browser_list",
+                                      {"source": "zxart", "kind": "pictures"}))
+        check("nextsync_browser_list: kind 'pictures' of zxArt is k=2",
+              not is_err and host.calls[-1] == ("browser_list", "latest", "", "zxart", 1, 0, 2),
+              host.calls[-1])
+        is_err, _, s = result_of(call(srv, "nextsync_browser_list",
+                                      {"source": "zxart", "kind": "letter", "mode": "search",
+                                       "query": "b"}))
+        check("nextsync_browser_list: kind 'letter' is k=1, and takes a query of ONE character",
+              not is_err and host.calls[-1] == ("browser_list", "search", "b", "zxart", 1, 0, 1),
+              host.calls[-1])
+        is_err, text, _ = result_of(call(srv, "nextsync_browser_list",
+                                         {"source": "zxart", "kind": "letter", "mode": "search"}))
+        check("nextsync_browser_list: ...but not of none", is_err and "1 character" in text, text)
+        is_err, text, _ = result_of(call(srv, "nextsync_browser_list",
+                                         {"source": "zxart", "kind": "pictures", "mode": "search",
+                                          "query": "b"}))
+        check("nextsync_browser_list: the other kinds still need three characters", is_err, text)
+        is_err, _, s = result_of(call(srv, "nextsync_browser_list",
+                                      {"source": "zxart", "kind": "productions"}))
+        check("nextsync_browser_list: kind 'productions' is the list it always was (k=0)",
+              not is_err and host.calls[-1] == ("browser_list", "latest", "", "zxart", 1, 0),
+              host.calls[-1])
+        for source in ("getit", "unite", None):
+            args = {"kind": "pictures"}
+            if source:
+                args["source"] = source
+            is_err, _, s = result_of(call(srv, "nextsync_browser_list", args))
+            check(f"nextsync_browser_list: kind is zxArt's alone - ignored with source {source}",
+                  not is_err and host.calls[-1] == ("browser_list", "latest", "",
+                                                    "getit" if source == "getit" else "", 1, 0),
+                  host.calls[-1])
+        is_err, text, _ = result_of(call(srv, "nextsync_browser_list",
+                                         {"source": "zxart", "kind": "music"}))
+        check("nextsync_browser_list: an unknown kind is refused", is_err, text)
         is_err, _, s = result_of(call(srv, "image_unload"))
         check("image_unload", not is_err and host.image == "")
 
