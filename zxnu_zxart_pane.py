@@ -1413,9 +1413,13 @@ def build_zxart_pane(
             )
             resp = zxart_fetch_json(path)
             if kind == "pictures":
+                # The parser's own kind stands: "zxart_picture", the one
+                # every consumer asks for (the tile's fetcher, the detail,
+                # the downloads, the favourites). Random used to restamp
+                # its pictures "zxart_pic", a kind nothing knows: each was
+                # then taken for a production with no picture, and its
+                # tile drew the "FILE" placeholder (reported on 9.7.84).
                 entries, _tot = zxart_parse_picture_list(resp)
-                for e in entries:
-                    e["_kind"] = "zxart_pic"
             else:
                 entries, _tot = zxart_parse_prod_list(resp)
                 for e in entries:

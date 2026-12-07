@@ -307,6 +307,18 @@ try:
 except UnicodeEncodeError:
     ascii_ok = False
 check("zxart_safe_url: cyrillic percent-encoded", ascii_ok and "%" in enc, enc)
+# zxArt's .webp picture names have spaces, and http.client refuses an address
+# that holds one ("URL can't contain control characters"): the picture of
+# such a tile never came (9.7.84, "pictures ... simply show 'File'").
+check("zxart_safe_url: a space is percent-encoded, the rest left as it is",
+      zxart_safe_url("https://zxart.ee/image/type:prodImage/id:607013/filename:312rv .webp")
+      == "https://zxart.ee/image/type:prodImage/id:607013/filename:312rv%20.webp")
+semi = "https://zxart.ee/zximages/id=606948;pal=srgb;type=standard;zoom=1"
+check("zxart_safe_url: zxArt's ';' and '=' addresses are unchanged", zxart_safe_url(semi) == semi)
+check("zxart_safe_url: an escape that is already there is not escaped twice",
+      zxart_safe_url("https://zxart.ee/a%20b c.png") == "https://zxart.ee/a%20b%20c.png")
+check("zxart_safe_url: what it gives holds nothing http.client refuses",
+      not any(ch <= " " or ch == "\x7f" for ch in zxart_safe_url("https://zxart.ee/x/a b\tc.webp")))
 
 prods = {
     "totalAmount": "7",

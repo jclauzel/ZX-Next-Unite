@@ -5284,6 +5284,192 @@ def _phase12_mcp_catalog_adapter(win):
             pass
 
 
+def _phase12_zxart_tiles_have_their_pictures(win):
+    """The ZXArt.ee tab's gallery tiles show their PICTURE, not "FILE".
+
+    Julien, with a screenshot of the tab in gallery view (9.7.84), every tile
+    the grey "FILE" placeholder with the entry's title under it: "pictures
+    are not rendering anymore and simply show 'File' instead".
+
+    Two causes, both pinned here on the REAL tab with canned zxArt answers
+    (no network: the pane's two fetchers are swapped for the phase):
+
+    * Random in the Pictures view stamped its entries "zxart_pic", a kind
+      nothing else in the app knows - every consumer asks for
+      "zxart_picture". So the tile's fetcher took each picture for a
+      production, found no imagesUrls on it and drew the typed placeholder,
+      "FILE"; the table's detail and the downloads went the production's
+      way too. Latest and Search were right all along (the parser's own
+      kind), which is why it looked like something that used to work.
+    * a picture address with a SPACE in it (zxArt's .webp file names have
+      them: 'filename:312rv .webp') was handed to http.client as it was,
+      which refuses it ("URL can't contain control characters"): that
+      picture never came.
+
+    The fetcher is driven directly (the gallery builds its cells only while
+    it is on screen): what it hands a tile is what the tile shows."""
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    from PySide6.QtGui import QImage
+
+    pane = sys.modules.get("zxnu_zxart_pane")
+    view = getattr(win, "zxart_gallery_view", None)
+    check("zxArt tiles: the pane and its gallery are there",
+          pane is not None and view is not None)
+    if pane is None or view is None:
+        return
+
+    def png():
+        img = QImage(16, 12, QImage.Format_RGB32)
+        img.fill(0xFF3366CC)
+        held = QByteArray()
+        buf = QBuffer(held)
+        buf.open(QIODevice.WriteOnly)
+        img.save(buf, "PNG")
+        return bytes(held.data())
+
+    picture_file = png()
+    pictures = [{"id": str(700 + k), "title": title, "year": "1994",
+                 "rating": "4.20", "type": "standard", "tags": [],
+                 "imageUrl": "https://zxart.test/zximages/id=%d;border=0;"
+                             "pal=srgb;type=standard;zoom=1" % (700 + k),
+                 "originalUrl": "https://zxart.test/file/id:%d/filename:"
+                                "p%d.scr" % (700 + k, k)}
+                for k, title in enumerate(("Combat Lynx", "ZX Format V",
+                                           "A third picture"))]
+    prods = [{"id": "800", "title": "A production", "year": "2026",
+              "votes": 3.9, "votesAmount": 2, "imagesUrls": [
+                  "https://zxart.test/image/type:prodImage/id:801/"
+                  "filename:312rv .webp"]},          # a space, as zxArt has
+             {"id": "810", "title": "Another", "year": "2025", "imagesUrls": [
+                 "https://zxart.test/image/type:prodImage/id:811/"
+                 "filename:plain.webp"]}]
+    asked, fetched = [], []
+
+    def fetch_json(path, *_a, **_k):
+        asked.append(path)
+        if "/export:zxPicture/" in path:
+            return {"totalAmount": len(pictures),
+                    "responseData": {"zxPicture": [dict(p) for p in pictures]}}
+        if "/export:zxProd/" in path:
+            return {"totalAmount": len(prods),
+                    "responseData": {"zxProd": [dict(p) for p in prods]}}
+        return {"responseData": {}}            # releases, names: nothing
+
+    def fetch_bytes(url, *_a, **_k):
+        fetched.append(url)
+        if any(ch <= " " for ch in url):
+            # What http.client does with such an address.
+            raise ValueError("URL can't contain control characters. "
+                             f"{url!r} (found at least ' ')")
+        return picture_file
+
+    def tile(entry):
+        """Run the tab's own thumbnail fetcher for one entry, as a gallery
+        cell does, and return (the addresses it listed, the address of the
+        picture it set or None)."""
+        shots, shown = [], []
+        view._thumb_fetch_cb(
+            entry,
+            lambda pm, url="": shown.append(url) if (
+                pm is not None and not pm.isNull()) else None,
+            lambda urls: shots.extend(urls or []),
+            lambda _tags: None)
+        wait_until(lambda: bool(shown), 20, f"the picture of {entry.get('id')}")
+        return shots, (shown[0] if shown else None)
+
+    names = ("zxart_fetch_json", "_http_fetch_bytes_with_retry",
+             "_zxart_prefetch_names_for_entries")
+    saved = {n: getattr(pane, n) for n in names}
+    combo = win.zxart_mode_combo
+    mode_before = combo.currentIndex()
+    # A tile's picture is fetched behind the gate every gallery shares (16
+    # at a time), and this app's own start-up lists - live ones, on a
+    # machine with a network - can hold all of it for a while: the phase's
+    # fetches get a gate of their own.
+    import threading as _th
+    main = sys.modules.get(type(win).__module__)
+    gate_before = getattr(main, "_THUMB_FETCH_SEM", None)
+    try:
+        if gate_before is not None:
+            main._THUMB_FETCH_SEM = _th.Semaphore(8)
+        pane.zxart_fetch_json = fetch_json
+        pane._http_fetch_bytes_with_retry = fetch_bytes
+        pane._zxart_prefetch_names_for_entries = lambda _entries: None
+
+        def listed(view_key, action, what):
+            combo.setCurrentIndex(combo.findData(view_key))
+            QCoreApplication.processEvents()
+            win._zxart_last_entries = []
+            done = []
+            action(lambda: done.append(True))
+            wait_until(lambda: bool(done), 15, what)
+            return list(win._zxart_last_entries)
+
+        for action_name, action in (("Random", win.zxart_on_random),
+                                    ("Latest", win.zxart_on_latest)):
+            entries = listed("pictures", action,
+                             f"zxArt Pictures, {action_name}")
+            check(f"Pictures, {action_name}: the canned pictures are listed",
+                  sorted(e.get("id") for e in entries) == ["700", "701", "702"],
+                  str([e.get("id") for e in entries]))
+            check(f"Pictures, {action_name}: every entry is of the kind the "
+                  "whole app knows a picture by",
+                  bool(entries) and all(e.get("_kind") == "zxart_picture"
+                                        for e in entries),
+                  str(sorted({e.get("_kind") for e in entries})))
+            check(f"Pictures, {action_name}: the gallery counts each as an "
+                  "entry with a picture",
+                  bool(entries) and all(view._image_predicate(e)
+                                        for e in entries))
+            for e in entries:
+                shots, shown = tile(e)
+                want = (e.get("_source") or {}).get("imageUrl")
+                check(f"Pictures, {action_name}: the tile of "
+                      f"'{e.get('title')}' shows its picture, not the "
+                      "\"FILE\" placeholder",
+                      shots == [want] and shown == want
+                      and not any(str(u).startswith("placeholder://")
+                                  for u in shots), f"{shots} / {shown}")
+        check("Pictures: no release was looked up for a picture (it is not "
+              "a production)",
+              not any("zxRelease" in p and p.endswith(("=700", "=701", "=702"))
+                      for p in asked),
+              str([p for p in asked if "zxRelease" in p][-6:]))
+
+        for view_key, action_name, action in (
+                ("prods", "Random", win.zxart_on_random),
+                ("prods", "Latest", win.zxart_on_latest),
+                ("byletter", "Latest", win.zxart_on_latest)):
+            entries = listed(view_key, action,
+                             f"zxArt {view_key}, {action_name}")
+            check(f"{view_key}, {action_name}: productions, as productions",
+                  sorted(e.get("id") for e in entries) == ["800", "810"]
+                  and all(e.get("_kind") == "zxart_prod" for e in entries),
+                  str([(e.get("id"), e.get("_kind")) for e in entries]))
+        del fetched[:]
+        by_id = {e.get("id"): e for e in entries}
+        shots, shown = tile(by_id["810"])
+        check("a production's tile shows its first picture",
+              shown == prods[1]["imagesUrls"][0] and shots == [shown],
+              f"{shots} / {shown}")
+        shots, shown = tile(by_id["800"])
+        check("a picture address with a space in it is fetched all the "
+              "same (the space escaped), and shown",
+              shown == prods[0]["imagesUrls"][0]
+              and any(u.endswith("filename:312rv%20.webp") for u in fetched),
+              f"{shown} / {fetched}")
+    finally:
+        for n, v in saved.items():
+            setattr(pane, n, v)
+        if gate_before is not None:
+            main._THUMB_FETCH_SEM = gate_before
+        try:
+            combo.setCurrentIndex(mode_before)
+            QCoreApplication.processEvents()
+        except RuntimeError:
+            pass
+
+
 def inspect_phase12():
     # The resting state (no image loaded, or a failed load) must not hold
     # the SD Card lock: it would leave the hover re-check dead (review).
@@ -5695,6 +5881,7 @@ def inspect_phase12():
         _phase12_cspect_in_background(win, toasts)
         _phase12_mcp_catalog_adapter(win)
         _phase12_mcp_image_download_guard(win)
+        _phase12_zxart_tiles_have_their_pictures(win)
     finally:
         win._show_toast = real_toast
     app.quit()

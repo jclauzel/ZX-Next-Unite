@@ -1010,13 +1010,19 @@ def zxart_safe_url(url: str) -> str:
     """Percent-encode any non-ASCII characters in *url* so the request can be
     sent over HTTP. Some zxArt asset URLs (e.g. Clive prod images) include
     Cyrillic characters in their filenames which would otherwise cause
-    ``UnicodeEncodeError`` inside ``http.client``."""
+    ``UnicodeEncodeError`` inside ``http.client``.
+
+    A SPACE (or a control character) is encoded too: zxArt's .webp picture
+    names have them (``.../filename:312rv .webp``), and ``http.client``
+    refuses such an address outright ("URL can't contain control
+    characters"), so that picture never came."""
     try:
         if not url:
             return url
-        # Already pure ASCII -> nothing to do.
+        # Already pure ASCII, with nothing http.client refuses -> as it is.
         url.encode("ascii")
-        return url
+        if not any(ch <= " " or ch == "\x7f" for ch in url):
+            return url
     except UnicodeEncodeError:
         pass
     try:
