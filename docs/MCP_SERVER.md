@@ -210,7 +210,7 @@ can simply ask Claude what went wrong.
 
 **Deploy to the Next on the desk** — the `extra/Send-ToNext.ps1` loop in one
 call. Install `extra/autoexec.bas` in `/nextzxos` on the card once (it boots
-the Next into `.sync5 -L` or ZX Next Remote's Listener and runs whatever lands
+the Next into `.sync5` or ZX Next Remote's Listener and runs whatever lands
 at `/home/incoming.nex`). Then:
 
 1. `nextsync_listener_start` (optionally `sync_root=…`) — the Next dials in;

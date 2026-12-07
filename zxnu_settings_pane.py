@@ -2071,7 +2071,7 @@ def build_settings_pane(
         host.settings_http_bridge_checkbox.setToolTip(
             "Starts a small self-hosted web server (Flask, port 80 by default —\n"
             "change it with the port box on the right) that republishes\n"
-            "the Remote Explorer's '.sync5 -L' (-l or -listen) session as HTTP routes:\n"
+            "the Remote Explorer's '.sync5' session as HTTP routes:\n"
             "/status /sessions /drives /free /ls /get /put /mkdir /rmdir /rmtree\n"
             "/rm /ren /rcpy /rfsize /sum /crc /forceexit. A Next running the built-in .http\n"
             "command (HTTP only, no TLS) — or curl, or a browser — can then\n"
@@ -2138,7 +2138,7 @@ def build_settings_pane(
     _http_conn_tip = (
         "Maximum number of HTTP requests the bridge serves concurrently\n"
         "(default 1). The recommended value is 1 to avoid concurrent\n"
-        "access: the '.sync5 -L' (-l or -listen) session behind the bridge runs one\n"
+        "access: the '.sync5' session behind the bridge runs one\n"
         "command at a time anyway, so extra requests are held until a\n"
         "slot frees rather than rejected. Saved to hdfg.cfg\n"
         f"({SETTING_NEXTSYNC_HTTP_CONNECTION_LIMIT}); a bridge already\n"
@@ -3323,7 +3323,7 @@ def build_settings_pane(
         "NextSync — Automatically start Remote Explorer server on startup")
     host.settings_re_autostart_checkbox.setChecked(False)   # default off
     host.settings_re_autostart_checkbox.setToolTip(
-        "Start the NextSync Remote Explorer '.sync5 -listen' server\n"
+        "Start the NextSync Remote Explorer '.sync5' server\n"
         "automatically when the application opens, so a Next can connect\n"
         "without you pressing Start first. Needs a sync root folder (set it\n"
         "on the NextSync tab's Remote Explorer view). Off by default.\n"
@@ -3373,7 +3373,7 @@ def build_settings_pane(
         "NextSync — Verify CRC of every file sent to the Next (Remote Explorer)")
     host.settings_nextsync_verify_crc_checkbox.setChecked(True)   # default on
     host.settings_nextsync_verify_crc_checkbox.setToolTip(
-        "After the Remote Explorer sends a file to a Next running '.sync5 -listen'\n"
+        "After the Remote Explorer sends a file to a Next running '.sync5'\n"
         "(drag & drop, paste, a gallery's Send via NextSync), ask the Next for the\n"
         "CRC-32 of the copy that landed and compare it with what was sent. On a\n"
         "definite mismatch the corrupted copy is deleted from the Next and a red\n"
@@ -3409,7 +3409,7 @@ def build_settings_pane(
     host.settings_nextsync_sessions_checkbox.setChecked(True)   # default on
     host.settings_nextsync_sessions_checkbox.setToolTip(
         "On (default): the Remote Explorer NextSync server seats up to four Nexts\n"
-        "running '.sync5 -listen' at once — the machine list and the session tabs\n"
+        "running '.sync5' at once — the machine list and the session tabs\n"
         "switch which one the pane drives, and a fifth is turned away as Busy.\n"
         "Off: exactly ONE seat. A Next that dials in while one is seated is taken\n"
         "for the SAME machine coming back over a dead link (its ESP module reset,\n"
@@ -3461,7 +3461,7 @@ def build_settings_pane(
         "so its seat used to stay for 10 minutes, shown connected.\n"
         "Off: Next seats keep the old 10-minute limit, with no Disconnect drop — use it\n"
         "while a CSpect (UART Replacement plugin) or another Next sits paused in a\n"
-        "debugger, which would otherwise lose its seat ('.sync5 -L' then has to be\n"
+        "debugger, which would otherwise lose its seat ('.sync5' then has to be\n"
         "run again; ZX Next Remote dials back in by itself).\n"
         "QLNextRemote seats keep their own rule either way, and emulators dialing from\n"
         "this PC (MAME through ZX-Next-Unite) always keep the 10-minute limit.\n"

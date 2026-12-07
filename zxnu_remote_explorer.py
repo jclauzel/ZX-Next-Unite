@@ -1960,7 +1960,7 @@ class RemoteExplorerWidget(QWidget):
         # "C" with an explanatory tooltip when the dot predates getdrives.
         self.next_drive_combo = QComboBox(self)
         self.next_drive_combo.setToolTip(
-            "Next drive to browse (from '.sync5 -L'). Switching drives "
+            "Next drive to browse (from '.sync5'). Switching drives "
             "jumps to that drive's root; all transfers and file operations "
             "then target it. The Next reports C, M and its current drive; "
             "use + to add drives from extra SD readers/partitions.")
@@ -2824,7 +2824,7 @@ class RemoteExplorerWidget(QWidget):
                     return text
             except Exception:
                 pass
-        return "Next: (waiting for .sync5 -L (-l or -listen) …)"
+        return "Next: (waiting for .sync5 …)"
 
     def set_idle_status_provider(self, provider):
         """Install the host's disconnected-state status callable (0-arg,
@@ -3725,7 +3725,7 @@ class RemoteExplorerWidget(QWidget):
                 "when the update completes — run {command} on the Next "
                 "again afterwards.").format(
                     machine=machine, old=old_version, new=version,
-                    target=target, command="'.sync5 -listen'"))
+                    target=target, command="'.sync5'"))
         else:
             # Version unknown: still a yes/no, because the swap silently
             # does nothing on a dot older than v5.9 and the user should
@@ -3744,7 +3744,7 @@ class RemoteExplorerWidget(QWidget):
                 "{command} on the Next again afterwards.\n\n"
                 "Target directory on the Next:").format(
                     machine=machine, new=version,
-                    command="'.sync5 -listen'") + " " + target
+                    command="'.sync5'") + " " + target
             if QMessageBox.question(
                     self, ui_tr_now("Remote .sync5 update"), body,
                     QMessageBox.Yes | QMessageBox.No,

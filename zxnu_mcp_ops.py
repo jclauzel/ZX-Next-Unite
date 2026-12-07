@@ -801,7 +801,7 @@ def build_mcp_ops(host, *, configuration_dictionary, save_configuration_file,
                         host._transfer_subtab_restoring = False
                 host._nextsync_re_toggle_server()
                 if getattr(host, "_re_running", False):
-                    return True, "listening on port %d; run `.sync5 -L` (or ZX Next Remote's Listener) on the Next" % PORT
+                    return True, "listening on port %d; run `.sync5` (or ZX Next Remote's Listener) on the Next" % PORT
                 return False, "the listener did not start (see app_log_tail console=nextsync)"
             return ui.call(on_ui)
 
@@ -895,7 +895,7 @@ def build_mcp_ops(host, *, configuration_dictionary, save_configuration_file,
             st = parts["state"]()
             if not st.get("connected"):
                 raise McpToolError("no Next is seated on the listener: on the Next run "
-                                   "`.sync5 -L` (or ZX Next Remote's Listener) pointed at "
+                                   "`.sync5` (or ZX Next Remote's Listener) pointed at "
                                    "this PC, then retry")
             reply = BridgeReply()
             cmd = parts["make_cmd"](op, a1, a2, reply)

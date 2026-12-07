@@ -400,7 +400,8 @@ wiz.bubble._actions[0][1]()
 wiz.bubble._actions[1][1]()  # Remote Explorer branch
 _re_setup = " ".join(wiz.bubble._pages)
 check("remote branch starts with the three setup moves",
-      "sync root" in _re_setup and "-l" in _re_setup)
+      "sync root" in _re_setup and "'.sync5'" in _re_setup
+      and "-listen" not in _re_setup)
 wiz.bubble._actions[0][1]()  # Next -> capabilities page
 _re_caps = " ".join(wiz.bubble._pages)
 check("remote capabilities teach -send and both graceful exits",

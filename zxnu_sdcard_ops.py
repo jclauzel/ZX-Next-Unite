@@ -2027,7 +2027,7 @@ def build_local_explorer_ops(
             # The Next dropped off between the right-click and the click.
             host._show_toast(
                 "You have started a Remote Explorer nextsync server already",
-                "Start '.sync5 -L' (-l or -listen) on your Next and retry "
+                "Start '.sync5' on your Next and retry "
                 "again (canceling the upload / send process for now).",
                 variant="yellow", duration_ms=30000)
             cleanup()

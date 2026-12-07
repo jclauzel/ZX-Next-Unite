@@ -1331,51 +1331,45 @@ TEXTS = {
               "folder — the base for every sync and file transfer. Then "
               "start the server (here, or in nextsync5.py): it now "
               "waits and LISTENS for the Next to connect. Finally, on "
-              "the Next, launch the mode of your choice: '.sync5 -L' "
-              "(-l or -listen) for the Remote Explorer, or plain '.sync5' for "
-              "a Classic sync.",
+              "the Next, run '.sync5' — for the Remote Explorer and for "
+              "a Classic sync alike.",
         "es": "Después, en ZX Next Unite elige tu carpeta raíz de "
               "sincronización — la base de cada sincronización y "
               "transferencia. Luego arranca el servidor (aquí, o en "
               "nextsync5.py): ahora espera y ESCUCHA a que el Next se "
-              "conecte. Por último, en el Next, lanza el modo que "
-              "quieras: «.sync5 -L» (-l o -listen) para el Remote Explorer, "
-              "o «.sync5» a secas para una sincronización clásica.",
+              "conecte. Por último, en el Next, ejecuta «.sync5» — tanto "
+              "para el Remote Explorer como para una sincronización "
+              "clásica.",
         "pt": "A seguir, no ZX Next Unite escolhe a tua pasta raiz de "
               "sincronização — a base de cada sincronização e "
               "transferência. Depois arranca o servidor (aqui, ou no "
               "nextsync5.py): ele fica à espera, à ESCUTA de que o Next "
-              "se ligue. Por fim, no Next, lança o modo que quiseres: "
-              "«.sync5 -L» (-l ou -listen) para o Remote Explorer, ou "
-              "«.sync5» simples para uma sincronização clássica.",
+              "se ligue. Por fim, no Next, corre «.sync5» — tanto para o "
+              "Remote Explorer como para uma sincronização clássica.",
         "pl": "Następnie w ZX Next Unite wybierz główny folder "
               "synchronizacji — bazę każdej synchronizacji i przesyłki. "
               "Potem uruchom serwer (tutaj albo w nextsync5.py): teraz "
               "czeka i NASŁUCHUJE połączenia Nexta. Na końcu na Nexcie "
-              "odpal wybrany tryb: „.sync5 -L” (-l lub -listen) dla Remote "
-              "Explorera albo samo „.sync5” dla klasycznej "
-              "synchronizacji.",
+              "uruchom „.sync5” — zarówno dla Remote Explorera, jak i "
+              "dla klasycznej synchronizacji.",
         "ru": "Далее в ZX Next Unite выберите корневую папку "
               "синхронизации — основу каждой синхронизации и передачи. "
               "Затем запустите сервер (здесь или в nextsync5.py): "
               "теперь он ждёт и СЛУШАЕТ подключение Next. Наконец, на "
-              "Next запустите нужный режим: «.sync5 -L» (-l или -listen) для "
-              "Remote Explorer или просто «.sync5» для классической "
-              "синхронизации.",
+              "Next выполните «.sync5» — и для Remote Explorer, и для "
+              "классической синхронизации.",
         "cs": "Dál si v ZX Next Unite vyber kořenovou složku "
               "synchronizace — základ každé synchronizace a přenosu. "
               "Pak spusť server (tady, nebo v nextsync5.py): teď čeká a "
               "NASLOUCHÁ, až se Next připojí. Nakonec na Nextu spusť "
-              "zvolený režim: „.sync5 -L“ (-l nebo -listen) pro Remote "
-              "Explorer, nebo prosté „.sync5“ pro klasickou "
+              "„.sync5“ — pro Remote Explorer i pro klasickou "
               "synchronizaci.",
         "fr": "Ensuite, dans ZX Next Unite, choisissez votre dossier "
               "racine de synchronisation — la base de chaque synchro et "
               "transfert. Puis démarrez le serveur (ici, ou dans "
               "nextsync5.py) : il attend désormais et ÉCOUTE la "
-              "connexion du Next. Enfin, sur le Next, lancez le mode de "
-              "votre choix : « .sync5 -L » (-l ou -listen) pour le Remote "
-              "Explorer, ou « .sync5 » tout court pour une synchro "
+              "connexion du Next. Enfin, sur le Next, lancez « .sync5 » — "
+              "pour le Remote Explorer comme pour une synchro "
               "classique.",
     },
     "ns.options": {
@@ -1584,7 +1578,7 @@ TEXTS = {
               "local explorer, pick your base folder and press 'Set "
               "current folder as new sync root folder'. 2) Press the "
               "'Start Remote Explorer NextSync server' button at the "
-              "bottom. 3) On the Next, run '.sync5 -L' (-l or -listen) — the "
+              "bottom. 3) On the Next, run '.sync5' — the "
               "dot connects to the PC's configured IP address and the "
               "two panes light up.",
         "es": "El Remote Explorer es el modo de gestión completa de archivos. "
@@ -1592,7 +1586,7 @@ TEXTS = {
               "izquierdo, elige tu carpeta base y pulsa «Usar la carpeta "
               "actual como nueva raíz de sincronización». 2) Pulsa el botón "
               "«Iniciar servidor NextSync del Explorador remoto» de abajo. 3) "
-              "En el Next, ejecuta «.sync5 -L» (-l o -listen) — el dot se "
+              "En el Next, ejecuta «.sync5» — el dot se "
               "conecta a la dirección IP configurada del PC y los dos paneles "
               "cobran vida.",
         "pt": "O Remote Explorer é o modo de gestão completa de ficheiros. "
@@ -1600,28 +1594,28 @@ TEXTS = {
               "esquerda, escolhe a tua pasta base e carrega em «Usar a pasta "
               "atual como nova raiz de sincronização». 2) Carrega no botão "
               "«Iniciar servidor NextSync do Explorador remoto» em baixo. 3) "
-              "No Next, corre «.sync5 -L» (-l ou -listen) — o dot liga-se ao "
+              "No Next, corre «.sync5» — o dot liga-se ao "
               "endereço IP configurado do PC e os dois painéis ganham vida.",
         "pl": "Remote Explorer to tryb pełnego zarządzania plikami. "
               "Uruchomienie to trzy ruchy: 1) w lewym lokalnym eksploratorze "
               "wybierz folder bazowy i wciśnij „Ustaw bieżący folder jako "
               "nowy katalog główny synchronizacji”. 2) Wciśnij przycisk "
               "„Uruchom serwer NextSync zdalnego eksploratora” na dole. 3) Na "
-              "Nexcie uruchom „.sync5 -L” (-l lub -listen) — dot połączy się "
+              "Nexcie uruchom „.sync5” — dot połączy się "
               "ze skonfigurowanym adresem IP PC i oba panele ożyją.",
         "ru": "Remote Explorer — режим полного управления файлами. Запуск — "
               "три шага: 1) в левом локальном проводнике выберите базовую "
               "папку и нажмите «Сделать текущую папку корнем синхронизации». "
               "2) Нажмите кнопку «Запустить сервер NextSync удалённого "
-              "проводника» внизу. 3) На Next выполните «.sync5 -L» (-l или "
-              "-listen) — dot подключится к настроенному IP-адресу ПК, и обе "
+              "проводника» внизу. 3) На Next выполните «.sync5» "
+              "— dot подключится к настроенному IP-адресу ПК, и обе "
               "панели оживут.",
         "cs": "Remote Explorer je režim plné správy souborů. Rozjedeš ho "
               "třemi tahy: 1) v levém lokálním průzkumníku vyber základní "
               "složku a stiskni „Nastavit aktuální složku jako nový kořen "
               "synchronizace“. 2) Stiskni tlačítko „Spustit server NextSync "
-              "vzdáleného průzkumníka“ dole. 3) Na Nextu spusť „.sync5 -L“ "
-              "(-l nebo -listen) — dot se připojí na nastavenou IP adresu PC "
+              "vzdáleného průzkumníka“ dole. 3) Na Nextu spusť „.sync5“ "
+              "— dot se připojí na nastavenou IP adresu PC "
               "a oba panely ožijí.",
         "fr": "Le Remote Explorer est le mode de gestion complète des "
               "fichiers. Trois gestes pour le lancer : 1) dans l'explorateur "
@@ -1629,7 +1623,7 @@ TEXTS = {
               "sur « Définir le dossier courant comme nouvelle racine de "
               "synchronisation ». 2) Appuyez sur le bouton « Démarrer le "
               "serveur NextSync de l'explorateur distant » en bas. 3) Sur le "
-              "Next, lancez « .sync5 -L » (-l ou -listen) — le dot se "
+              "Next, lancez « .sync5 » — le dot se "
               "connecte à l'adresse IP configurée du PC et les deux panneaux "
               "s'animent.",
     },

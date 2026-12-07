@@ -580,7 +580,7 @@ def build_nextsync_pane(
     host.nextsync_mode_tabs.setToolTip(
         "SD Card Utility: mount an HDF/IMG disk image and move files in and out of it.\n"
         "Remote Explorer: a dual-pane file explorer (local <-> Next).\n"
-        "Run '.sync5 -L' (-l or -listen) on your Next, then transfer files with ->: / :<-,\n"
+        "Run '.sync5' on your Next, then transfer files with ->: / :<-,\n"
         "drag & drop, or the right-click menu (New Folder / Rename / Delete).\n"
         "Legacy NextSync: the traditional one-way NextSync push (PC -> Next),\n"
         "shown only while Settings -> 'Enable legacy NextSync tab' is on.")
@@ -1030,8 +1030,8 @@ def build_nextsync_pane(
                 "NextSync HTTP bridge started",
                 ui_tr_now(
                     "Serving on port {port}. A Next with the .http dot "
-                    "command (or curl) can now drive the Next connected in "
-                    "'.sync5 -L' (-l or -listen).").format(port=port),
+                    "command (or curl) can now drive the Next connected with "
+                    "'.sync5'.").format(port=port),
                 variant="green", duration_ms=6000)
         elif host._re_bridge.port_in_use:
             # Something (IIS? another server instance?) already owns the
@@ -1147,7 +1147,7 @@ def build_nextsync_pane(
         """The "Next:" pane label while DISCONNECTED, mirroring the start
         button's three states."""
         if host._re_running:
-            return "Next: (waiting for .sync5 -L (-l or -listen) …)"
+            return "Next: (waiting for .sync5 …)"
         if not getattr(host, "_re_sync_root", ""):
             return "Next: Select a sync root folder"
         return "Next: Start NextSync server"
@@ -1169,7 +1169,7 @@ def build_nextsync_pane(
             except Exception:
                 return ""
             lines = ["The Next's files will appear here.",
-                     "Run '.sync5 -L' (-l or -listen) on your Next "
+                     "Run '.sync5' on your Next "
                      "to connect.", ""]
             if hostname:
                 lines += ["Running on host:", f"    {hostname}"]
@@ -1195,7 +1195,7 @@ def build_nextsync_pane(
                               "the address:",
                               f"    .sync5 {addr}",
                               "then start the remote session any time with:",
-                              "    .sync5 -L   (-l or -listen)",
+                              "    .sync5",
                               "or a ZX Next Remote listener."]
             _re_ip_info_cache["text"] = "\n".join(lines)
             _re_ip_info_cache["t"] = now
@@ -2013,12 +2013,12 @@ def build_nextsync_pane(
             # Gated on a real prior connection so a session that never got
             # one (e.g. a failing bind emitting disconnected) can't loop.
             add_nextsync_log_window(
-                # '.sync5 -listen' is a literal the Next must receive verbatim,
+                # '.sync5' is a literal the Next must receive verbatim,
                 # so it is interpolated rather than left inside the translation.
                 ui_tr_now("Remote explorer: the Next disconnected (BREAK / Bye) "
                           "— restarting the listen server; run {command} on "
                           "your Next to reconnect.").format(
-                              command="'.sync5 -L' (-l or -listen)"))
+                              command="'.sync5'"))
             QTimer.singleShot(250, _re_auto_relisten)
             return
         add_nextsync_log_window(ui_tr_now(
@@ -2208,7 +2208,7 @@ def build_nextsync_pane(
         host._show_toast("NextSync server started",
                          ui_tr_now("You can now start your Next {command} "
                                    "dot command.").format(
-                             command="'.sync5 -L' (-l or -listen)"),
+                             command="'.sync5'"),
                          variant="green", duration_ms=3000)
 
     def _nextsync_stop_listen_server():
@@ -2391,7 +2391,7 @@ def build_nextsync_pane(
             # proceed. 30 s so it survives the walk to the Next.
             host._show_toast(
                 "You have started a Remote Explorer nextsync server already",
-                "Start '.sync5 -L' (-l or -listen) on your Next and retry "
+                "Start '.sync5' on your Next and retry "
                 "again (canceling the upload / send process for now).",
                 variant="yellow", duration_ms=30000)
             return True
@@ -2627,7 +2627,7 @@ def build_nextsync_pane(
                         "explorer, press 'Set current folder as new sync root "
                         "folder', click 'Start Remote Explorer NextSync server', "
                         "then run {command} on your Next.").format(
-                            command="'.sync5 -L' (-l or -listen)"))
+                            command="'.sync5'"))
         else:
             # The listen server SURVIVES leaving the Remote Explorer view
             # (2026-08-07). Stopping it here sent a protocol 'Q' — or, with

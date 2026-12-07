@@ -5598,7 +5598,7 @@ def _re_session(sid, conn, addr, my_q, sig, cmd_queue, stop_event, shared,
                                 "build.").format(
                                     name=job.get('name', ''),
                                     version=job.get('ver', ''),
-                                    command=".sync5 -listen"),
+                                    command=".sync5"),
                                 (job or {}).get('brand', 'NextSync'))
                             _re_sendpacket(conn, b"Q", 0)
                         _re_goodbye_linger(conn)

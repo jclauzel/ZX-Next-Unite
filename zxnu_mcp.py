@@ -866,7 +866,7 @@ ZX Next Unite drives ZX Spectrum Next machines - real ones over Wi-Fi \
 image (.img/.hdf) on this PC.
 
 Workflows:
-- Real Next: nextsync_listener_start, then on the Next run `.sync5 -L` \
+- Real Next: nextsync_listener_start, then on the Next run `.sync5` \
 (or ZX Next Remote's Listener) pointed at this PC's address; next_sessions \
 lists the seated machines, next_ls/next_get/next_put move files, \
 next_deploy pushes a build, verifies it (CRC-32 computed ON the Next) and \
@@ -1544,7 +1544,7 @@ def build_mcp_tools(host):
 
     @tool("nextsync_listener_start",
           "Start the Remote Explorer's NextSync listener (TCP 2048): a Next "
-          "running `.sync5 -L` or ZX Next Remote's Listener then dials this "
+          "running `.sync5` or ZX Next Remote's Listener then dials this "
           "PC and is seated for the next_* tools. Optionally sets the sync "
           "root first (the local folder the Remote Explorer's left pane "
           "shows). The classic server must not be running.",
@@ -2255,7 +2255,7 @@ def build_mcp_tools(host):
         if not _roster()["sessions"]:
             raise McpToolError(
                 "no Next is seated on the listener: start it "
-                "(nextsync_listener_start) and run `.sync5 -L` or ZX Next "
+                "(nextsync_listener_start) and run `.sync5` or ZX Next "
                 "Remote's Listener on the Next first")
         got = _download(args)
         remote_dir = (str(args.get("remote_dir") or "/games").replace("\\", "/")

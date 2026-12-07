@@ -437,7 +437,7 @@ def build_sync5_img_ops(host, *, configuration_dictionary, execute_hdf_monkey,
             if ok:
                 msg = ui_tr_now(
                     ".sync5 v{new} is now in {image}{path} — the emulated "
-                    "Next can run '.sync5 -listen' for the Remote "
+                    "Next can run '.sync5' for the Remote "
                     "Explorer.").format(new=info, image=image, path=SYNC5_IMG_PATH)
                 add_log(msg)
                 show_toast(".sync5 deployed", msg, variant="green",

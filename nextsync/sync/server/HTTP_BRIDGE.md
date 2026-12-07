@@ -2,8 +2,8 @@
 
 The HTTP bridge is a small self-hosted web server — built on
 [Flask](https://flask.palletsprojects.com/) by the Pallets team
-(BSD-3-Clause) — that republishes a NextSync **`.sync5 -listen`** session
-(short aliases: `.sync5 -l` or `-L`) as plain HTTP routes:
+(BSD-3-Clause) — that republishes a NextSync **`.sync5`** listener session
+as plain HTTP routes:
 
 ```
 caller (.http on a Next / curl / browser)
@@ -12,7 +12,7 @@ caller (.http on a Next / curl / browser)
   HTTP bridge  (inside ZX-Next-Unite, or nextsync5.py -http)
         │  NextSync -listen protocol (TCP 2048)
         ▼
-  remote Next running  .sync5 -listen
+  remote Next running  .sync5
 ```
 
 Because the Spectrum Next has a built-in **`.http`** dot command
@@ -212,7 +212,7 @@ sessions: 2
 active: 1
 ```
 `listening` = the -listen server is running; `connected` = a Next is actually
-in `.sync5 -listen`; `partitions` = number of mounted drives. The trailing
+in `.sync5`; `partitions` = number of mounted drives. The trailing
 `sessions:`/`active:` lines appear only on a multi-session host (the app) —
 they are appended LAST so parsers of the original shape never notice them;
 `current`/`drives` always describe the **active** session.
@@ -668,7 +668,7 @@ The dot answers its next poll with the protocol's `Q` (quit) opcode: it
 closes the connection and exits **gracefully** to BASIC (the same clean
 path as `quit` in the `listen>` console or pressing BREAK on the Next —
 UART speed, CPU speed and turbo/50-60 settings are all restored). The
-`-listen` server keeps running, so a fresh `.sync5 -listen` reconnects at
+`-listen` server keeps running, so a fresh `.sync5` reconnects at
 any time. With no Next connected the route answers `503`.
 
 Also callable straight from the command line, without writing a curl line —

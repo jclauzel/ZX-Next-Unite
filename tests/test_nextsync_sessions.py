@@ -263,7 +263,7 @@ for code in ("es", "pt", "pl", "ru", "cs", "fr"):
         check(f"{code}: tooltip keeps the line structure",
               cat[tooltip].count("\n") == tooltip.count("\n"),
               str(cat[tooltip].count("\n")))
-        for verbatim in ("'.sync5 -listen'", "'.sync5'", "NextSync",
+        for verbatim in ("'.sync5'", "NextSync",
                          "ZX Next Remote", "1.2.5", "n2n", "Busy"):
             check(f"{code}: tooltip keeps {verbatim} verbatim", verbatim in cat[tooltip])
     for key in (label, tooltip, EVICT, LOST):
