@@ -843,6 +843,11 @@ def stdio_main(argv=None, stdin=None, stdout=None, environ=None):
 #       question; kind (9.7.85) is the route's k= for source "zxart": 0 its
 #       productions, 1 By letter, 2 Pictures (0 with any other source);
 #       raises McpToolError (no service yet, a refused question)
+#   browser_feedback(t, i) -> dict                                   (9.7.86)
+#       what the bridge's /u/feedback answers with &json=1 for entry i of
+#       the result t ({"state", "count", "feedback": [...]}), from the same
+#       catalogue service, plus "text": every line a Next prints, one a
+#       row; raises McpToolError (no service yet, a result that is gone)
 #   next_sessions() -> (active, [(sid, addr, name)], max_peers) | None
 #   next_cmd(op, a1, a2, session, timeout) -> dict    the worker's reply dict
 #   next_select(sid) -> (ok, message)
@@ -889,7 +894,8 @@ downloads an entry to its own SD card, by asking this PC's HTTP bridge \
 (nextsync_http_bridge_start; no listener and no seated Next needed). \
 nextsync_browser_info says whether this PC is ready for it and what the \
 Next must be set to; nextsync_browser_list shows the page of twelve a Next \
-would be shown. When the bridge asks for its bearer token, the Next gets \
+would be shown, and nextsync_browser_feedback what people wrote about one \
+of its entries (GetIt's reviews, zxArt's comments). When the bridge asks for its bearer token, the Next gets \
 it from its own Settings -> Token -> a (1.20.0): the PERSON at this PC is \
 asked on screen whether to send it - an agent is never asked and no tool \
 answers for them or returns the token; nextsync_status shows who is \
@@ -1686,7 +1692,10 @@ def build_mcp_tools(host):
                 "(with src=zxart, &k=1 is its By letter list and &k=2 its Pictures)",
                 "GET /u/sheet?t=&page= - that page's pictures, made for the Next's screen",
                 "GET /u/item?t=&i= - one entry, as the detail view shows it "
-                "(&p=1: with its property lines - Author, File, Downloads, Rating...)",
+                "(&p=1: with its property lines - Author, File, Downloads, Rating... - "
+                "and a flag that says it has feedback)",
+                "GET /u/feedback?t=&i=&from=&n= - that entry's feedback, GetIt's reviews or "
+                "zxArt's comments, the newest first, as lines ready to print",
                 "GET /u/update?f=<n2n|httpbridge|zxnt>&v=<version> - a newer build of the "
                 "ZX Next Remote that asks: 204 none, 200 a result whose one entry is the update",
                 "GET /u/pic?t=&i=&k= - one picture of an entry",
@@ -1750,6 +1759,31 @@ def build_mcp_tools(host):
                                % (least, "s" * (least > 1)))
         return host.browser_list(mode, query, source, int(args.get("page") or 1),
                                  int(args.get("t") or 0), kind)
+
+    @tool("nextsync_browser_feedback",
+          "What people wrote about one entry of a nextsync_browser_list "
+          "result, the newest first: GetIt's reviews (author, score out of "
+          "ten, stars out of five, date, text) or zxArt's comments (author, "
+          "date, text; replies included). It is the answer of the bridge's "
+          "own GET /u/feedback (as with &json=1), from the same catalogue "
+          "service, plus `text`: the lines a Next's Unite! browser prints, "
+          "44 columns wide. `count` 0 means nobody wrote about the entry "
+          "(ZXDB and itch.io entries have no feedback); `state: pending` "
+          "means its source is still being asked: ask again. The entry's "
+          "source is asked ONE read-only request, once for a result. "
+          "Nothing is shown in the app's tabs and nothing is downloaded.",
+          {"t": param("integer", "the result token `t` of nextsync_browser_list",
+                      minimum=1, maximum=65535),
+           "i": param("integer", "the entry's number in that result (its `i`), "
+                      "from 0", minimum=0, maximum=65535)},
+          required=("t", "i"))
+    def nextsync_browser_feedback(args):
+        t, i = int(args.get("t")), int(args.get("i"))
+        if not 1 <= t <= 65535 or not 0 <= i <= 65535:
+            raise McpToolError("t is a result token of nextsync_browser_list "
+                               "(1..65535) and i an entry's number in that "
+                               "result (0..65535)")
+        return host.browser_feedback(t, i)
 
     # ---- the Nexts seated on the listener ------------------------------------
     def _roster():

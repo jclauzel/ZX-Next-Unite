@@ -1,5 +1,5 @@
 """The catalogue routes of the NextSync HTTP bridge (/u/hello, /u/list,
-/u/sheet, /u/item, /u/pic, /u/files, /u/file) and the service behind them
+/u/sheet, /u/item, /u/feedback, /u/pic, /u/files, /u/file) and the service behind them
 (zxnu_browse.BrowseService), for ZX Next Remote's Unite! browser.
 
 The bridge runs in this process on ports of its own (18200 and up) over a fake
@@ -41,6 +41,7 @@ from zxnu_nextpic import RESERVED, decode_sheet                    # noqa: E402
 
 P_MAIN, P_NOSVC, P_TOKEN, P_SLOW, P_LIMIT, P_VERBOSE, P_PAD, P_SRC = range(18200, 18208)
 P_PROPS, P_UPDATE, P_UPDATE_TOKEN, P_UPDATE_NOSVC, P_KIND = range(18208, 18213)
+P_FEEDBACK = 18213
 VERSION = zxnu_config.ZX_NEXT_UNITE_VERSION
 LEVEL = [round(v * 255 / 7) for v in range(8)]
 
@@ -306,6 +307,39 @@ zxnu_browse.default_downloads_root = lambda: os.path.join(TMP, "default")
 zxnu_browse.stream_bytes = no_network
 
 
+class FakeFeedback:
+    """The feedback, as a callable (entry) like zxnu_browse.fetch_feedback:
+    what `table` holds for the entry's id ({'items', 'score', 'votes'}), else
+    None, an entry nobody wrote about. An id in `fail` raises; one in `slow`
+    waits for `gate` first. `calls` lists the ids asked for."""
+
+    def __init__(self, table=None, fail=(), slow=(), gate=None):
+        self.table, self.fail, self.slow, self.gate = table or {}, fail, slow, gate
+        self.calls = []
+
+    def __call__(self, entry):
+        self.calls.append(entry["id"])
+        if self.gate is not None and entry["id"] in self.slow:
+            self.gate.wait(30)
+        if entry["id"] in self.fail:
+            raise OSError("timed out")
+        found = self.table.get(entry["id"])
+        return None if found is None else dict(found)
+
+
+# No service of this file asks GetIt for a details page or zxArt for comments:
+# one made without a fetcher of feedback of its own gets this one, which has
+# none for anybody, and the one-attempt fetcher under the real fetch_feedback
+# reaches no network either (until 9.7.86 the property lines of a GetIt entry
+# asked zxnext.uk for its rating from here, for want of this). The real two
+# are kept for the phase that checks their one request, with a fake under it.
+REAL_FETCH_FEEDBACK = zxnu_browse.fetch_feedback
+REAL_FETCH_ONCE = zxnu_browse._fetch_once
+DEFAULT_FEEDBACK = FakeFeedback()
+zxnu_browse.fetch_feedback = DEFAULT_FEEDBACK
+zxnu_browse._fetch_once = no_network
+
+
 # ---- the known catalogue: 13 GetIt + 8 ZXDB + 6 zxArt = 27 entries ----------
 E_ACUTE, E_DIAERESIS = chr(0xE9), chr(0xEB)
 ACCENTS = (f"  Caf{E_ACUTE}  {chr(0x201C)}No{E_DIAERESIS}l{chr(0x201D)} {chr(0x2013)} "
@@ -358,6 +392,7 @@ def make_service(**kw):
     kw.setdefault("details", FakeDetails())
     kw.setdefault("downloads", FakeDownloads())
     kw.setdefault("downloads_root", new_root())
+    kw.setdefault("feedback", FakeFeedback())
     return BrowseService(sources=src, first_token=kw.pop("first_token", 0x1234), **kw), src
 
 
@@ -436,7 +471,7 @@ def phase_hello_and_no_service():
         st, body, _ = http(P_MAIN, "/help")
         check("the help text names the routes",
               all(route in body for route in (b"/u/hello", b"/u/list", b"/u/sheet", b"/u/item",
-                                              b"/u/pic", b"/u/files", b"/u/file?")))
+                                              b"/u/feedback", b"/u/pic", b"/u/files", b"/u/file?")))
         st, body, _ = http(P_MAIN, "/u/nothing")
         check("an unknown /u/ path is a plain 404", st == 404, st)
     finally:
@@ -445,7 +480,8 @@ def phase_hello_and_no_service():
     bridge = start(P_NOSVC, None)
     try:
         for path in ("/u/hello", "/u/list?mode=latest", "/u/list", "/u/sheet?t=1", "/u/sheet",
-                     "/u/item?t=1&i=0", "/u/item", "/u/pic?t=1&i=0", "/u/pic",
+                     "/u/item?t=1&i=0", "/u/item", "/u/feedback?t=1&i=0", "/u/feedback",
+                     "/u/feedback?t=1&i=0&n=99", "/u/pic?t=1&i=0", "/u/pic",
                      "/u/files?t=1&i=0", "/u/files", "/u/file?t=1&i=0&f=0", "/u/file"):
             st, body, _ = http(P_NOSVC, path)
             check(f"no service: {path} -> 501",
@@ -2944,7 +2980,7 @@ def phase_token_guard():
     try:
         want = f"ERR missing or invalid {BRIDGE_TOKEN_HEADER}\n".encode()
         for path in ("/u/hello", "/u/list?mode=latest", "/u/sheet?t=4660", "/u/item?t=4660&i=0",
-                     "/u/item?t=4660&i=0&p=1", "/u/update?f=n2n&v=1.21.0",
+                     "/u/item?t=4660&i=0&p=1", "/u/feedback?t=4660&i=0", "/u/update?f=n2n&v=1.21.0",
                      "/u/pic?t=4660&i=0", "/u/files?t=4660&i=0", "/u/file?t=4660&i=0&f=0"):
             st, body, _ = http(P_TOKEN, path)
             check(f"no token: {path} -> 401, the bridge's own body", st == 401 and body == want,
@@ -2967,6 +3003,9 @@ def phase_token_guard():
               st == 401 and json.loads(body)["status"] == 401, (st, body))
         st, body, _ = http(P_TOKEN, "/u/item?t=4660&i=0", {BRIDGE_TOKEN_HEADER: "S3cret-token"})
         check("the right token: the entry", st == 200 and body[:4] == b"UI\x01\x00", (st, body[:16].hex()))
+        st, body, _ = http(P_TOKEN, "/u/feedback?t=4660&i=0", {BRIDGE_TOKEN_HEADER: "S3cret-token"})
+        check("the right token: its feedback", st == 200 and body[:4] == b"UB\x01\x00" and len(body) == 16,
+              (st, body[:16].hex()))
         st, body, _ = http(P_TOKEN, "/u/pic?t=4660&i=0", {BRIDGE_TOKEN_HEADER: "S3cret-token"})
         check("the right token: its picture", st == 200 and body[:4] == b"US\x01\x00" and body[4] == 1,
               (st, body[:16].hex()))
@@ -3353,6 +3392,91 @@ def prop(ink, label_len, text):
     return bytes((ink, label_len)) + field(text, 20) + b"\0"
 
 
+# ---- canned feedback: GetIt's details page, zxArt's comments ----------------
+STAR = "&#9733;"
+
+
+def getit_page(score="", votes="", reviews=None):
+    """GetIt's details page of an entry, in the markup of the real one (the
+    page of GetIT-II, read once on 2026-12-07): a table of facts that ends
+    with the rating, `score`/10 (`votes` votes) when a score is given; then,
+    unless `reviews` is None, the Reviews heading and one block a review in
+    the order given (the site's: newest first). A review is (author, score
+    out of ten, date, text), the author and the text already written as HTML;
+    a text of None is a review with no text block at all."""
+    out = ['<!doctype html>\n<html lang="en"><head><title>X - GetIt</title></head>\n'
+           '<body class="stage"><div class="table-responsive"><table class="table"><tbody>\n'
+           "<tr><td><img src='/nxuploads/screenshots/x.png'><td><table class=\"table\"><tbody>"
+           "<tr><td>Title</td><td>X</td></tr><tr><td>Downloads</td><td>596</td></tr>"]
+    if score != "":
+        out.append(f'<tr><td>Rating</td><td id="rating-display"><span style="color:#ffd700">'
+                   f'{STAR * 10}</span> <span id="avg-text">{score}/10 ({votes} votes)</span></td></tr>')
+    out.append('</tbody></table><div class="mt-2"><a href="/login">Log in</a> to rate this item.'
+               "</div></td></tr>")
+    if reviews is not None:
+        out.append('<tr><td colspan="2"><h6 class="mt-2">Reviews</h6>')
+        for author, mark, date, text in reviews:
+            out.append('<div class="mb-3 pb-2" style="border-bottom:1px solid #333">'
+                       '<div style="font-size:13px;color:#aaa">'
+                       f'<strong style="color:#ddd">{author}</strong> '
+                       f'<span style="color:#ffd700">{STAR * int(mark)}</span> {mark}/10 &middot; '
+                       f"{date}</div>")
+            if text is not None:
+                out.append(f'<div style="white-space:pre-wrap">{text}</div>')
+            out.append("</div>")
+        out.append("</td></tr>")
+    out.append("                </tbody>\n</table></div>\n<script>var done = false;</script>\n"
+               "<div id=\"shot-zoom\"><strong>9</strong> 9/10 never a review</div></body></html>\n")
+    return "".join(out)
+
+
+# GetIT-II, the entry of the spec: 9.9/10 from 10 votes and two reviews, the newest first.
+GETIT_II_PAGE = getit_page("9.9", "10", [
+    ("SpeccyRay", 9, "4 Dec 2026",
+     "A big step up from the first GetIt, and that one was good. It&#039;s part of my Next toolkit "
+     "now."),
+    ("uniforix", 10, "19 Nov 2026", "Day two with a Next and this was the first thing I installed.")])
+GETIT_II_LINES = [(0xFC, b"SpeccyRay  ***** 9/10  4 Dec 2026"),
+                  (0xFF, b"A big step up from the first GetIt, and that"),
+                  (0xFF, b"one was good. It's part of my Next toolkit"),
+                  (0xFF, b"now."),
+                  (0xFF, b""),
+                  (0xFC, b"uniforix  ***** 10/10  19 Nov 2026"),
+                  (0xFF, b"Day two with a Next and this was the first"),
+                  (0xFF, b"thing I installed.")]
+
+
+class FakeOnce:
+    """The one-attempt fetcher (zxnu_browse._fetch_once) under the real
+    fetch_feedback: what `pages` holds for the id an address names (GetIt's
+    ?item=<id>, zxArt's /id:<id>/) - a text, or an exception to raise - else
+    a 404. An id in `slow` waits for `gate` first. `calls` lists (address,
+    headers, wait) and `limits` how many bytes each call would read."""
+
+    def __init__(self, pages, slow=(), gate=None):
+        self.pages, self.slow, self.gate = pages, slow, gate
+        self.calls, self.limits = [], []
+
+    def __call__(self, url, headers=None, timeout=None, limit=None):
+        self.calls.append((url, dict(headers or {}), timeout))
+        self.limits.append(limit)
+        if "/id:" in url:
+            key = url.split("/id:")[1].split("/")[0]
+        else:
+            key = (urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("item") or [""])[0]
+        if self.gate is not None and key in self.slow:
+            self.gate.wait(30)
+        found = self.pages.get(key, OSError("HTTP Error 404: Not Found"))
+        if isinstance(found, Exception):
+            raise found
+        data = found if isinstance(found, bytes) else found.encode("utf-8")
+        return data if limit is None else data[:limit]
+
+    def asked(self, key):
+        """How many of the calls named that id."""
+        return len([1 for url, _h, _w in self.calls if f"item={key}&" in url or f"/id:{key}/" in url])
+
+
 def phase_props():
     print("=== /u/item?p=1: the property lines (GetIt-II's facts), and absent p as it always was ===")
     table = {
@@ -3563,96 +3687,571 @@ def phase_props():
           all(shown(party=v) == [] for v in (311, "311", " 311 ", "", None, 0)),
           [shown(party=v) for v in (311, "311", " 311 ", "", None, 0)])
 
-    # ---- GetIt's rating: one switch; ONE attempt, for the property lines alone ----
-    check("GetIt's rating request is ON as shipped (9.7.85: the rating is what was asked for)",
-          zxnu_browse.GETIT_RATING_REQUEST is True)
-    calls, answer = [], [b"9.9:10"]
-
-    def fetch_once(url, headers=None, timeout=None):
-        calls.append((url, dict(headers or {}), timeout))
-        if isinstance(answer[0], Exception):
-            raise answer[0]
-        return answer[0]
-    saved = (zxnu_browse._fetch_once, zxnu_browse.GETIT_RATING_REQUEST)
-    zxnu_browse._fetch_once = fetch_once
+    # ---- GetIt's rating comes with its reviews (9.7.86): ONE request, one attempt, one switch ----
+    check("GetIt's details request is ON as shipped (its rating and its reviews are what was asked for)",
+          zxnu_browse.GETIT_DETAILS_REQUEST is True)
+    check("nothing asks GetIt's /nx/<id>/r/ any more: the details page gives the rating too",
+          '/r/"' not in inspect.getsource(zxnu_browse) and not hasattr(zxnu_browse, "_getit_rating"))
+    once = FakeOnce({"022dd3": GETIT_II_PAGE, "aa0001": getit_page("0", "0")})
+    saved = (zxnu_browse._fetch_once, zxnu_browse.GETIT_DETAILS_REQUEST)
+    zxnu_browse._fetch_once = once
     try:
-        check("_getit_rating: 'score:votes', by ONE request with GetIt's user agent and the short wait",
-              zxnu_browse._getit_rating("022dd3") == ("9.9", "10") and calls == [
-                  (zxnu_config.GETIT_BASE_URL + "/nx/022dd3/r/",
-                   {"User-Agent": zxnu_config.GETIT_USER_AGENT}, zxnu_browse.RATING_REQUEST_TIMEOUT)],
-              calls)
-        for said, why in ((b"0:0", "an entry nobody rated"), (b"", "an empty answer"),
-                          (b"<html>404</html>", "an answer that is not a rating"),
-                          (OSError("timed out"), "a request that fails")):
-            del calls[:]
-            answer[0] = said
-            check(f"_getit_rating: {why} is no rating - and ONE attempt, never a second",
-                  zxnu_browse._getit_rating("022dd3") == ("", "") and len(calls) == 1, calls)
-        answer[0] = b"9.9:10"
         check("the one request is no retrying fetcher: _fetch_once has no loop and no sleep",
-              not any(word in inspect.getsource(saved[0]) for word in ("for ", "while ", "sleep", "retry")))
+              not any(word in inspect.getsource(REAL_FETCH_ONCE)
+                      for word in ("for ", "while ", "sleep", "retry")))
 
         def rating_service(fail=()):
-            return make_service(details=FakeDetails(fail=set(fail)))
+            return make_service(details=FakeDetails(fail=set(fail)), feedback=REAL_FETCH_FEEDBACK)
+
+        def rating_of(got):
+            return [p["value"] for p in got["props"] if p["label"] == "Rating"]
 
         # Off (the switch): nothing leaves the PC, whatever is asked.
-        zxnu_browse.GETIT_RATING_REQUEST = False
-        del calls[:]
+        zxnu_browse.GETIT_DETAILS_REQUEST = False
         service, _src = rating_service()
         t = service.query("latest", src="getit")["t"]
         first = service.item(t, 0, props=True)
-        check("switched off: the property lines are asked and NO rating request is made; the entry "
-              "is complete, with no rating of GetIt's",
-              calls == [] and first["state"] == "complete"
-              and service._results[t].items[0].rating is None, (calls, first["state"]))
+        check("switched off: the property lines are asked and NO request is made; the entry is "
+              "complete, with no rating of GetIt's and no feedback",
+              once.calls == [] and first["state"] == "complete" and rating_of(first) == []
+              and first["feedback"] == 0 and service.feedback(t, 0)["total"] == 0 and once.calls == [],
+              (once.calls, first["state"]))
 
-        # On: once per entry, for the property lines alone.
-        zxnu_browse.GETIT_RATING_REQUEST = True
+        # On: once per entry, for the property lines (and the feedback) alone.
+        zxnu_browse.GETIT_DETAILS_REQUEST = True
         service, _src = rating_service()
         t = service.query("latest", src="getit")["t"]
         plain = service.item(t, 0)
-        check("switched on: the detail asked WITHOUT its property lines makes no rating request",
-              calls == [] and plain["state"] == "complete", calls)
+        check("switched on: the detail asked WITHOUT its property lines makes no such request",
+              once.calls == [] and plain["state"] == "complete" and "feedback" not in plain, once.calls)
         got = service.item(t, 0, props=True)
-        check("...asked WITH them: one request, and the rating is a fact of the entry",
-              len(calls) == 1 and got["state"] == "complete"
-              and service._results[t].items[0].rating == ("9.9", "10"), (calls, got["state"]))
+        check("...asked WITH them: ONE request, GetIt's details page of the entry, with GetIt's user "
+              "agent and the short wait - and nothing under /nx/",
+              once.calls == [(zxnu_config.GETIT_BASE_URL + "/details?item=022dd3&modal=1",
+                              {"User-Agent": zxnu_config.GETIT_USER_AGENT},
+                              zxnu_browse.FEEDBACK_REQUEST_TIMEOUT)], once.calls)
+        check("...and it serves both: the rating with its votes is a fact of the entry, and its "
+              "reviews are counted",
+              got["state"] == "complete" and rating_of(got) == ["***** 9.9(10)"]
+              and got["feedback"] == 2, (got["state"], got.get("props"), got.get("feedback")))
         for _again in range(3):
             service.item(t, 0, props=True)
-        check("...asked again and again: still that one request (the answer is kept with the entry)",
-              len(calls) == 1, calls)
-        del calls[:]
-        answer[0] = OSError("timed out")
+            service.feedback(t, 0)
+        check("...asked again and again, the feedback too: still that one request (the answer is "
+              "kept with the entry)", len(once.calls) == 1, once.calls)
+        del once.calls[:]
         got = service.item(t, 1, props=True)
+        check("an entry nobody rated (0/10, 0 votes) has no rating line", rating_of(got) == []
+              and got["state"] == "complete" and got["feedback"] == 0, got.get("props"))
+        del once.calls[:]
+        got = service.item(t, 2, props=True)        # the fake has no page for it: its request fails
         for _again in range(3):
-            service.item(t, 1, props=True)
-        check("a rating request that fails: the entry is complete without it, and it is not asked "
+            service.item(t, 2, props=True)
+        check("a details request that fails: the entry is complete without it, and it is not asked "
               "again - one attempt, in all",
-              len(calls) == 1 and got["state"] == "complete"
-              and service._results[t].items[1].rating == ("", ""), (calls, got["state"]))
-        answer[0] = b"9.9:10"
+              len(once.calls) == 1 and got["state"] == "complete" and rating_of(got) == []
+              and got["feedback"] == 0, (once.calls, got["state"]))
 
-        # Never for an entry whose own detail failed, nor for another source's.
-        del calls[:]
+        # Asked beside the entry's own record, not after it: once, whatever becomes of the record.
+        del once.calls[:]
         service, _src = rating_service(fail={getit_entries()[0]["id"]})
         t = service.query("latest", src="getit")["t"]
-        try:
-            service.item(t, 0, props=True)
-            check("an entry whose source gave no detail: its 502", False)
-        except BrowseError as ex:
-            check("an entry whose source gave no detail: its 502, and NO rating request for it",
-                  ex.http_status == 502 and calls == [], (ex.http_status, calls))
-        service, _src = make_service()
+        for _again in range(2):
+            try:
+                service.item(t, 0, props=True)
+                check("an entry whose source gave no detail: its 502", False)
+            except BrowseError as ex:
+                check("an entry whose source gave no detail: its 502, as before",
+                      ex.http_status == 502, ex.http_status)
+        check("...and its details page was asked once, beside the record, never again",
+              wait_until(lambda: len(once.calls) == 1) and len(once.calls) == 1, once.calls)
+        del once.calls[:]
+        service, _src = rating_service()
         snap = service.query("latest")
         for k, e in enumerate(snap["entries"]):
-            if e["source"] != "getit":
-                try:
-                    service.item(snap["t"], k, props=True)
-                except BrowseError:
-                    pass
-        check("no rating request for an entry of another source", calls == [], calls)
+            if e["source"] == "zxdb":
+                service.item(snap["t"], k, props=True)
+        check("no such request for an entry of ZXDB, which has no feedback to ask for",
+              once.calls == [], once.calls)
     finally:
-        zxnu_browse._fetch_once, zxnu_browse.GETIT_RATING_REQUEST = saved
+        zxnu_browse._fetch_once, zxnu_browse.GETIT_DETAILS_REQUEST = saved
+
+
+def feedback_records(body):
+    """The lines of a /u/feedback body as they are on the wire: (ink, text)
+    for each 46-byte record after the 16-byte header, the text without its
+    NULs."""
+    return [(body[at], body[at + 1:at + 45].rstrip(b"\0")) for at in range(16, len(body), 46)]
+
+
+def feedback_header(state, count, total, first, t, i, reviews):
+    """A /u/feedback header assembled by hand, for comparison."""
+    return (b"UB" + bytes((1, state, count, 46)) + total.to_bytes(2, "little")
+            + first.to_bytes(2, "little") + t.to_bytes(2, "little") + i.to_bytes(2, "little")
+            + bytes((reviews, 0)))
+
+
+SIXTY_NAME = "Reviewer" * 7 + "Name"                   # an author of 60 characters
+CYRILLIC_TEXT = "".join(chr(c) for c in (0x422, 0x43E, 0x447, 0x43D, 0x44F, 0x43A)) + " =)"
+
+
+def zxart_comments():
+    """What zxArt answers GET /comments-data/id:<id>/ (its api/comments.yaml,
+    and the shape read once on 2026-12-07): the comments in the site's order,
+    the oldest first, each with its replies under it."""
+    def comment(number, author, date, text, translated="", children=()):
+        return {"id": number, "author": author and {"name": author, "url": "/author/1", "badges": []},
+                "date": date, "content": text.replace("\n", "<br />\n"), "originalContent": text,
+                "translated": translated, "canEdit": False, "canDelete": False,
+                "target": {"title": "Go 9x9", "url": "/prod/606941", "type": "zxProd"},
+                "parentId": None, "children": list(children)}
+    return [
+        comment(700001, "ref", "05.12.2026 15:57", "Use the ESXDOS release as a base.\nIt has every intro.",
+                children=[comment(700004, f"Zo{E_DIAERESIS}", "06.12.2026 10:18", CYRILLIC_TEXT,
+                                  'Exactly =)<br />\nSee <a href="https://example.org/x">example.org/x</a>')]),
+        comment(700002, None, "05.12.2026 17:27", "An old comment with no author."),
+        comment(700003, "Nobody", "05.12.2026 18:00", "")]
+
+
+ZXART_LINES = [(0x1F, b"Zoe  06.12.2026 10:18"), (0xFF, b"Exactly =)"), (0xFF, b"See example.org/x"),
+               (0xFF, b""),
+               (0x1F, b"05.12.2026 17:27"), (0xFF, b"An old comment with no author."),
+               (0xFF, b""),
+               (0x1F, b"ref  05.12.2026 15:57"), (0xFF, b"Use the ESXDOS release as a base."),
+               (0xFF, b"It has every intro.")]
+
+
+def phase_feedback():
+    print("=== /u/feedback, and the flag of /u/item?p=1: GetIt's reviews, zxArt's comments (9.7.86) ===")
+    gate = threading.Event()
+    pages = {
+        "022dd3": GETIT_II_PAGE,
+        # Rated, and nobody wrote a word: no Reviews heading at all.
+        "aa0001": getit_page("8.0", "3"),
+        # A page that does not parse.
+        "aa0002": "<html><body><h1>503 Service Unavailable</h1></body></html>",
+        # A review of three lines with blank lines in it, under an author of 60 characters; a text
+        # that is not ASCII, with a word longer than a line; a review with no text.
+        "g00003": getit_page("7.5", "3", [
+            (SIXTY_NAME, 3, "1 Jan 2026",
+             "First line.\n\n\nSecond line, after two blank ones.\nThird line."),
+            ("Zo&euml; &amp; Co &copy;", 10, "31 Dec 2025",
+             "Caf&eacute; &lt;b&gt;bold&lt;/b&gt;\n" + "x" * 50 + " end"),
+            ("Quiet", 6, "30 Dec 2025", None)]),
+        "g00004": OSError("timed out"),
+        "g00005": getit_page("9", "1", [("Late", 9, "2 Feb 2026", "Worth the wait.")]),
+        # Thirty reviews of one line: 30 x 2 lines and 29 empty ones between them, 89 in all.
+        "g00006": getit_page("8", "30", [(f"User{k:02}", 8, f"{k + 1} Mar 2026", f"Review number {k:02}.")
+                                         for k in range(30)]),
+        # The heading, and no review under it.
+        "g00007": getit_page("", "", []),
+        "g00008": getit_page("9", "1", [("Never", 9, "3 Feb 2026", "Too late.")]),
+        "606941": json.dumps(zxart_comments()),
+    }
+    once = FakeOnce(pages, slow=("g00005", "g00008"), gate=gate)
+    retried = []
+    saved = (zxnu_browse._fetch_once, zxnu_api._http_fetch_bytes_with_retry, zxnu_api.getit_fetch,
+             zxnu_api.zxart_fetch_json)
+
+    def retrying(*args, **_kw):
+        retried.append(args)
+        raise AssertionError("the feedback reached for a retrying fetcher")
+
+    (zxnu_browse._fetch_once, zxnu_api._http_fetch_bytes_with_retry, zxnu_api.getit_fetch,
+     zxnu_api.zxart_fetch_json) = once, retrying, retrying, retrying
+    service, _src = make_service(feedback=REAL_FETCH_FEEDBACK)
+    plain_service, _src = make_service()                # no feedback for anybody: 9.7.85's answers
+    logs = []
+    bridge = start(P_FEEDBACK, service, log=logs.append)
+    yellow, white, cyan = 0xFC, 0xFF, 0x1F
+    try:
+        t = int.from_bytes(http(P_FEEDBACK, "/u/list?mode=latest")[1][10:12], "little")
+        where = {}
+        for page in (1, 2, 3):
+            where.update({e["id"]: e["i"] for e in json.loads(http(
+                P_FEEDBACK, f"/u/list?mode=latest&t={t}&n=12&page={page}&json=1")[1])["entries"]})
+        tp = plain_service.query("latest")["t"]
+
+        def item(entry_id, extra=""):
+            return http(P_FEEDBACK, f"/u/item?t={t}&i={where[entry_id]}{extra}")
+
+        def feedback(entry_id, extra=""):
+            return http(P_FEEDBACK, f"/u/feedback?t={t}&i={where[entry_id]}{extra}")
+
+        # ---- the flag: bit 4 of /u/item's flags byte, with p=1 only ----
+        st, old, hd = item("022dd3")
+        check("/u/item without p: byte for byte what 9.7.85 sends (the answer of a service that "
+              "knows of no feedback), its flags a picture and a download, and nothing was asked",
+              st == 200 and old == plain_service.item(tp, where["022dd3"])["body"] and old[4] == 0x03
+              and len(old) == 144 + 45 == int(hd["Content-Length"]) and once.calls == [],
+              (st, old[:16].hex(), once.calls))
+        check("...and its JSON twin has no feedback key",
+              "feedback" not in json.loads(item("022dd3", "&json=1")[1]) and once.calls == [])
+        st, body, hd = item("022dd3", "&p=1")
+        check("p=1, an entry with reviews: bit 4 (0x10) of the flags is set, beside the picture and "
+              "the download; nothing else of the record moved",
+              st == 200 and body[4] == 0x13 and body[:4] == old[:4] and body[5:14] == old[5:14]
+              and body[16:189] == old[16:] and int(hd["Content-Length"]) == len(body),
+              (st, body[:16].hex()))
+        check("p=1: the rating line is the details page's own - one request served both",
+              prop_records(body)[-1] == prop(yellow, 7, b"Rating ***** 9.9(10)")
+              and once.asked("022dd3") == 1, (prop_records(body)[-1:], once.calls))
+        j = json.loads(item("022dd3", "&p=1&json=1")[1])
+        check("p=1, the JSON twin: feedback is the number of reviews", j["feedback"] == 2, j.get("feedback"))
+        check("without p again, after all that: the same bytes as before, to the byte",
+              item("022dd3")[1] == old and item("022dd3", "&p=0")[1] == old)
+        for entry_id, why in (("aa0001", "rated, with no review"), ("aa0002", "a page that does not parse"),
+                              ("g00004", "a request that fails"), ("g00007", "the heading and no review")):
+            st, body, _ = item(entry_id, "&p=1")
+            j = json.loads(item(entry_id, "&p=1&json=1")[1])
+            check(f"p=1, {why}: the entry is served whole, bit 4 clear, feedback 0",
+                  st == 200 and body[3] == 0 and body[4] & 0x10 == 0 and j["state"] == "complete"
+                  and j["feedback"] == 0, (st, body[:16].hex(), j.get("feedback")))
+        check("...and a rating the page gives is shown though nobody wrote a review",
+              prop_records(item("aa0001", "&p=1")[1])[-1] == prop(yellow, 7, b"Rating **** 8.0(3)"),
+              prop_records(item("aa0001", "&p=1")[1])[-1:])
+        st, body, _ = item("0046485", "&p=1")
+        check("p=1, ZXDB: no feedback to ask for, bit 4 clear, served at once, nothing asked",
+              st == 200 and body[3] == 0 and body[4] & 0x10 == 0 and once.asked("0046485") == 0,
+              (st, body[:16].hex()))
+
+        # ---- pending, then whole; a read that never comes ----
+        st, body, _ = item("g00005", "&p=1&w=0")
+        check("p=1 while the details page is still read: the header alone, pending, bit 4 clear",
+              st == 200 and len(body) == 16 and body[3] == 1 and body[4] & 0x10 == 0, body.hex())
+        st, body, hd = feedback("g00005", "&w=0")
+        check("/u/feedback meanwhile: state 1 (pending), no line, 16 bytes, total 0",
+              st == 200 and body == feedback_header(1, 0, 0, 0, t, where["g00005"], 0)
+              and hd.get("Content-Length") == "16", (st, body.hex()))
+        j = json.loads(feedback("g00005", "&w=0&json=1")[1])
+        check("...its JSON twin says pending, with nothing yet",
+              j == {"ok": True, "t": t, "i": where["g00005"], "state": "pending", "count": 0,
+                    "feedback": []}, j)
+        service.FEEDBACK_GIVE_UP = 0.4
+        t0 = time.monotonic()
+        st, body, _ = item("g00008", "&p=1")
+        took = time.monotonic() - t0
+        check("a details page that does not come: the entry is still served in time, bit 4 clear",
+              st == 200 and body[3] == 0 and body[4] & 0x10 == 0 and took < 3.0,
+              (st, body[:16].hex(), round(took, 2)))
+        service.FEEDBACK_GIVE_UP = BrowseService.FEEDBACK_GIVE_UP
+        gate.set()
+        check("the page that was only slow: whole once it is read, bit 4 set",
+              wait_until(lambda: item("g00005", "&p=1&w=0")[1][3:5] == bytes((0, 0x13))))
+        check("...and its line", feedback_records(feedback("g00005")[1])
+              == [(yellow, b"Late  ***** 9/10  2 Feb 2026"), (white, b"Worth the wait.")])
+        time.sleep(0.2)
+        check("the page that came after it was given up on is not looked at: what was said stays said",
+              item("g00008", "&p=1")[1][4] & 0x10 == 0
+              and feedback("g00008")[1] == feedback_header(0, 0, 0, 0, t, where["g00008"], 0))
+
+        # ---- /u/feedback: the header, the lines, the lengths ----
+        st, body, hd = feedback("022dd3")
+        check("the header, byte for byte: 'U' 'B', format 1, state 0, 8 lines of 46, 8 in all from "
+              "line 0, t, i, 2 reviews, 0",
+              st == 200 and body[:16] == feedback_header(0, 8, 8, 0, t, where["022dd3"], 2)
+              and body[:16] == bytes((0x55, 0x42, 1, 0, 8, 46, 8, 0, 0, 0, 0x34, 0x12,
+                                      where["022dd3"], 0, 2, 0)), body[:16].hex())
+        check("16 + 46 x 8 bytes, application/octet-stream, the Content-Length exact",
+              len(body) == 16 + 46 * 8 and hd.get("Content-Length") == str(len(body))
+              and hd.get("Content-Type") == "application/octet-stream", (len(body), hd))
+        check("the lines: the newest review first - its head in yellow (the author, five stars for "
+              "9/10, the score and the date as GetIt writes them), its text in white wrapped at a "
+              "space, one empty line, then the older review",
+              feedback_records(body) == GETIT_II_LINES, feedback_records(body))
+        check("each record: an ink, 44 bytes of characters 32..126 NUL-padded, and a NUL",
+              all(len(body[at:at + 46]) == 46 and body[at + 45] == 0
+                  and all(32 <= c <= 126 for c in body[at + 1:at + 45].rstrip(b"\0"))
+                  and b"\0" not in body[at + 1:at + 45].rstrip(b"\0")
+                  for at in range(16, len(body), 46)))
+        st, jb, hd = feedback("022dd3", "&json=1")
+        check("the JSON twin: the reviews whole, in the same order",
+              st == 200 and hd.get("Content-Type", "").startswith("application/json")
+              and json.loads(jb) == {
+                  "ok": True, "t": t, "i": where["022dd3"], "state": "complete", "count": 2,
+                  "feedback": [
+                      {"author": "SpeccyRay", "date": "4 Dec 2026", "score": "9/10", "stars": 5,
+                       "text": "A big step up from the first GetIt, and that one was good. It's part "
+                               "of my Next toolkit now."},
+                      {"author": "uniforix", "date": "19 Nov 2026", "score": "10/10", "stars": 5,
+                       "text": "Day two with a Next and this was the first thing I installed."}]}, jb)
+
+        # ---- none: 200 with a total of 0 ----
+        for entry_id, why in (("aa0001", "an entry with no review"), ("aa0002", "a page that does not parse"),
+                              ("g00007", "the heading and no review"), ("g00004", "a request that fails"),
+                              ("0046485", "a ZXDB entry"), ("z1", "a zxArt entry whose id is no number")):
+            st, body, hd = feedback(entry_id)
+            check(f"{why}: 200, the header alone, no line, total 0, no review",
+                  st == 200 and body == feedback_header(0, 0, 0, 0, t, where[entry_id], 0)
+                  and hd.get("Content-Length") == "16", (st, body.hex()))
+        j = json.loads(feedback("aa0002", "&json=1")[1])
+        check("none, the JSON twin: complete, count 0, an empty list",
+              j == {"ok": True, "t": t, "i": where["aa0002"], "state": "complete", "count": 0,
+                    "feedback": []}, j)
+        feedback("g00004")
+        told = [ln for ln in logs if "gave no feedback" in ln]
+        check("a source that did not answer is named on the console, once each (the request that "
+              "failed, the page that never came); a page with no review is not",
+              sorted(told) == sorted([
+                  f"HTTP bridge: /u/feedback: t={t} entry {where['g00004']}: getit g00004 gave no "
+                  "feedback (OSError: timed out)",
+                  f"HTTP bridge: /u/feedback: t={t} entry {where['g00008']}: getit g00008 gave no "
+                  "feedback (no answer after 0.4 s)"]), told)
+
+        # ---- the head line's cut, the text's own line breaks, the wrap ----
+        st, body, _ = feedback("g00003")
+        got = feedback_records(body)
+        check("an author of 60 characters: the head line is 44 characters, the AUTHOR cut with '..', "
+              "the stars, the score and the date whole",
+              got[0] == (yellow, b"ReviewerReviewerRevie..  ** 3/10  1 Jan 2026") and len(got[0][1]) == 44,
+              got[0])
+        check("a review of three lines: its own line breaks kept, the run of blank lines one empty line",
+              got[1:5] == [(white, b"First line."), (white, b""),
+                           (white, b"Second line, after two blank ones."), (white, b"Third line.")], got[1:5])
+        check("one empty line after each review but the last",
+              got[5] == (white, b"") and got[10] == (white, b"") and got[-1][1] != b""
+              and body[:16] == feedback_header(0, 12, 12, 0, t, where["g00003"], 3), (got, body[:16].hex()))
+        check("a text that is not ASCII is folded like every text, its entities decoded, the "
+              "copyright sign spelled out; a word longer than a line is split",
+              got[6:10] == [(yellow, b"Zoe & Co (c)  ***** 10/10  31 Dec 2025"), (white, b"Cafe <b>bold</b>"),
+                            (white, b"x" * 44), (white, b"xxxxxx end")], got[6:10])
+        check("a review with no text is its head line alone", got[11] == (yellow, b"Quiet  *** 6/10  30 Dec 2025"),
+              got[11:])
+        j = json.loads(feedback("g00003", "&json=1")[1])
+        check("the JSON twin has the sources' own text: the author whole, the text not folded",
+              j["count"] == 3 and j["feedback"][0]["author"] == SIXTY_NAME
+              and j["feedback"][0]["text"] == "First line.\n\n\nSecond line, after two blank ones.\nThird line."
+              and j["feedback"][1]["author"] == f"Zo{E_DIAERESIS} & Co {chr(0xA9)}"
+              and j["feedback"][1]["text"].startswith(f"Caf{E_ACUTE} <b>bold</b>\n")
+              and j["feedback"][2] == {"author": "Quiet", "date": "30 Dec 2025", "score": "6/10",
+                                       "stars": 3, "text": ""}, j)
+
+        # ---- paging by from and n ----
+        st, body, hd = feedback("g00006")
+        every = []
+        for first in range(0, 89, 24):
+            st, part, _ = feedback("g00006", f"&from={first}&n=24")
+            every += feedback_records(part)
+        check("89 lines: without from and n the first 24, 16 + 46 x 24 bytes, total 89, 30 reviews",
+              st == 200 and body[:16] == feedback_header(0, 24, 89, 0, t, where["g00006"], 30)
+              and len(body) == 16 + 46 * 24 == int(hd["Content-Length"]), (len(body), body[:16].hex()))
+        check("read 24 at a time, the pages put end to end are every line once, in order",
+              len(every) == 89 and every[0] == (yellow, b"User00  **** 8/10  1 Mar 2026")
+              and every[1] == (white, b"Review number 00.") and every[2] == (white, b"")
+              and every[87] == (yellow, b"User29  **** 8/10  30 Mar 2026")
+              and every[88] == (white, b"Review number 29."), every[:3] + every[87:])
+        st, body, _ = feedback("g00006", "&from=40&n=5")
+        check("the middle: from=40&n=5 is lines 40 to 44, the header says count 5 and from 40",
+              st == 200 and body[:16] == feedback_header(0, 5, 89, 40, t, where["g00006"], 30)
+              and feedback_records(body) == every[40:45] and len(body) == 16 + 46 * 5
+              and every[40] == (white, b"Review number 13.")
+              and every[42] == (yellow, b"User14  **** 8/10  15 Mar 2026"), feedback_records(body))
+        st, body, _ = feedback("g00006", "&from=72&n=24")
+        check("the last page is short: from=72 has 17 lines", st == 200 and body[4] == 17
+              and len(body) == 16 + 46 * 17 and feedback_records(body) == every[72:], body[:16].hex())
+        st, body, _ = feedback("g00006", "&from=88&n=1")
+        check("n=1: one line", st == 200 and body[4] == 1 and feedback_records(body) == every[88:])
+        for first in (89, 90, 65535):
+            st, body, hd = feedback("g00006", f"&from={first}")
+            check(f"past the end (from={first}): 200, count 0, the total still said, no line",
+                  st == 200 and body == feedback_header(0, 0, 89, first, t, where["g00006"], 30)
+                  and hd.get("Content-Length") == "16", (st, body.hex()))
+
+        # ---- zxArt's comments ----
+        st, body, _ = item("606941", "&p=1")
+        j = json.loads(item("606941", "&p=1&json=1")[1])
+        check("zxArt, p=1: bit 4 for its comments (the replies count, a comment with no text does not)",
+              st == 200 and body[4] == 0x11 and j["feedback"] == 3, (st, body[:16].hex(), j.get("feedback")))
+        st, body, _ = feedback("606941")
+        check("zxArt: the newest comment first, a reply among them; a head line in cyan with the "
+              "author and the date as zxArt writes it; the translation when zxArt gives one, its "
+              "line break kept and its link as text; a comment with no author shown without one",
+              st == 200 and body[:16] == feedback_header(0, 10, 10, 0, t, where["606941"], 3)
+              and feedback_records(body) == ZXART_LINES, feedback_records(body))
+        j = json.loads(feedback("606941", "&json=1")[1])
+        check("zxArt, the JSON twin: a comment has no score and no stars",
+              j["count"] == 3 and [c["author"] for c in j["feedback"]] == [f"Zo{E_DIAERESIS}", "", "ref"]
+              and all(c["score"] is None and c["stars"] is None for c in j["feedback"])
+              and j["feedback"][2]["text"] == "Use the ESXDOS release as a base.\nIt has every intro.", j)
+        check("zxArt: ONE request, the documented read of an element's comments at the site's root, "
+              "with zxArt's user agent and the short wait",
+              [c for c in once.calls if "zxart" in c[0]] == [
+                  ("https://zxart.ee/comments-data/id:606941/?lang=eng",
+                   {"User-Agent": zxnu_config.ZXART_USER_AGENT, "Accept": "application/json"},
+                   zxnu_browse.FEEDBACK_REQUEST_TIMEOUT)], [c for c in once.calls if "zxart" in c[0]])
+
+        # ---- the 400s, the 410 ----
+        i0 = where["022dd3"]
+        for path, word in (("/u/feedback", "missing ?t="), ("/u/feedback?i=0", "missing ?t="),
+                           (f"/u/feedback?t={t}", "missing ?i="), ("/u/feedback?t=0&i=0", "bad t"),
+                           ("/u/feedback?t=65536&i=0", "bad t"), ("/u/feedback?t=x&i=0", "bad t"),
+                           (f"/u/feedback?t={t}&i=x", "bad i"), (f"/u/feedback?t={t}&i=-1", "bad i"),
+                           (f"/u/feedback?t={t}&i=65536", "bad i"),
+                           (f"/u/feedback?t={t}&i=27", "the result has 27 entries"),
+                           (f"/u/feedback?t={t}&i={i0}&from=x", "bad from (want 0..65535)"),
+                           (f"/u/feedback?t={t}&i={i0}&from=-1", "bad from (want 0..65535)"),
+                           (f"/u/feedback?t={t}&i={i0}&from=65536", "bad from (want 0..65535)"),
+                           (f"/u/feedback?t={t}&i={i0}&from=1.5", "bad from (want 0..65535)"),
+                           (f"/u/feedback?t={t}&i={i0}&n=0", "bad n (want 1..24)"),
+                           (f"/u/feedback?t={t}&i={i0}&n=25", "bad n (want 1..24)"),
+                           (f"/u/feedback?t={t}&i={i0}&n=x", "bad n (want 1..24)"),
+                           (f"/u/feedback?t={t}&i={i0}&w=7", "bad w")):
+            st, body, _ = http(P_FEEDBACK, path)
+            check(f"400: {path[:44]}", st == 400 and body.startswith(b"ERR ") and word.encode() in body,
+                  (st, body))
+        st, body, _ = http(P_FEEDBACK, f"/u/feedback?t={t}&i={i0}&n=25&json=1")
+        check("400: the JSON error shape", st == 400 and json.loads(body) ==
+              {"ok": False, "error": "bad n (want 1..24)", "status": 400}, body)
+        gone = t + 1000 if t < 60000 else t - 1000
+        st, body, _ = http(P_FEEDBACK, f"/u/feedback?t={gone}&i=0")
+        check("a result that is gone: 410", st == 410 and body == b"ERR result expired\n", (st, body))
+        check("a bad number is refused before the result is looked for",
+              http(P_FEEDBACK, f"/u/feedback?t={gone}&i=0&n=99")[0] == 400)
+
+        # ---- the single request ----
+        for _again in range(3):
+            item("022dd3", "&p=1")
+            feedback("022dd3")
+            feedback("g00006", "&from=24")
+        counts = {key: once.asked(key) for key in pages}
+        check("every entry's source was asked ONCE, whatever was asked of this PC, and how often",
+              all(n == 1 for n in counts.values()), counts)
+        check("...by the one-attempt fetcher, never by a retrying one; and the whole page is read "
+              "(the real one is past the 4096 bytes the rating's answer took)",
+              retried == [] and all(limit == zxnu_browse.FEEDBACK_READ_LIMIT for limit in once.limits)
+              and zxnu_browse.FEEDBACK_READ_LIMIT > len(pages["g00006"]) > 4096, (retried, once.limits[:3]))
+        check("...and of GetIt nothing but the details page: no address under /nx/",
+              all(c[0].startswith(zxnu_config.GETIT_BASE_URL + "/details?item=") and c[0].endswith("&modal=1")
+                  for c in once.calls if "zxart" not in c[0]) and not any("/nx/" in c[0] for c in once.calls),
+              [c[0] for c in once.calls])
+        check("/u/feedback asked first, before any /u/item: it starts on the source itself (g00006 "
+              "was never opened)", where["g00006"] not in service._results[t].items)
+    finally:
+        gate.set()
+        bridge.stop()
+        (zxnu_browse._fetch_once, zxnu_api._http_fetch_bytes_with_retry, zxnu_api.getit_fetch,
+         zxnu_api.zxart_fetch_json) = saved
+
+    # ---- the service's own feedback() ----
+    many = {"022dd3": {"items": [{"author": f"A{k}", "date": "1 Jan 2026", "score": "8/10", "stars": 4,
+                                  "text": "One line."} for k in range(300)]}}
+    clock = Clock()
+    service, _src = make_service(feedback=FakeFeedback(many), clock=clock)
+    t = service.query("latest")["t"]
+    got = service.feedback(t, 0)
+    check("feedback(): the facts and the body; 300 reviews are 899 lines, and the count's byte "
+          "stops at 255",
+          got["state"] == "complete" and got["count"] == 300 and got["total"] == 899
+          and len(got["lines"]) == 24 and got["body"][:16] == feedback_header(0, 24, 899, 0, t, 0, 255)
+          and service.feedback_json(got)["count"] == 300, (got["count"], got["total"]))
+    text = service.feedback_text(t, 0).split("\n")
+    check("feedback_text(): every line, page after page, as one text (the MCP tool's)",
+          len(text) == 899 and text[:3] == ["A0  **** 8/10  1 Jan 2026", "One line.", ""]
+          and text[-2:] == ["A299  **** 8/10  1 Jan 2026", "One line."]
+          and service.feedback_text(t, 1) == "", (len(text), text[:3], text[-2:]))
+    for args in ((27,), (-1,), ("x",), (0, -1), (0, 65536), (0, "x"), (0, 0, 0), (0, 0, 25), (0, 0, None)):
+        try:
+            service.feedback(t, *args)
+            check(f"feedback(t, {args}) is refused", False)
+        except BrowseError as ex:
+            check(f"feedback(t, {args}) is refused with 400", ex.http_status == 400, ex)
+    clock.t += 599
+    service.feedback(t, 0, hold=0)
+    clock.t += 599
+    check("asking for an entry's feedback is a use of the result", service.query("", t=t)["t"] == t)
+    clock.t += 601
+    try:
+        service.feedback(t, 0)
+        check("601 s after its last use: 410", False)
+    except BrowseError as ex:
+        check("601 s after its last use: 410", ex.http_status == 410)
+
+    # ---- the lines by themselves: the cap, the shapes ----
+    long = zxnu_browse.clean_feedback({"items": [
+        {"author": "A", "date": "D", "score": "5/10", "stars": 3, "text": "one\ntwo"} for _k in range(900)]})
+    lines = zxnu_browse.feedback_lines(long["items"])
+    check("the whole is capped at 2000 lines, and never ends on an empty one",
+          len(long["items"]) == 900 and 1990 <= len(lines) <= 2000 and lines[-1][1] != ""
+          and zxnu_browse.MAX_FEEDBACK_LINES == 2000, len(lines))
+    check("a text of one very long word is not cut: it goes on line after line",
+          [text for _ink, text in zxnu_browse.feedback_lines(zxnu_browse.clean_feedback(
+              {"items": [{"author": "A", "text": "y" * 100}]})["items"])] == ["A", "y" * 44, "y" * 44, "y" * 12])
+    check("a head line never passes 44 characters, whatever the author, and keeps its score and date",
+          all(len(zxnu_browse.feedback_head(
+              {"author": "N" * size, "date": "19 Nov 2026", "score": "10/10", "stars": 5})) <= 44
+              and zxnu_browse.feedback_head(
+                  {"author": "N" * size, "date": "19 Nov 2026", "score": "10/10", "stars": 5}
+              ).endswith("  ***** 10/10  19 Nov 2026") for size in range(1, 70))
+          and zxnu_browse.feedback_head({"author": "", "date": "19 Nov 2026", "score": "10/10", "stars": 5})
+          == "***** 10/10  19 Nov 2026")
+    check("what is not feedback is none: nothing, a text, a list, items that are no dicts",
+          all(zxnu_browse.clean_feedback(bad) == {"items": [], "score": "", "votes": ""}
+              for bad in (None, "", "x", [], 7, {"items": "x"}, {"items": [1, "a", None]})))
+
+    # ---- GetIt's page, read defensively ----
+    parse = zxnu_browse.getit_parse_feedback
+    check("GetIT-II's page: 9.9 from 10 votes, two reviews, the page's own order",
+          parse(GETIT_II_PAGE)["score"] == "9.9" and parse(GETIT_II_PAGE)["votes"] == "10"
+          and [(r["author"], r["score"], r["stars"], r["date"]) for r in parse(GETIT_II_PAGE)["items"]]
+          == [("SpeccyRay", "9/10", 5, "4 Dec 2026"), ("uniforix", "10/10", 5, "19 Nov 2026")],
+          parse(GETIT_II_PAGE))
+    check("what follows the table of the reviews is never read as one",
+          len(parse(GETIT_II_PAGE)["items"]) == 2 and "never a review" in GETIT_II_PAGE)
+    for bad in (None, "", "junk", "<html>", b"\xff\xfe".decode("utf-8", "replace"), "<h6>Reviews</h6>",
+                '<span id="avg-text">n/a</span>', '<span id="avg-text">9.9/10</span><h6>Reviews</h6><strong>'):
+        check(f"a page that is not one ({ascii(str(bad)[:24])}): no rating, no review, no exception",
+              parse(bad) == {"score": "", "votes": "", "items": []}, parse(bad))
+    check("one vote is a vote; single quotes and other spacing are read too",
+          parse("<span id = 'avg-text' class=x> 7 / 10 ( 1 vote ) </span>")["score"] == "7"
+          and parse("<span id = 'avg-text' class=x> 7 / 10 ( 1 vote ) </span>")["votes"] == "1")
+    check("GetIt's score is out of ten: halved and rounded as the rating line's stars are",
+          [parse(getit_page("5", "1", [("A", mark, "1 Jan 2026", "t")]))["items"][0]["stars"]
+           for mark in range(0, 11)] == [0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5])
+
+    # ---- zxArt's comments, read defensively; the language asked ----
+    for bad in (None, "", {}, {"errorMessage": "No ID provided"}, [1, "a", None], [{"id": "x"}]):
+        check(f"zxArt: an answer that is no list of comments ({str(bad)[:24]!r}) is none, no exception",
+              zxnu_browse.zxart_parse_comments(bad) == [], zxnu_browse.zxart_parse_comments(bad))
+    once = FakeOnce({"606941": "[]", "7": "not json"})
+    saved = zxnu_browse._fetch_once
+    zxnu_browse._fetch_once = once
+    try:
+        entry = {"source": "zxart", "id": "606941"}
+        asked = []
+        for lang in ("pol", "spa", "eng"):
+            zxnu_config._zxart_set_language(lang)
+            REAL_FETCH_FEEDBACK(entry)
+            asked.append(once.calls[-1][0].rsplit("=", 1)[1])
+        check("zxArt translates comments into English, Russian and Spanish: the tab's Spanish asks "
+              "for Spanish, its Polish for English", asked == ["eng", "spa", "eng"], asked)
+        try:
+            REAL_FETCH_FEEDBACK({"source": "zxart", "id": "7"})
+            check("zxArt: an answer that is no JSON raises (the service reads that as none)", False)
+        except ValueError:
+            check("zxArt: an answer that is no JSON raises (the service reads that as none)", True)
+        del once.calls[:]
+        check("nothing is asked for an entry with no feedback source: ZXDB, itch.io, the program's "
+              "own update, a zxArt id that is no number, an entry with no id",
+              all(REAL_FETCH_FEEDBACK(e) is None for e in (
+                  {"source": "zxdb", "id": "0046485"}, {"source": "itchio", "id": "1002"},
+                  {"source": "itchio", "id": "u", "update": {"flavor": "n2n"}},
+                  {"source": "zxart", "id": "7/../x"}, {"source": "getit", "id": ""}))
+              and once.calls == [], once.calls)
+        saved_switch = zxnu_browse.ZXART_COMMENTS_REQUEST
+        zxnu_browse.ZXART_COMMENTS_REQUEST = False
+        check("zxArt's switch off: no request, no feedback",
+              REAL_FETCH_FEEDBACK(entry) is None and once.calls == [], once.calls)
+        zxnu_browse.ZXART_COMMENTS_REQUEST = saved_switch
+        try:
+            REAL_FETCH_FEEDBACK({"source": "getit", "id": "a b&c"})
+        except OSError:                 # the fake has no such page: a 404
+            pass
+        check("an id is quoted into the address, never pasted",
+              [c[0] for c in once.calls] == [zxnu_config.GETIT_BASE_URL + "/details?item=a%20b%26c&modal=1"],
+              once.calls)
+    finally:
+        zxnu_browse._fetch_once = saved
+        zxnu_config._zxart_set_language("eng")
 
 
 class UpdateFolder:
@@ -4594,6 +5193,7 @@ def main():
     phase_pad()
     phase_src()
     phase_props()
+    phase_feedback()
     phase_update()
     phase_update_source()
     phase_kind()

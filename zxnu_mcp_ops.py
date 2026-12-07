@@ -762,6 +762,27 @@ def build_mcp_ops(host, *, configuration_dictionary, save_configuration_file,
             except Exception as ex:                        # noqa: BLE001
                 raise McpToolError(str(ex) or type(ex).__name__) from ex
 
+        def browser_feedback(self, t, i):
+            """What people wrote about entry `i` of the result `t` (GetIt's
+            reviews, zxArt's comments): the catalogue service's own answer,
+            the one its /u/feedback route gives with &json=1, plus `text`,
+            every line a Next prints. On the caller's thread, like
+            browser_list."""
+            svc = getattr(host, "_browse_service", None)
+            if svc is None:
+                raise McpToolError(
+                    "the catalogue service is built when the HTTP bridge "
+                    "first starts: call nextsync_http_bridge_start")
+            try:
+                out = svc.feedback_json(svc.feedback(t, i))
+                # The wait for the source, if any, is behind: hold=0.
+                out["text"] = svc.feedback_text(t, i, hold=0)
+                return out
+            except McpToolError:
+                raise
+            except Exception as ex:                        # noqa: BLE001
+                raise McpToolError(str(ex) or type(ex).__name__) from ex
+
         def set_sync_root(self, path):
             def on_ui():
                 asked = (path or "").replace("\\", "/")
