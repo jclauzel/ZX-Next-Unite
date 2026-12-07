@@ -18,6 +18,7 @@ nextsync/sync/server/HTTP_BRIDGE.md.
     got = service.sheet(snap["t"], page=1)           # {'state', 'body', ...}
     one = service.item(snap["t"], 0)                 # entry 0: its detail
     pic = service.picture(snap["t"], 0, k=0, pw=160, ph=120)
+    said = service.feedback(snap["t"], 0)            # its reviews or comments
     lot = service.files(snap["t"], 0)                # its download: the files
     one = service.file(snap["t"], 0, f=0)            # {'length', 'chunks', ...}
 
@@ -34,6 +35,13 @@ The detail of one entry (what its source says when asked for that entry
 alone: a description, a version, its pictures) is asked for in the background
 too, when the entry is first opened, and so is each of its pictures at the
 size the detail view wants.
+
+An entry's feedback (9.7.86) is what people wrote about it: GetIt's reviews,
+which come with its rating, and zxArt's comments. It is ONE more request an
+entry, one attempt (fetch_feedback), made when the detail is asked with its
+property lines or when the feedback itself is: a flag of the detail says
+there is some, and feedback() hands it out as lines ready to print, newest
+first. A source that does not answer has no feedback: never a failure.
 
 A download is the app's own, made on this PC when a Next asks for an entry's
 files: fetched into the app's downloads folder, unpacked, then listed (the
@@ -58,6 +66,7 @@ them costs about 1.3 s); the detail of an entry has them.
 import collections
 import html
 import http.client
+import json
 import os
 import random
 import re
@@ -124,7 +133,6 @@ MAX_LINES = 10
 FLAG_CUT = 0x08               # the description was longer than its lines
 PIC_PW, PIC_PH = 160, 120     # the picture the Next's detail view shows
 DETAIL_REQUEST_TIMEOUT = 10   # seconds each request of a detail may take
-RATING_REQUEST_TIMEOUT = 4    # ...and the one more GetIt's rating takes
 
 # ---- one entry's property lines (/u/item with p=1) -------------------------
 # Ready-made lines for the Next's detail view, "Author    em00k": which facts,
@@ -135,6 +143,23 @@ MAX_PROPS = 8                 # ...and 8 rows high
 PROP_LABEL_WIDTH = 10         # a label and its spaces, when the value fits
 INK_WHITE, INK_YELLOW, INK_CYAN = 0xFF, 0xFC, 0x1F     # RRRGGGBB
 INK_GREEN, INK_RED, INK_GREY = 0x1C, 0xE0, 0xB6
+
+# ---- one entry's feedback: GetIt's reviews, zxArt's comments (/u/feedback) -
+# Lines ready to print, newest review or comment first: a head line (who,
+# the stars and the score of a review, when), the text wrapped, an empty
+# line between two. /u/item with p=1 says whether there is any (a flag).
+FEEDBACK_MAGIC = b"UB"
+FEEDBACK_VERSION = 1
+FEEDBACK_HEADER_LEN = 16
+FEEDBACK_LINE_LEN = 46        # the ink, 44 characters, a NUL
+FEEDBACK_TEXT_LEN = 44
+FEEDBACK_PAGE_LINES = 24      # the lines of one answer, at the most
+MAX_FEEDBACK_LINES = 2000     # ...and of an entry's whole feedback
+FEEDBACK_SCORE_MAX = 8        # a score as its source writes it: '10/10'
+FEEDBACK_DATE_MAX = 20        # a date as its source writes it: '4 Dec 2026'
+FLAG_FEEDBACK = 0x10          # /u/item with p=1: the entry has feedback
+FEEDBACK_REQUEST_TIMEOUT = 4  # seconds the ONE request of a feedback may take
+FEEDBACK_READ_LIMIT = 1 << 20  # the most of its answer that is read
 
 # ---- the program's own update (/u/update) ----------------------------------
 UPDATE_MAGIC = b"UP"
@@ -271,6 +296,15 @@ def wrap_text(text, width=LINE_LEN - 1, lines=MAX_LINES):
     if line:
         out.append(line)
     return out[:lines], len(out) > lines
+
+
+def _fold_ascii(text):
+    """fold_text in characters 32..126 ALONE, for the lines the Next prints
+    as they come (the property lines, the feedback): the copyright sign,
+    which a description line sends as the font's character 127, is spelled
+    out."""
+    return fold_text(str("" if text is None else text).replace(
+        COPYRIGHT, "(c)"))
 
 
 # ---------------------------------------------------------------------------
@@ -421,12 +455,7 @@ def prop_lines(props):
     row to spare, and is otherwise cut, ending with '..' as the Next's own
     cuts do. The label length is what the Next paints again in its label
     colour: the label and the spaces after it."""
-    def fold(text):
-        # 32..126 alone here: the copyright sign, which a description line
-        # sends as the font's character 127, is spelled out.
-        return fold_text(str("" if text is None else text).replace(
-            COPYRIGHT, "(c)"))
-
+    fold = _fold_ascii                  # 32..126 alone on these lines
     props = list(props)[:MAX_PROPS]
     spare = MAX_PROPS - len(props)
     lines = []
@@ -467,6 +496,110 @@ def prop_bytes(line):
     raw = text.encode("latin-1", "replace")[:PROP_TEXT_LEN]
     return (bytes((ink & 0xFF, min(label_len, PROP_TEXT_LEN))) + raw
             + bytes(PROP_LEN - 2 - len(raw)))
+
+
+# ---------------------------------------------------------------------------
+# One entry's feedback: its reviews or its comments, as lines to print
+# ---------------------------------------------------------------------------
+
+def clean_feedback(found):
+    """What a fetcher of feedback gave (see fetch_feedback) with every key
+    present and every type as the lines want it: {'items', 'score',
+    'votes'}, each item {'author', 'date', 'score', 'stars', 'text'}. A
+    review has a score (as its source writes it, '9/10') and its stars out
+    of five; a comment has None for both. Anything that is not that shape
+    is no feedback, never an error."""
+    found = found if isinstance(found, dict) else {}
+
+    def said(value, most=None):
+        return " ".join(str("" if value is None else value).split())[:most]
+
+    items, raw = [], found.get("items")
+    for one in raw if isinstance(raw, (list, tuple)) else ():
+        if not isinstance(one, dict):
+            continue
+        score = said(one.get("score"), FEEDBACK_SCORE_MAX) or None
+        try:
+            stars = None if score is None else max(0, min(5, int(
+                one.get("stars") or 0)))
+        except (TypeError, ValueError):
+            stars = 0
+        text = str("" if one.get("text") is None else one.get("text"))
+        items.append({"author": said(one.get("author")),
+                      "date": said(one.get("date"), FEEDBACK_DATE_MAX),
+                      "score": score, "stars": stars,
+                      "text": text.replace("\r\n", "\n").replace(
+                          "\r", "\n").strip()})
+        if len(items) >= MAX_FEEDBACK_LINES:
+            break
+    return {"items": items, "score": said(found.get("score")),
+            "votes": said(found.get("votes"))}
+
+
+def feedback_head(item):
+    """The head line of a review or a comment, FEEDBACK_TEXT_LEN characters
+    at most: the author, then for a review its stars and its score, then
+    the date - 'SpeccyRay  ***** 9/10  4 Dec 2026'. A line that would be
+    too long gives up the end of the AUTHOR's name, which then ends with
+    '..': never the score, never the date."""
+    tail = []
+    if item.get("score"):
+        tail.append(" ".join(part for part in (
+            "*" * int(item.get("stars") or 0),
+            _fold_ascii(item["score"])) if part))
+    if item.get("date"):
+        tail.append(_fold_ascii(item["date"]))
+    tail = "  ".join(part for part in tail if part)[:FEEDBACK_TEXT_LEN]
+    author = _fold_ascii(item.get("author"))
+    room = FEEDBACK_TEXT_LEN - (len(tail) + 2 if tail else 0)
+    if len(author) > room:
+        author = author[:room - 2].rstrip() + ".." if room > 2 else ""
+    return "  ".join(part for part in (author, tail) if part)
+
+
+def feedback_lines(items):
+    """`items` (clean_feedback's, newest first) as the lines the Next
+    prints, a row each: [(ink, text)], MAX_FEEDBACK_LINES at most, each
+    text FEEDBACK_TEXT_LEN characters at most and of characters 32..126
+    alone.
+
+    For each review or comment: its head line (feedback_head), yellow for
+    a review and cyan for a comment; its text in white, folded like every
+    text and wrapped at a space (a word longer than a line is split), its
+    own line breaks kept and a run of blank lines kept as one; then one
+    empty line, but not after the last. A long text is not cut: the Next
+    pages through the lines."""
+    out = []
+    for item in items:
+        if out:
+            out.append((INK_WHITE, ""))
+        out.append((INK_YELLOW if item.get("score") else INK_CYAN,
+                    feedback_head(item)))
+        rows = []
+        for row in str(item.get("text") or "").split("\n"):
+            wrapped = wrap_text(row.replace(COPYRIGHT, "(c)"),
+                                FEEDBACK_TEXT_LEN, MAX_FEEDBACK_LINES)[0]
+            if wrapped:
+                rows.extend(wrapped)
+            elif rows and rows[-1]:
+                rows.append("")         # a run of blank lines is one
+        while rows and not rows[-1]:
+            rows.pop()
+        out.extend((INK_WHITE, row) for row in rows)
+        if len(out) >= MAX_FEEDBACK_LINES:
+            break
+    out = out[:MAX_FEEDBACK_LINES]
+    while out and not out[-1][1] and out[-1][0] == INK_WHITE:
+        out.pop()                       # the cap never ends on a blank line
+    return out
+
+
+def feedback_bytes(line):
+    """One line of feedback as its FEEDBACK_LINE_LEN bytes: the ink, the
+    text NUL-padded to 44, and a NUL."""
+    ink, text = line
+    raw = text.encode("ascii", "replace")[:FEEDBACK_TEXT_LEN]
+    return bytes((ink & 0xFF,)) + raw + bytes(FEEDBACK_LINE_LEN - 1 - len(raw))
 
 
 # ---------------------------------------------------------------------------
@@ -1304,51 +1437,184 @@ def _party_place(value):
     return str(place) if place > 0 else ""
 
 
-#: Whether GetIt is asked for an entry's rating (GET /nx/<id>/r/). ON
-#: (9.7.85): the rating is what Julien asked this change for ("Getit shows
-#: the right meta information including rating can you please add the
-#: same?"). The address is not documented anywhere at hand: it was found
-#: beside the entry's other addresses and answers 'score:votes' ('9.9:10',
-#: what GetIt-II showed for that entry). What says it only READS: a vote
-#: would need a score, and the request carries none; and the entry's vote
-#: count stayed at 10 across the several requests made while this was
-#: written and run on MAME (GetIt-II showed 10 before them, the Next showed
-#: 10 after). That is evidence, not GetIt's author's word: set this False
-#: and no such request leaves the PC, a GetIt entry then having no Rating
-#: line (a rating a `details` stand-in gives is still shown). One attempt,
-#: four seconds, only for the property lines (BrowseService._rating_for).
-GETIT_RATING_REQUEST = True
+#: Whether GetIt is asked for an entry's details page, the site's own public
+#: view of an entry (GET /details?item=<id>&modal=1, what the page
+#: zxnext.uk/p opens an entry with): its reviews, and its rating with its
+#: votes. ON. Since 9.7.86 it is the ONE request a GetIt entry costs beyond
+#: its record: it replaces 9.7.85's GET /nx/<id>/r/, which gave the rating
+#: alone, and nothing under /nx/<id>/ is asked for it. Set this False and no
+#: such request leaves the PC: a GetIt entry then has no Rating line (a
+#: rating a `details` stand-in gives is still shown) and no feedback.
+GETIT_DETAILS_REQUEST = True
+
+#: Whether zxArt is asked for an entry's comments (GET
+#: /comments-data/id:<id>/, see zxart_parse_comments). ON. Set this False
+#: and no such request leaves the PC: a zxArt entry then has no feedback.
+ZXART_COMMENTS_REQUEST = True
+#: zxArt's comments of one of its elements, a production or a picture: the
+#: read its own OpenAPI description documents (api/comments.yaml in its
+#: public repository, github.com/moroz1999/zxart: "Get comments tree for an
+#: entity"), at the site's root and not under ZXART_BASE_URL.
+ZXART_COMMENTS_URL = "https://zxart.ee/comments-data"
+#: The languages that read gives a comment's translation in.
+ZXART_COMMENT_LANGUAGES = ("eng", "rus", "spa")
 
 
-def _fetch_once(url, headers=None, timeout=RATING_REQUEST_TIMEOUT):
-    """One GET, ONE attempt, a short wait: the first 4096 bytes of the
+def _fetch_once(url, headers=None, timeout=FEEDBACK_REQUEST_TIMEOUT,
+                limit=FEEDBACK_READ_LIMIT):
+    """One GET, ONE attempt, a short wait: the first `limit` bytes of the
     answer. Not zxnu_api's fetchers, which try three times with a back-off
     (sixteen seconds when the server hangs)."""
     request = urllib.request.Request(url, headers=headers or {})
     with urllib.request.urlopen(request, timeout=timeout) as response:
-        return response.read(4096)
+        return response.read(limit)
 
 
-def _getit_rating(entry_id, timeout=RATING_REQUEST_TIMEOUT):
-    """GetIt's rating of an entry, as GetIt-II shows it: GET /nx/<id>/r/
-    answers 'score:votes' ('9.9:10': 9.9 out of ten, from ten votes).
-    Returns (score, votes) as the two texts, or ('', '') when the entry has
-    no rating or the request did not answer: a rating is one more line of
-    the detail view, never a reason for the detail to fail. ONE attempt
-    (_fetch_once). Asked for the property lines alone, apart from the
-    detail, and only while GETIT_RATING_REQUEST is on
-    (BrowseService._rating_for)."""
-    try:
-        text = _fetch_once(
-            f"{cfg.GETIT_BASE_URL}/nx/{urllib.parse.quote(str(entry_id))}/r/",
-            headers={"User-Agent": cfg.GETIT_USER_AGENT},
-            timeout=timeout).decode("utf-8", "replace")
-        found = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*:\s*(\d+)\s*", text or "")
-    except Exception:                   # noqa: BLE001 - no rating line
-        return "", ""
-    if not found or float(found.group(1)) <= 0 or int(found.group(2)) <= 0:
-        return "", ""
-    return found.group(1), found.group(2)
+def _feedback_text(raw):
+    """A review's or a comment's text as plain text that keeps its own line
+    breaks: a <br> is one (with the line end its source writes after it),
+    any other tag is dropped, the entities are decoded."""
+    raw = str("" if raw is None else raw).replace("\r\n", "\n").replace(
+        "\r", "\n")
+    raw = re.sub(r"<br\s*/?>\n?", "\n", raw, flags=re.IGNORECASE)
+    return html.unescape(re.sub(r"<[^>]+>", "", raw)).strip()
+
+
+# GetIt's details page is HTML written for people. What is read of it:
+#   <span id="avg-text">9.9/10 (10 votes)</span>
+#   <h6 class="mt-2">Reviews</h6> then, for each review, newest first:
+#   <div ...><strong ...>SpeccyRay</strong> <span ...>(its stars)</span>
+#   9/10 &middot; 4 Dec 2026</div><div style="white-space:pre-wrap">The
+#   review's text</div>
+_GETIT_AVERAGE = re.compile(
+    r"""id\s*=\s*["']avg-text["'][^>]*>\s*(\d+(?:\.\d+)?)\s*/\s*10\s*"""
+    r"""\(\s*(\d+)\s*votes?\s*\)""", re.IGNORECASE)
+_GETIT_REVIEWS = re.compile(r"<h6[^>]*>\s*Reviews\s*</h6>", re.IGNORECASE)
+_GETIT_REVIEW = re.compile(
+    r"<strong[^>]*>(?P<author>[^<]*)</strong>\s*"
+    r"(?:<span[^>]*>[^<]*</span>\s*)?"
+    r"(?P<score>\d+(?:\.\d+)?)\s*/\s*10\b(?P<date>[^<]*)</div>"
+    r"(?:\s*<div[^>]*pre-wrap[^>]*>(?P<text>.*?)</div>)?",
+    re.IGNORECASE | re.DOTALL)
+
+
+def getit_parse_feedback(page):
+    """What GetIt's details page says of an entry's rating and reviews:
+    {'score', 'votes', 'items'} - the average out of ten and how many
+    votes it is made of, as two texts ('9.9', '10'; two '' for an entry
+    nobody rated), and the reviews in the page's own order, newest first,
+    each {'author', 'date' ('4 Dec 2026'), 'score' ('9/10'), 'stars' (out
+    of five, the score halved and rounded as the rating line's is),
+    'text'}. Read defensively: what is not found is left out, and a page
+    that is not one has no rating and no review. Never raises."""
+    page = str("" if page is None else page)
+    out = {"score": "", "votes": "", "items": []}
+    found = _GETIT_AVERAGE.search(page)
+    if found and float(found.group(1)) > 0 and int(found.group(2)) > 0:
+        out["score"], out["votes"] = found.group(1), found.group(2)
+    head = _GETIT_REVIEWS.search(page)
+    if head is None:
+        return out
+    # The reviews end with the table they are a row of.
+    end = page.find("</table>", head.end())
+    for one in _GETIT_REVIEW.finditer(page, head.end(),
+                                      len(page) if end < 0 else end):
+        date = " ".join(html.unescape(one.group("date")).split())
+        out["items"].append({
+            "author": html.unescape(one.group("author")),
+            "date": date.strip(" -|," + chr(0x00B7)),   # '· 4 Dec 2026'
+            "score": one.group("score") + "/10",
+            "stars": len(_stars_of(one.group("score"), 10)),
+            "text": _feedback_text(one.group("text"))})
+    return out
+
+
+def zxart_parse_comments(tree):
+    """zxArt's comments of an entry (the answer of its /comments-data/id:
+    read: a list of comments, each with its replies under 'children') as
+    one list, NEWEST first, the replies among them: [{'author', 'date'
+    ('07.12.2026 18:14', as zxArt writes it), 'score' None, 'stars' None,
+    'text'}]. The text is the translation zxArt gives for the language
+    asked when it has one, else the comment as it was written. Newest
+    first is the order of the comments' own numbers, which zxArt gives out
+    as they are written. A comment with no text is left out; one with no
+    author (zxArt has some) is shown without one. Never raises."""
+    found, stack = [], list(tree) if isinstance(tree, list) else []
+    while stack and len(found) < MAX_FEEDBACK_LINES:
+        one = stack.pop()
+        if not isinstance(one, dict):
+            continue
+        replies = one.get("children")
+        if isinstance(replies, list):
+            stack.extend(replies)
+        text = _feedback_text(one.get("translated")
+                              or one.get("originalContent")
+                              or one.get("content"))
+        if not text:
+            continue
+        author = one.get("author")
+        try:
+            number = int(one.get("id") or 0)
+        except (TypeError, ValueError):
+            number = 0
+        found.append((number, {
+            "author": str(author.get("name") or "") if isinstance(
+                author, dict) else "",
+            "date": str(one.get("date") or ""), "score": None, "stars": None,
+            "text": text}))
+    found.sort(key=lambda pair: pair[0], reverse=True)
+    return [item for _number, item in found]
+
+
+def feedback_asked(entry):
+    """Whether fetch_feedback has a request to make for this entry: one of
+    GetIt's or of zxArt's, while that source's switch is on; never the
+    program's own update, which no catalogue lists."""
+    entry_id = str(entry.get("id") or "").strip()
+    if entry.get("update") or not entry_id:
+        return False
+    source = entry.get("source")
+    if source == "getit":
+        return bool(GETIT_DETAILS_REQUEST)
+    # zxArt's numbers are numbers: anything else is not asked about.
+    return bool(source == "zxart" and ZXART_COMMENTS_REQUEST
+                and entry_id.isascii() and entry_id.isdigit())
+
+
+def fetch_feedback(entry, timeout=FEEDBACK_REQUEST_TIMEOUT):
+    """An entry's feedback, asked of its source: {'items', 'score',
+    'votes'} (see clean_feedback), the reviews or comments NEWEST first;
+    None for an entry whose source has none to ask (feedback_asked). ONE
+    request, ONE attempt (_fetch_once), a wait of four seconds:
+
+    * GetIt: GET /details?item=<id>&modal=1, the site's public details view
+      of the entry (getit_parse_feedback): its reviews, and its rating
+      with its votes, which the property lines show. No other address of
+      GetIt's is asked for either.
+    * zxArt: GET /comments-data/id:<id>/?lang=<language> at the site's
+      root (zxart_parse_comments), for a production as for a picture: its
+      comments, replies included. The language is the one the app's
+      ZXArt.ee tab is set to when zxArt translates comments into it
+      (Spanish), else English: a comment written in another language
+      comes translated.
+
+    Raises what the request raises, and for an answer that is no JSON: the
+    service reads either as no feedback, never as a failure of the entry."""
+    if not feedback_asked(entry):
+        return None
+    entry_id = urllib.parse.quote(str(entry.get("id")).strip(), safe="")
+    if entry.get("source") == "getit":
+        return getit_parse_feedback(_fetch_once(
+            f"{cfg.GETIT_BASE_URL}/details?item={entry_id}&modal=1",
+            headers={"User-Agent": cfg.GETIT_USER_AGENT}, timeout=timeout,
+            limit=FEEDBACK_READ_LIMIT).decode("utf-8", "replace"))
+    lang = cfg._zxart_lang()
+    lang = lang if lang in ZXART_COMMENT_LANGUAGES else "eng"
+    return {"items": zxart_parse_comments(json.loads(_fetch_once(
+        f"{ZXART_COMMENTS_URL}/id:{entry_id}/?lang={lang}",
+        headers={"User-Agent": cfg.ZXART_USER_AGENT,
+                 "Accept": "application/json"}, timeout=timeout,
+        limit=FEEDBACK_READ_LIMIT).decode("utf-8", "replace")))}
 
 
 def fetch_detail(entry, timeout=DETAIL_REQUEST_TIMEOUT):
@@ -1365,9 +1631,10 @@ def fetch_detail(entry, timeout=DETAIL_REQUEST_TIMEOUT):
     * GetIt: GET /nx/<id>/f/ (getit_parse_detail): DESC, VER, DATE, and one
       picture, the one its address is made from; as facts, LINK (the
       download's file name) and HITS (how often it was downloaded). Its
-      rating is NOT asked here: that is one more request, which the
-      service makes by itself, for the property lines alone and only when
-      it is allowed to (GETIT_RATING_REQUEST, BrowseService._rating_for).
+      rating is NOT asked here: it comes with the entry's reviews, in one
+      more request, which the service makes by itself, for the property
+      lines and the feedback alone and only when it is allowed to
+      (fetch_feedback, GETIT_DETAILS_REQUEST, BrowseService._feedback_for).
     * ZXDB: GET /entries/<id> (zxdb_parse_game_detail): the description or
       the remarks, the whole genre, every screen and inlay; as facts, the
       publisher when it is not the author, the machine and the language.
@@ -1751,6 +2018,7 @@ class _Result:
         self.files = collections.OrderedDict()   # (number, k) -> file bytes
         self.files_bytes = 0
         self.downloads = {}        # entry number -> _Download
+        self.feedback = {}         # entry number -> _Feedback
         # The program's own update (BrowseService.update): what its one
         # entry is the update of, and how its file is had.
         self.update = None         # {'flavor', 'version', 'product', 'size'}
@@ -1807,10 +2075,22 @@ class _Item:
         self.state, self.detail, self.why = "pending", None, ""
         self.started = self.ended = now
         self.told = False          # its failure was handed out
-        # GetIt's rating, asked apart from the detail and for the property
-        # lines alone (BrowseService._rating_for): None while it was not
-        # asked, 'pending', then (score, votes) - two '' for none.
-        self.rating, self.rating_asked = None, now
+
+
+class _Feedback:
+    """The feedback of one entry (GetIt's reviews and its rating, zxArt's
+    comments), asked apart from its detail: 'pending' while its source is
+    asked, then 'ok' - with `items` (clean_feedback's, newest first),
+    `lines` (feedback_lines'), and `score` and `votes`, GetIt's rating. A
+    source that did not answer leaves them empty and says why in `why`,
+    for the console: no feedback is never a failure of the entry."""
+
+    def __init__(self, entry, now):
+        self.entry = entry
+        self.state, self.started = "pending", now
+        self.items, self.lines = [], []
+        self.score = self.votes = self.why = ""
+        self.told = False          # why there is none was handed out
 
 
 class _Download:
@@ -1851,7 +2131,9 @@ class BrowseService:
     is a callable taking an entry, a folder and a progress callback, which
     fetches the entry into a folder of its own under that folder and
     returns it (see fetch_download, the default); `downloads_root` is that
-    folder, the app's own downloads folder when not given.
+    folder, the app's own downloads folder when not given. `feedback`
+    (9.7.86) is a callable taking an entry and returning its reviews or
+    comments (see fetch_feedback, the default), or None for none.
 
     `update_source` (9.7.85) answers update(): is there a newer build of
     the ZX Next Remote that asks? It is a callable
@@ -1888,10 +2170,12 @@ class BrowseService:
     #                            again (the thumbnail, then the detail view's)
     DOWNLOAD_TIMEOUT = 600.0   # a download this long has failed
     DOWNLOAD_RETRY = 5.0       # a failed download is tried again after this
+    FEEDBACK_GIVE_UP = FEEDBACK_REQUEST_TIMEOUT + 2.0   # this late: none
 
     def __init__(self, sources=None, clock=time.monotonic, first_token=None,
                  pictures=None, details=None, downloads=None,
-                 downloads_root=None, itchio=None, update_source=None):
+                 downloads_root=None, itchio=None, update_source=None,
+                 feedback=None):
         sources = default_sources() if sources is None else dict(sources)
         if itchio is not None and "itchio" not in sources:
             sources["itchio"] = ItchioSource(itchio)
@@ -1908,6 +2192,7 @@ class BrowseService:
         self._details = details
         self._downloads = downloads
         self._downloads_root = downloads_root
+        self._feedback = feedback
         self._update_source = update_source
         self._updates = {}         # (flavor, version) -> its result's token
         self._queue = collections.deque()      # _Picture waiting for a worker
@@ -2753,38 +3038,49 @@ class BrowseService:
             502, f"{SOURCE_LABELS[entry['source']]} did not answer for this "
                  f"entry ({item.why[:120]})", log)
 
-    RATING_GIVE_UP = RATING_REQUEST_TIMEOUT + 2.0   # a rating this late: none
-
-    def _rating_for(self, item):
-        """GetIt's rating of the entry of `item`, asked ONCE, by itself, in
-        the background, for the property lines alone - and only while
-        GETIT_RATING_REQUEST allows the request at all. One attempt
-        (_getit_rating); a rating that has not come RATING_GIVE_UP seconds
-        later is no rating. It never fails the item, and is asked only once
-        the entry's detail has come: an entry whose source did not answer
-        is asked nothing more. A caller that did not ask for the property
-        lines neither starts it nor waits for it. Call with the lock
-        held."""
+    def _feedback_for(self, result, i):
+        """The feedback of entry `i` of `result` (GetIt's reviews with its
+        rating, zxArt's comments), asked ONCE for the entry while the
+        result lives, by itself, in the background: one request, one
+        attempt (see fetch_feedback). An entry whose source has none to
+        ask (feedback_asked) is settled at once, with none. Feedback that
+        has not come FEEDBACK_GIVE_UP seconds later is no feedback, and an
+        answer that comes after that is not looked at: what was said of an
+        entry stays said. It is asked apart from the entry's detail and
+        never fails it. Asked for the property lines (their rating line,
+        and the flag that says there is feedback) and for the feedback
+        itself: a caller that asks for neither never starts it. Call with
+        the lock held."""
         now = time.monotonic()
-        if (item.rating == "pending"
-                and now - item.rating_asked >= self.RATING_GIVE_UP):
-            item.rating = ("", "")
-        if (item.rating is not None or not GETIT_RATING_REQUEST
-                or item.state != "ok"
-                or item.entry.get("source") != "getit"
-                or item.entry.get("update")):
-            return
-        item.rating, item.rating_asked = "pending", now
+        job = result.feedback.get(i)
+        if job is None:
+            job = result.feedback[i] = _Feedback(result.entries[i], now)
+            if feedback_asked(job.entry):
+                threading.Thread(target=self._feedback_work, args=(job,),
+                                 daemon=True,
+                                 name="zxnu-browse-feedback").start()
+            else:
+                job.state = "ok"
+        elif (job.state == "pending"
+                and now - job.started >= self.FEEDBACK_GIVE_UP):
+            job.state = "ok"
+            job.why = f"no answer after {self.FEEDBACK_GIVE_UP:g} s"
+        return job
 
-        def work():
-            found = _getit_rating(item.entry.get("id"))
-            with self._cond:
-                if item.rating == "pending":    # else it was given up on
-                    item.rating = found
-                self._cond.notify_all()
-
-        threading.Thread(target=work, daemon=True,
-                         name="zxnu-browse-rating").start()
+    def _feedback_work(self, job):
+        found, why = None, ""
+        try:
+            found = (self._feedback or fetch_feedback)(dict(job.entry))
+        except Exception as exc:        # noqa: BLE001 - no feedback, and why
+            why = f"{type(exc).__name__}: {exc}"
+        found = clean_feedback(found)
+        lines = feedback_lines(found["items"])
+        with self._cond:
+            if job.state == "pending":          # else it was given up on
+                job.items, job.lines = found["items"], lines
+                job.score, job.votes = found["score"], found["votes"]
+                job.why, job.state = why, "ok"
+            self._cond.notify_all()
 
     def item(self, t, i, hold=None, props=False):
         """What the detail view shows of entry `i` of the result `t` (its
@@ -2796,6 +3092,13 @@ class BrowseService:
         entry_props) and, in the body, the lines the Next prints (see
         prop_lines) after the description, counted in two bytes of the
         header. Without it the answer is what it always was, to the byte.
+
+        With `props` the entry's feedback is asked too (9.7.86: see
+        _feedback_for), at the same time as its detail: GetIt's gives the
+        rating line, and 'feedback' is how many reviews or comments the
+        entry has - bit 4 of the body's flags (FLAG_FEEDBACK) says there
+        is at least one, and feedback() gives them. Feedback that does
+        not come leaves the count 0 and the entry is served all the same.
 
         Returns {'t', 'i', 'state' ('complete' or 'pending'), 'source',
         'id', 'title', 'author', 'category', 'size', 'date', 'version',
@@ -2817,29 +3120,29 @@ class BrowseService:
             i = self._index(result, i)
             while True:
                 item = self._item_for(result, i)
-                if props:
-                    self._rating_for(item)
+                # The feedback is asked, and waited for, only by a caller
+                # that asked for the property lines; a detail that failed
+                # does not wait for it.
+                said = self._feedback_for(result, i) if props else None
                 now = self._clock()
-                # The rating is waited for only by a caller that asked for
-                # the property lines, and only once the detail is there.
-                rating_due = (props and item.state == "ok"
-                              and item.rating == "pending")
-                if (item.state != "pending" and not rating_due) or now >= limit:
+                due = item.state == "pending" or (
+                    item.state == "ok" and said is not None
+                    and said.state == "pending")
+                if not due or now >= limit:
                     break
                 self._cond.wait(max(0.01, min(0.5, limit - now)))
             result.last_used = self._clock()
             if item.state == "failed":
                 raise self._item_failed(result, i, item)
             entry = item.entry
-            done = item.state == "ok" and not (props
-                                               and item.rating == "pending")
+            done = item.state == "ok" and not (
+                said is not None and said.state == "pending")
             detail = item.detail if item.state == "ok" else self._detail_of(
                 entry, {"pictures": []})
-            if isinstance(item.rating, tuple) and item.rating[0]:
-                # GetIt's rating, asked apart from the detail.
+            if said is not None and said.state == "ok" and said.score:
+                # GetIt's rating, which comes with its reviews.
                 detail = dict(detail, facts=dict(
-                    detail["facts"], score=item.rating[0],
-                    votes=item.rating[1]))
+                    detail["facts"], score=said.score, votes=said.votes))
             lines, cut = wrap_text(detail["description"])
             out = {"t": result.token, "i": i,
                    "state": "complete" if done else "pending",
@@ -2865,6 +3168,8 @@ class BrowseService:
                 out["props"] = [{k: p[k] for k in ("label", "value", "ink")}
                                 for p in found]
                 out["_prop_lines"] = prop_lines(found)[:MAX_PROPS]
+                # How many reviews or comments the entry has: the flag.
+                out["feedback"] = len(said.items) if done else 0
             out["body"] = self._item_bytes(out)
             out.pop("_prop_lines", None)
             return out
@@ -2876,11 +3181,13 @@ class BrowseService:
         the property lines were asked for (p=1), a 23-byte record for each
         of them after the last description line. Header bytes 14 and 15
         say how many and how long (23); both are 0 when they were not
-        asked for, as they always were, and when there is none."""
+        asked for, as they always were, and when there is none. Asked
+        with them, bit 4 of the flags says the entry has feedback."""
         pending = out["state"] != "complete"
         flags = ((FLAG_PICTURE if out["picture"] else 0)
                  | (FLAG_DOWNLOAD if out["download"] else 0)
-                 | (FLAG_CUT if out["cut"] else 0))
+                 | (FLAG_CUT if out["cut"] else 0)
+                 | (FLAG_FEEDBACK if out.get("feedback") else 0))
         props = [] if pending else list(out.get("_prop_lines") or ())
         body = bytearray(ITEM_MAGIC)
         body += bytes((ITEM_VERSION, 1 if pending else 0, flags,
@@ -2911,6 +3218,104 @@ class BrowseService:
         out.update((k, v) for k, v in got.items() if k != "body")
         out["bytes"] = len(got["body"])
         return out
+
+    # ---- one entry's feedback: its reviews or its comments ------------
+    def feedback(self, t, i, first=0, n=FEEDBACK_PAGE_LINES, hold=None):
+        """The feedback of entry `i` of the result `t` - GetIt's reviews,
+        zxArt's comments, the newest first - as lines ready to print (see
+        feedback_lines): the lines from number `first` on, `n` at the most
+        (1 to FEEDBACK_PAGE_LINES).
+
+        Returns {'t', 'i', 'state' ('complete' or 'pending'), 'count' (the
+        reviews or comments in all), 'total' (the lines in all), 'from',
+        'lines' [(ink, text)] of this answer, 'feedback' [{'author',
+        'date', 'score', 'stars', 'text'}] (all of it, the sources' own
+        text), 'news' and 'body', the bytes /u/feedback answers}. Pending,
+        the source is still being asked: no line, ask again. An entry with
+        no feedback - its source has none, was not asked, or did not
+        answer - is complete with a total of 0, and `first` past the last
+        line is complete with no line: neither is an error. `news` is a
+        line for the console the first time a source that did not answer
+        is handed out.
+
+        The source is asked once for the entry (see _feedback_for), by
+        item() with its property lines or by the first call here, and its
+        answer is kept while the result lives. The call waits HOLD_FIRST
+        seconds at most; `hold` lowers that, 0 never waits. Raises
+        BrowseError: 400 (an `i` the result does not have, a bad `first`
+        or `n`), 410."""
+        try:
+            first, n = int(first), int(n)
+        except (TypeError, ValueError):
+            raise BrowseError(400, "a feedback's numbers must be whole") from None
+        if not 0 <= first <= 0xFFFF:
+            raise BrowseError(400, "bad from (want 0..65535)")
+        if not 1 <= n <= FEEDBACK_PAGE_LINES:
+            raise BrowseError(400, f"bad n (want 1..{FEEDBACK_PAGE_LINES})")
+        with self._cond:
+            result, limit = self._held(t, hold)
+            i = self._index(result, i)
+            while True:
+                job = self._feedback_for(result, i)
+                now = self._clock()
+                if job.state != "pending" or now >= limit:
+                    break
+                self._cond.wait(max(0.01, min(0.5, limit - now)))
+            result.last_used = self._clock()
+            done = job.state == "ok"
+            out = {"t": result.token, "i": i,
+                   "state": "complete" if done else "pending",
+                   "count": len(job.items) if done else 0,
+                   "total": len(job.lines) if done else 0, "from": first,
+                   "lines": job.lines[first:first + n] if done else [],
+                   "feedback": [dict(one) for one in job.items] if done else [],
+                   "news": []}
+            if done and job.why and not job.told:
+                job.told = True
+                entry = job.entry
+                out["news"] = [
+                    f"t={result.token} entry {i}: {entry['source']} "
+                    f"{entry['id']} gave no feedback ({job.why[:200]})"]
+            out["body"] = self._feedback_bytes(out)
+            return out
+
+    @staticmethod
+    def _feedback_bytes(out):
+        """The compact body: a 16-byte header, then a 46-byte record for
+        each line of this answer. Pending, the header alone."""
+        body = bytearray(FEEDBACK_MAGIC)
+        body += bytes((FEEDBACK_VERSION, 0 if out["state"] == "complete" else 1,
+                       len(out["lines"]), FEEDBACK_LINE_LEN))
+        body += out["total"].to_bytes(2, "little")
+        body += out["from"].to_bytes(2, "little")
+        body += out["t"].to_bytes(2, "little") + out["i"].to_bytes(2, "little")
+        body += bytes((min(out["count"], 255), 0))
+        for line in out["lines"]:
+            body += feedback_bytes(line)
+        return bytes(body)
+
+    @staticmethod
+    def feedback_json(got):
+        """What feedback() returned as the dict the route sends with
+        &json=1: the reviews or comments whole, in the same order, and not
+        the lines. `state` says whether they are all there yet."""
+        return {"ok": True, "t": got["t"], "i": got["i"],
+                "state": got["state"], "count": got["count"],
+                "feedback": got["feedback"]}
+
+    def feedback_text(self, t, i, hold=None):
+        """Every line of the feedback of entry `i` (see feedback()) as one
+        text, a line a row, read FEEDBACK_PAGE_LINES at a time as a Next
+        reads them: for a reader that is no Next (the MCP server's
+        nextsync_browser_feedback). '' while it is pending, and for none."""
+        lines, total = [], 1
+        while len(lines) < total:
+            got = self.feedback(t, i, len(lines), hold=hold)
+            total = got["total"]
+            if not got["lines"]:
+                break
+            lines += got["lines"]
+        return "\n".join(text for _ink, text in lines)
 
     def _pic_for(self, result, i, k, pw, ph, item):
         """Picture `k` of entry `i` at that size, started when it was not

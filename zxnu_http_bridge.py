@@ -639,6 +639,12 @@ class NextSyncHttpBridge:
         "       &json=1 for JSON. Pending while its source is asked.\n"
         "       &p=1 adds its property lines (Author, File, Downloads,\n"
         "       Rating...: up to 8 of 23 bytes after the description)\n"
+        "       and bit 4 of its flags: the entry has feedback\n"
+        "  GET  /u/feedback?t=<token>&i=<n> that entry's feedback, GetIt's\n"
+        "       reviews or zxArt's comments, the newest first, as lines\n"
+        "       ready to print (46 bytes each: an ink, 44 characters),\n"
+        "       from line &from=0 on, &n=24 at the most; &json=1 for JSON.\n"
+        "       Pending while its source is asked; none is a total of 0\n"
         "  GET  /u/update?f=<flavor>&v=<version>  a ZX Next Remote asks for\n"
         "       a newer build of itself (f = n2n | httpbridge | zxnt).\n"
         "       204 = nothing newer; 200 = 'UP', the token of a result\n"
@@ -669,8 +675,9 @@ class NextSyncHttpBridge:
         # The catalogue service behind the /u/ routes (zxnu_browse's
         # BrowseService, or anything with its hello / query / page_json /
         # page_bytes; sheet / sheet_json / prefetch for the pictures; item
-        # / item_json / picture / picture_json for one entry; files /
-        # files_json / file for its download).
+        # / item_json / picture / picture_json for one entry; feedback /
+        # feedback_json for its reviews or comments; files / files_json /
+        # file for its download).
         # Handed in, never imported: this module stays stdlib-only.
         # None = every /u/ route answers 501.
         self._browse = browse_service
@@ -2006,6 +2013,9 @@ class NextSyncHttpBridge:
             # always was, to the byte - a Next before 1.21.0 checks its
             # length. Handed to the service only when it is asked, so a
             # stand-in service with the older signature still answers.
+            # Since 9.7.86 p=1 also sets bit 4 of the flags byte when the
+            # entry has feedback (`feedback`, a count, in the JSON form):
+            # see /u/feedback.
             want_props = (request.args.get("p") or "").strip() == "1"
             try:
                 if want_props:
@@ -2014,6 +2024,38 @@ class NextSyncHttpBridge:
                     got = svc.item(t, i, hold=hold)
                 if wants_json():
                     return Response(json.dumps(svc.item_json(got)) + "\n",
+                                    mimetype="application/json")
+                return Response(got["body"],
+                                mimetype="application/octet-stream")
+            except Exception as ex:                  # noqa: BLE001
+                return u_refused(ex)
+
+        # An entry's feedback (9.7.86): GetIt's reviews, zxArt's comments,
+        # the newest first, as lines ready to print - a 16-byte header
+        # ('U' 'B' 1) then 46 bytes a line, from line `from` on, `n` at the
+        # most (1..24). 200 also for an entry with none (a total of 0) and
+        # for a `from` past the last line (no line); state 1 while this PC
+        # still asks the source: the header alone, ask again. A source
+        # that does not answer is no feedback, never a refusal.
+        @app.route("/u/feedback")
+        def _u_feedback():
+            svc = self._browse
+            if svc is None or getattr(svc, "feedback", None) is None:
+                return u_fail("this bridge has no catalogue service", 501)
+            t, i, hold = u_entry()
+            if not isinstance(t, int):
+                return t
+            first = u_number("from", 0, 0, 65535)
+            if first is None:
+                return u_fail("bad from (want 0..65535)", 400)
+            n = u_number("n", 24, 1, 24)
+            if n is None:
+                return u_fail("bad n (want 1..24)", 400)
+            try:
+                got = svc.feedback(t, i, first, n, hold=hold)
+                u_told(got)
+                if wants_json():
+                    return Response(json.dumps(svc.feedback_json(got)) + "\n",
                                     mimetype="application/json")
                 return Response(got["body"],
                                 mimetype="application/octet-stream")

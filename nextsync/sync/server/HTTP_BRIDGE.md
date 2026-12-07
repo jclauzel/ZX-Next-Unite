@@ -717,7 +717,9 @@ shows it on its own screen. They are of another kind than every route above:
 `/u/hello`, `/u/list`, `/u/sheet`, `/u/item`, `/u/pic`, `/u/files` and
 `/u/file` are here since 9.7.81; `/u/item`'s `p=1` (an entry's property
 lines), `/u/update` (a newer build of the ZX Next Remote that asks) and
-`/u/list`'s `k` (zxArt's By letter and Pictures lists) since 9.7.85. itch.io is among the sources **for a
+`/u/list`'s `k` (zxArt's By letter and Pictures lists) since 9.7.85;
+`/u/feedback` (an entry's reviews or comments) and the flag of `/u/item`'s
+`p=1` that says an entry has some since 9.7.86. itch.io is among the sources **for a
 search only**, as in the Unite! tab, and it is **your own library** (what
 your account made, bought or put in a collection), never the whole of
 itch.io: see **itch.io** under `/u/list`.
@@ -1095,7 +1097,7 @@ has, and its description as lines ready to print on the Next.
 | `t` | the result token of `/u/list`. Required |
 | `i` | the entry's number in the result, from 0 (record `k` of page `p` of 12 is entry `(p - 1) * 12 + k`; the JSON list gives it as `i`). Required |
 | `w` | the longest the request may wait, 0 to 6 seconds; left out, 6. The Next's browser sends `w=0` |
-| `p` | `1` (9.7.85): with the entry's **property lines** after its description, see below. Anything else, or left out: the answer described here, unchanged to the byte |
+| `p` | `1` (9.7.85): with the entry's **property lines** after its description, and since 9.7.86 the flag that says it has **feedback**, see below. Anything else, or left out: the answer described here, unchanged to the byte |
 
 **Each source is asked for the entry alone**, the way the app's own tabs
 ask when an entry is opened, and that takes a request or more, so the
@@ -1105,9 +1107,9 @@ for as long as the result lives.
 
 | Source | Asked | Gives |
 |---|---|---|
-| GetIt | the entry's own record (`/nx/<id>/f/`), ONE request; for the property lines one more, for its rating: see **GetIt's rating** below | its description, version and date; one picture; for the property lines its file's name (the base name of its link) and its downloads |
+| GetIt | the entry's own record (`/nx/<id>/f/`), ONE request; with `p=1` one more, its details page, for its rating and its reviews: see **GetIt's rating and reviews** below | its description, version and date; one picture; for the property lines its file's name (the base name of its link) and its downloads |
 | ZXDB | the entry (`/entries/<id>`; the request a sheet's thumbnail makes, made once for both) | its description or, without one, its remarks; the whole genre; every screen and inlay; for the property lines its publisher, machine and language |
-| zxArt | the production, its releases, its authors | its description; the names of its groups and authors, which the list has as numbers; its pictures and those its releases add; for the property lines the number of votes its rating is made of |
+| zxArt | the production, its releases, its authors; with `p=1` one more request, for its comments: see `/u/feedback` | its description; the names of its groups and authors, which the list has as numbers; its pictures and those its releases add; for the property lines the number of votes its rating is made of |
 | itch.io | nothing: the library's record came whole with the list, so this is never pending for long and cannot fail | its short text as the description; one picture, its cover |
 
 What a source says nothing about stays as the list has it. A source that
@@ -1131,7 +1133,7 @@ Header, 16 bytes:
 | 0..1 | `0x55 0x49` ("UI") |
 | 2 | format version: 1 |
 | 3 | state: 0 the entry follows, 1 pending (nothing follows, ask again) |
-| 4 | flags: bit 0 it has a picture; bit 1 a download is offered (the list's rule); bit 2 favourite (always 0 for now); bit 3 the description was cut to fit |
+| 4 | flags: bit 0 it has a picture; bit 1 a download is offered (the list's rule); bit 2 favourite (always 0 for now); bit 3 the description was cut to fit; bit 4 (`0x10`, 9.7.86) it has feedback, at least one review or comment: with `p=1` only, see `/u/feedback`. Without `p=1` the bit is always 0, as before 9.7.86 |
 | 5 | source: 0 GetIt, 1 ZXDB, 2 zxArt, 3 itch.io |
 | 6 | rating, 0 to 50; 255 = none |
 | 7 | the pictures the entry has, for `/u/pic`'s `k` (0 to 255) |
@@ -1222,7 +1224,7 @@ value.** What each source sends, the most useful first:
 
 | Source | Lines |
 |---|---|
-| GetIt | `Author`, `File` (the download's file name alone, without the folders of its link), `Size`, `Downloads`, `GetIt id`, `Date`, as GetIt-II shows them; then `Category`, `Version`, and last `Rating` (one more request, with a switch: see **GetIt's rating** below). When all nine are known the version shares the size's line (`Size      37KB v1.2`), so none is dropped |
+| GetIt | `Author`, `File` (the download's file name alone, without the folders of its link), `Size`, `Downloads`, `GetIt id`, `Date`, as GetIt-II shows them; then `Category`, `Version`, and last `Rating` (one more request, with a switch: see **GetIt's rating and reviews** below). When all nine are known the version shares the size's line (`Size      37KB v1.2`), so none is dropped |
 | ZXDB | `Author`, `Publisher` (when it is not the author), `Genre`, `Year`, `Machine`, `Language` |
 | zxArt | `Author`, `Genre`, `Year`, `Rating`; a picture: `Author`, `Type`, `Year`, `Party` (by name only), `Place` (when it is one), `Views`, `Tags`, `Rating` |
 | itch.io | `Author`, `Type` (the library's record gives no more) |
@@ -1241,22 +1243,35 @@ values first, then the space after its stars, and its votes last. An entry
 nobody rated has no rating line. The header's own rating byte (6) is what
 it always was.
 
-**GetIt's rating is one more request, and one switch.** GetIt's list and
-its record of an entry carry no rating; GetIt-II shows one, and the only
-address found that gives it is `GET /nx/<id>/r/` (it answers `9.9:10`,
-score and votes, for the entry of the picture). There is no documentation
-of GetIt's server at hand and no source of GetIt-II. What says the address
-only READS: the request carries no score, which a vote would need, and the
-entry's vote count stayed at 10 across the several requests made while
-this was built and run. On that evidence the request is made
-(`zxnu_browse.GETIT_RATING_REQUEST`, `True`: the rating is what the lines
-were asked for); set it `False` and no such request leaves the PC, a GetIt
-entry then having **no `Rating` line** (zxArt's rating is unchanged either
-way). The request is held to this: **one attempt** (no retry), a 4-second
-wait, made by itself after the entry's own record has come, only when the
-property lines are asked for (`p=1`), once per entry of a result, never
-for an entry whose record failed - and a rating that does not come is a
-line left out, never a failure and never a wait of more than six seconds.
+**GetIt's rating and reviews are one more request, and one switch.**
+GetIt's list and its record of an entry carry no rating and no review.
+Since 9.7.86 both come from the site's own public details view of the
+entry, `GET https://zxnext.uk/details?item=<id>&modal=1` (what the page
+`zxnext.uk/p` opens an entry with): the rating as `9.9/10 (10 votes)`,
+then the reviews, the newest first. That ONE request replaces 9.7.85's
+`GET /nx/<id>/r/`, which gave the rating alone and is no longer asked;
+no other address of GetIt's is asked for the rating or the reviews, and
+none under `/nx/<id>/`. The request is made
+(`zxnu_browse.GETIT_DETAILS_REQUEST`, `True`); set it `False` and no such
+request leaves the PC, a GetIt entry then having **no `Rating` line and
+no feedback** (zxArt's rating is unchanged either way). The request is
+held to this: **one attempt** (no retry), a 4-second wait, made by itself
+at the same time as the entry's own record is asked (9.7.85 made its
+rating request once the record had come, so the two waits added up), only
+when the property lines (`p=1`) or the feedback (`/u/feedback`) are asked
+for, **once per entry of a result**
+whatever is asked afterwards - and a page that does not come, or cannot
+be read (it is HTML written for people), is a line left out and no
+feedback, never a failure and never a wait of more than six seconds.
+
+**The flag that says an entry has feedback (9.7.86).** With `p=1`, bit 4
+(`0x10`) of the header's flags byte (byte 4) is set when the entry has at
+least one review (GetIt) or comment (zxArt): ZX Next Remote 1.22.0 then
+offers its Feedback key beside Download, and asks `/u/feedback`. An entry
+of ZXDB or of itch.io, or the program's own update, never has the bit.
+The answer is *pending* until this PC knows; a source that fails or is
+slow for the feedback leaves the bit 0 and the entry is served all the
+same. Without `p=1` the byte is exactly what 9.7.85 sends.
 
 The GetIt entry of the picture, as it is sent today:
 
@@ -1276,7 +1291,130 @@ Rating ***** 9.9(10)
 **The JSON form** with `p=1` has one key more, `props`: the facts with
 their values whole, `[{"label": "Author", "value": "em00k", "ink": 255},
 ... {"label": "Rating", "value": "***** 9.9(10)", "ink": 252}]` (and
-`bytes` counts the lines). Without `p=1` there is no `props`.
+`bytes` counts the lines), and since 9.7.86 another, `"feedback": 2`: how
+many reviews or comments the entry has, 0 for none. Without `p=1` there
+is neither.
+
+### `GET /u/feedback?t=4660&i=0` — an entry's reviews or comments, as lines (9.7.86)
+
+```
+curl "http://localhost/u/feedback?t=4660&i=0&json=1"
+curl "http://localhost/u/feedback?t=4660&i=0&from=24&n=24&w=0" --output feedback2.bin
+```
+
+Julien: "I have been told that games in GetIt now support 'Reviews' as
+well and zxart.ee supports 'Comments'. In a nutshell both are similar. It
+would be great that when there are some next to the Green 'Download'
+button we can add a 'Feedback' (F inverted) and when pressed, we show the
+different screen with the 'Reviews' and 'Comments' ordered by the latest
+on top."
+
+What people wrote about entry `i` of the result `t`, **as lines ready to
+print**, the newest review or comment first. The Next pages through them,
+24 at a time.
+
+| Parameter | Meaning |
+|---|---|
+| `t`, `i` | the entry, as for `/u/item`. Required |
+| `from` | the number of the first line wanted, 0 (the default) to 65535. Past the last line is not an error: the header, with a count of 0 |
+| `n` | how many lines, 1 to 24 (the default) |
+| `w` | the longest the request may wait, 0 to 6 seconds; left out, 6. As for `/u/item` |
+
+| Source | Asked, ONE request an entry | Gives |
+|---|---|---|
+| GetIt | its details page, `GET https://zxnext.uk/details?item=<id>&modal=1`: see **GetIt's rating and reviews** under `/u/item` | the reviews: author, score out of ten, date, text |
+| zxArt | `GET https://zxart.ee/comments-data/id:<id>/?lang=eng`, the read of an element's comments that zxArt's own API description documents (`api/comments.yaml` in its public repository, `github.com/moroz1999/zxart`), for a production as for a picture | the comments, replies included: author, date, text. A comment written in another language comes in the translation zxArt gives (English; Spanish when the app's ZXArt.ee tab is set to Spanish), else as it was written |
+| ZXDB, itch.io, the program's own update | nothing | no feedback |
+
+The request is the one `/u/item` with `p=1` makes for its flag: whichever
+route asks first starts it, **one attempt** with a 4-second wait, and the
+answer is kept while the result lives. While this PC is still asking, the
+answer is *pending* (state 1): the header alone, ask again. **A source
+that does not answer, or whose answer cannot be read, is no feedback**: a
+`200` with a total of 0, never a refusal; the app's console names it once
+(`/u/feedback: t=4660 entry 4: getit e1a936 gave no feedback (...)`).
+zxArt's switch is `zxnu_browse.ZXART_COMMENTS_REQUEST` (`True`): set it
+`False` and no such request leaves the PC.
+
+**Statuses.** `200`, also for an entry with no feedback; `400` a missing
+or bad `t`, `i`, `from`, `n` or `w`, and an `i` past the result's last
+entry; `401` the bearer token; `410` the result is gone; `501` no
+catalogue service.
+
+**The body** is `application/octet-stream` with an exact `Content-Length`:
+a 16-byte header, then `count` lines of 46 bytes (1120 bytes at most).
+Numbers of two bytes have the low byte first.
+
+| Bytes | Content |
+|---|---|
+| 0..1 | `0x55 0x42` ("UB") |
+| 2 | format version: 1 |
+| 3 | state: 0 the lines follow, 1 pending (the PC is still asking: no line follows, ask again) |
+| 4 | `count`: the lines in this answer, 0 to 24 |
+| 5 | the length of a line's record: 46 |
+| 6..7 | `total`: the lines in all (2000 at most) |
+| 8..9 | `from`: the number of this answer's first line |
+| 10..11 | `t` |
+| 12..13 | `i` |
+| 14 | the reviews or comments in all, capped at 255 |
+| 15 | zero |
+
+One line, 46 bytes:
+
+| Bytes | Content |
+|---|---|
+| 0 | the ink of the line, an RRRGGGBB colour: `0xFC` yellow for a review's head line, `0xFF` white for its text, `0x1F` cyan for a comment's head line |
+| 1..44 | the text: 44 bytes, characters 32 to 126 only, folded as the description lines are (the copyright sign spelled `(c)`), NUL-filled |
+| 45 | zero |
+
+**How the lines are made**, for each review or comment, the newest first:
+
+* a **head line**: the author, then for a review as many `*` as stars out
+  of five (GetIt's score is out of ten: halved and rounded as the property
+  lines' rating is), the score as GetIt writes it (`9/10`) and the date as
+  the source writes it - `SpeccyRay  ***** 9/10  4 Dec 2026`. A comment's
+  head line is the author and the date, `ref  07.12.2026 18:14`; a comment
+  zxArt holds with no author is its date alone. A line that would pass 44
+  characters gives up the end of the AUTHOR's name, which then ends with
+  `..`; never the score, never the date;
+* the **text**, wrapped at a space to 44 columns (a word longer than a
+  line is split), its own line breaks kept and a run of blank lines kept
+  as one empty line. A long text is not cut;
+* one **empty line** (ink white, no text) after each review or comment but
+  the last.
+
+The whole is capped at 2000 lines. zxArt's comments are listed newest
+first by their own numbers, which zxArt gives out as they are written; a
+reply is a comment like any other, in its place by its date.
+
+GetIT-II (GetIt id `e1a936`), with reviews of this kind:
+
+```
+SpeccyRay  ***** 9/10  4 Dec 2026
+A big step up from the first GetIt, and that
+one was good. It's part of my Next toolkit
+now.
+
+uniforix  ***** 10/10  19 Nov 2026
+Day two with a Next and this was the first
+thing I installed.
+```
+
+**The JSON form** (`&json=1`) has the reviews or comments whole, in the
+same order, with the sources' own text, and not the lines (`from` and `n`
+do not apply):
+
+```
+{"ok": true, "t": 4660, "i": 0, "state": "complete", "count": 2,
+ "feedback": [
+  {"author": "SpeccyRay", "date": "4 Dec 2026", "score": "9/10", "stars": 5,
+   "text": "A big step up from the first GetIt, ..."},
+  {"author": "uniforix", "date": "19 Nov 2026", "score": "10/10", "stars": 5,
+   "text": "Day two with a Next ..."}]}
+```
+`count` is the number of reviews or comments. `state` is `pending` while
+the source is asked (`count` 0, an empty list). A comment has `null` for
+`score` and `stars`.
 
 ### `GET /u/update?f=n2n&v=1.21.0` — a newer build of the program that asks (9.7.85)
 

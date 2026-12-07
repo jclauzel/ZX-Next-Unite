@@ -283,6 +283,13 @@ class FakeHost:
                 "entries": [{"i": 0, "source": "getit", "id": "570b3c",
                              "title": "Knight Lore Next"}]}
 
+    def browser_feedback(self, t, i):
+        self.calls.append(("browser_feedback", t, i))
+        return {"ok": True, "t": t, "i": i, "state": "complete", "count": 1,
+                "feedback": [{"author": "SpeccyRay", "date": "4 Dec 2026", "score": "9/10",
+                              "stars": 5, "text": "A big step up."}],
+                "text": "SpeccyRay  ***** 9/10  4 Dec 2026\nA big step up."}
+
     # ---- the Next
     def next_sessions(self):
         return self.roster
@@ -1059,6 +1066,29 @@ def test_tools():
         is_err, text, _ = result_of(call(srv, "nextsync_browser_list",
                                          {"source": "zxart", "kind": "music"}))
         check("nextsync_browser_list: an unknown kind is refused", is_err, text)
+        # An entry's feedback (9.7.86): the bridge's /u/feedback, as a tool.
+        is_err, _, s = result_of(call(srv, "nextsync_browser_feedback", {"t": 4660, "i": 3}))
+        check("nextsync_browser_feedback: the entry's reviews, and the lines a Next prints",
+              not is_err and host.calls[-1] == ("browser_feedback", 4660, 3) and s["count"] == 1
+              and s["feedback"][0]["author"] == "SpeccyRay"
+              and s["text"].split("\n")[0] == "SpeccyRay  ***** 9/10  4 Dec 2026", s)
+        for bad in ({}, {"t": 4660}, {"i": 0}, {"t": 0, "i": 0}, {"t": 65536, "i": 0},
+                    {"t": 4660, "i": -1}, {"t": "x", "i": 0}):
+            before = len(host.calls)
+            is_err, text, _ = result_of(call(srv, "nextsync_browser_feedback", bad))
+            check(f"nextsync_browser_feedback: {bad} is refused, the host not asked",
+                  is_err and len(host.calls) == before, text[:120])
+        check("...the browser's route list names /u/feedback",
+              any(r.startswith("GET /u/feedback") for r in result_of(
+                  call(srv, "nextsync_browser_info"))[2]["routes"]))
+        with open(os.path.join(REPO, "zxnu_mcp_ops.py"), encoding="utf-8") as f:
+            ops_src = f.read()
+        check("the app's host answers it from the catalogue service, as it answers the list",
+              "def browser_feedback(self, t, i):" in ops_src
+              and "svc.feedback_json(svc.feedback(t, i))" in ops_src
+              and "svc.feedback_text(t, i, hold=0)" in ops_src
+              and all(f"def {name}(" in browse_src for name in ("feedback", "feedback_json",
+                                                                 "feedback_text")))
         is_err, _, s = result_of(call(srv, "image_unload"))
         check("image_unload", not is_err and host.image == "")
 
