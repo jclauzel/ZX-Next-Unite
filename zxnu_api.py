@@ -1517,8 +1517,9 @@ def zxart_parse_prod_list(response: dict) -> tuple:
 
 
 
-def _zxart_title_at(offset: int) -> str:
-    """Return the lowercase title at ``offset`` within the title-asc ordering.
+def _zxart_title_at(offset: int, export: str = "zxProd") -> str:
+    """Return the lowercase title at ``offset`` within the title-asc ordering
+    of ``export`` (zxProd, the productions, or zxPicture, the pictures).
 
     Uses a ``limit:1`` probe which is reliable at any depth in the catalog
     (unlike larger windows which can hit HTTP 500 on some offsets).
@@ -1526,11 +1527,11 @@ def _zxart_title_at(offset: int) -> str:
     """
     try:
         resp = zxart_fetch_json(
-            f"/export:zxProd/language:{_zxart_lang()}/start:{offset}/limit:1"
+            f"/export:{export}/language:{_zxart_lang()}/start:{offset}/limit:1"
             f"/order:title,asc",
             timeout=15,
         )
-        prods = (resp.get("responseData") or {}).get("zxProd", [])
+        prods = (resp.get("responseData") or {}).get(export, [])
         if isinstance(prods, list) and prods:
             return str(prods[0].get("title") or "").lower()
     except Exception as exc:
@@ -1539,8 +1540,12 @@ def _zxart_title_at(offset: int) -> str:
 
 
 def zxart_prefix_search(query: str, progress_cb=None,
-                        window: int = 200, max_results: int = 200) -> tuple:
-    """Find zxART productions whose title *starts with* ``query``.
+                        window: int = 200, max_results: int = 200,
+                        export: str = "zxProd") -> tuple:
+    """Find zxART productions whose title *starts with* ``query`` - or, with
+    ``export="zxPicture"``, the pictures whose title does (the same walk
+    over the pictures' own title order; their entries are
+    zxart_parse_picture_list's).
 
     Strategy:
       1. Probe the total catalog size via the sentinel.
@@ -1567,10 +1572,13 @@ def zxart_prefix_search(query: str, progress_cb=None,
 
     _notify(f"Searching zxART for titles starting with '{query}'…")
 
+    pictures = export == "zxPicture"
+    parse = zxart_parse_picture_list if pictures else zxart_parse_prod_list
+
     # 1. catalog size — cheap single-item probe
     try:
         resp0 = zxart_fetch_json(
-            f"/export:zxProd/language:{_zxart_lang()}/start:0/limit:1/order:date,desc",
+            f"/export:{export}/language:{_zxart_lang()}/start:0/limit:1/order:date,desc",
             timeout=10,
         )
         total = int(resp0.get("totalAmount") or 0)
@@ -1583,7 +1591,8 @@ def zxart_prefix_search(query: str, progress_cb=None,
     lo, hi = 0, total
     while lo < hi:
         mid = (lo + hi) // 2
-        title = _zxart_title_at(mid)
+        title = (_zxart_title_at(mid, export) if pictures
+                 else _zxart_title_at(mid))
         if not title:
             # treat unknown as "past the query" so we shrink to the lower half
             hi = mid
@@ -1597,12 +1606,12 @@ def zxart_prefix_search(query: str, progress_cb=None,
 
     # 3. fetch a window and filter client-side
     path = (
-        f"/export:zxProd/language:{_zxart_lang()}/start:{start}/limit:{window}"
+        f"/export:{export}/language:{_zxart_lang()}/start:{start}/limit:{window}"
         f"/order:title,asc"
     )
     try:
         resp = zxart_fetch_json(path, timeout=30)
-        entries, _ = zxart_parse_prod_list(resp)
+        entries, _ = parse(resp)
     except Exception as exc:
         # If the window straddles a known bad offset, shrink it.
         logging.warning("zxart_prefix_search window fetch failed: %s — retrying smaller", exc)
@@ -1610,11 +1619,11 @@ def zxart_prefix_search(query: str, progress_cb=None,
         for sub_off in range(start, start + window, 25):
             try:
                 resp = zxart_fetch_json(
-                    f"/export:zxProd/language:{_zxart_lang()}/start:{sub_off}/limit:25"
+                    f"/export:{export}/language:{_zxart_lang()}/start:{sub_off}/limit:25"
                     f"/order:title,asc",
                     timeout=20,
                 )
-                sub, _ = zxart_parse_prod_list(resp)
+                sub, _ = parse(resp)
                 entries.extend(sub)
             except Exception as sub_exc:
                 logging.warning("zxart_prefix_search sub-window %d failed: %s", sub_off, sub_exc)
@@ -1632,8 +1641,9 @@ def zxart_prefix_search(query: str, progress_cb=None,
             # past the prefix range — done
             break
 
-    for e in matched:
-        e["_kind"] = "zxart_prod"
+    if not pictures:                    # a picture keeps its parser's kind
+        for e in matched:
+            e["_kind"] = "zxart_prod"
     _notify("")
     return matched[:max_results], len(matched)
 

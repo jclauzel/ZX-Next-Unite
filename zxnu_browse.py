@@ -91,6 +91,10 @@ SOURCE_LABELS = {"getit": "GetIt", "zxdb": "ZXDB", "zxart": "zxArt",
                  "itchio": "itch.io"}
 MODES = ("latest", "random", "search")
 MAX_QUERY_CHARS = 64
+#: zxArt's three lists, the views of the ZXArt.ee tab's combo, as /u/list's
+#: k= numbers them (9.7.85) and as the JSON form names them. Only a result
+#: asked of zxArt alone has a kind other than 0.
+ZXART_KINDS = ("productions", "letter", "pictures")
 
 # ---- the compact list (see HTTP_BRIDGE.md) ---------------------------------
 LIST_MAGIC = b"UL"
@@ -340,7 +344,10 @@ def entry_props(entry, detail, size=""):
       GetIt id, Date, then the category and the version the list and the
       record give, and last the rating with its votes.
     * ZXDB: Author, Publisher, Genre, Year, Machine, Language.
-    * zxArt: Author, Genre, Year, and the rating with its votes.
+    * zxArt: Author, Genre, Year, and the rating with its votes; one of its
+      pictures: Author, Type (its format), Year, Party and Place when its
+      record has them, Views, Tags, and its rating (zxArt counts no votes
+      for a picture).
     * itch.io (the account's library): Author, Type.
     * the program's own update: Version, For, Size.
 
@@ -365,9 +372,10 @@ def entry_props(entry, detail, size=""):
                  rating_prop(facts.get("score"), 10, facts.get("votes"))]
     else:
         rating = entry.get("rating")
+        picture = bool(entry.get("picture"))    # one of zxArt's pictures
         found = [_prop("Author", detail.get("author")),
                  _prop("Publisher", facts.get("publisher")),
-                 _prop("Type" if source == "itchio" else "Genre",
+                 _prop("Type" if source == "itchio" or picture else "Genre",
                        detail.get("category")),
                  _prop("Size", detail.get("size")),
                  _prop("Year" if source in ("zxdb", "zxart") else "Date",
@@ -375,6 +383,11 @@ def entry_props(entry, detail, size=""):
                  _prop("Version", detail.get("version")),
                  _prop("Machine", facts.get("machine")),
                  _prop("Language", facts.get("language")),
+                 _prop("Party", " ".join(str(v) for v in (
+                     facts.get("party"), facts.get("compo")) if v)),
+                 _prop("Place", facts.get("place")),
+                 _prop("Views", facts.get("views")),
+                 _prop("Tags", facts.get("tags")),
                  None if rating is None else rating_prop(
                      rating / 10.0, 5, facts.get("votes"),
                      text=f"{rating / 10.0:.1f}/5")]
@@ -504,6 +517,10 @@ def clean_entry(source, entry):
         out.update(url=str(entry.get("url") or ""),
                    description=str(entry.get("description") or ""),
                    download=bool(entry.get("download")))
+    if source == "zxart" and entry.get("picture"):
+        # One of zxArt's pictures (ZxartSource.pictures), not a production:
+        # its detail and its download are asked another way.
+        out.update(picture=True, original=str(entry.get("original") or ""))
     return out
 
 
@@ -639,6 +656,83 @@ class ZxartSource:
         entries = self._page((random.randint(1, pages) - 1) * size)[0]
         random.shuffle(entries)
         return [self._plain(e) for e in entries]
+
+    # ---- the tab's two other views (9.7.85: /u/list's k=) -------------
+    # The ZXArt.ee tab's combo has three: Productions (everything above),
+    # By letter and Pictures. A Next whose one source is zxArt switches
+    # between them; listing() is what a result of kind 1 or 2 is asked.
+
+    LETTERS = "abcdefghijklmnopqrstuvwxyz"
+
+    def letter(self, mode, query):
+        """By letter: the productions whose title STARTS WITH the text - a
+        letter, or more - in the order of their titles. Latest (no text
+        yet) is the letter 'a', Random a letter drawn at random.
+
+        Not the tab's own request: its 'filter:title~<letter>' is ignored
+        by zxArt today (2026-12: every letter answers the whole catalogue
+        from '!' on, totalAmount unchanged), so this walks the title order
+        the way the tab's own SEARCH does (zxart_prefix_search), which is
+        the list a letter stands for."""
+        if mode == "search":
+            text = query
+        elif mode == "random":
+            text = random.choice(self.LETTERS)
+        else:
+            text = "a"
+        return [self._plain(e) for e in api.zxart_prefix_search(text)[0]]
+
+    @staticmethod
+    def _picture(e):
+        """A picture of zxArt's (its graphics) as an entry. It has its
+        picture's address from the start; its authors are numbers here
+        (the detail has their names). 'picture' marks it for the detail
+        and the download, 'original' is the file as its author made it
+        (.scr and the like)."""
+        src = e.get("_source") or {}
+        url = src.get("imageUrl") or src.get("originalUrl") or None
+        return {"id": e.get("id"), "title": e.get("title"), "author": "",
+                "category": src.get("type"), "year": e.get("year"),
+                "rating": _rating(src.get("rating")),
+                "picture_url": url, "has_picture": bool(url),
+                "picture": True, "original": src.get("originalUrl") or ""}
+
+    @staticmethod
+    def _picture_page(offset=0):
+        path = (f"/export:zxPicture/language:{cfg._zxart_lang()}"
+                f"/start:{offset}/limit:{cfg.ZXART_PAGE_SIZE}/order:date,desc")
+        return api.zxart_parse_picture_list(api.zxart_fetch_json(path))
+
+    def pictures(self, mode, query):
+        """Pictures, as the tab's Pictures view lists them: Latest is the
+        newest (zxart_run_search with no text), Random a page drawn at
+        random and shuffled (zxart_on_random). Search is the pictures
+        whose title starts with the text, by the walk over the title order
+        the productions' search uses: the tab's own picture search asks
+        'filter:title~<text>', which zxArt ignores today (it answers the
+        whole list), and a list that ignores what was typed is no
+        search."""
+        if mode == "search":
+            found = api.zxart_prefix_search(query, export="zxPicture")[0]
+        elif mode == "random":
+            _first, total = self._picture_page()
+            size = cfg.ZXART_PAGE_SIZE
+            pages = max(1, (max(1, int(total or 1)) + size - 1) // size)
+            found = self._picture_page(
+                (random.randint(1, pages) - 1) * size)[0]
+            random.shuffle(found)
+        else:
+            found = self._picture_page()[0]
+        return [self._picture(e) for e in found]
+
+    def listing(self, kind, mode, query):
+        """The list of `kind` (ZXART_KINDS: 1 by letter, 2 pictures) for a
+        question; kind 0 is latest(), random() and search()."""
+        if kind == 1:
+            return self.letter(mode, query)
+        if kind == 2:
+            return self.pictures(mode, query)
+        raise ValueError(f"zxArt has no list of kind {kind}")
 
 
 # ---------------------------------------------------------------------------
@@ -1128,6 +1222,54 @@ def _zxart_detail(entry, timeout):
             "facts": {"votes": prod.get("votesAmount")}}
 
 
+def _zxart_picture_detail(entry, timeout):
+    """zxArt's record of one of its pictures, the way its tab loads one
+    (zxnu_zxart_pane.py: _zxart_load_picture): the picture, and the names
+    of its authors, which the record carries as numbers. Only the first
+    request must answer. Its one picture is the picture itself."""
+    pid = urllib.parse.quote(str(entry.get("id") or ""))
+    found = (api.zxart_fetch_json(
+        f"/export:zxPicture/language:{cfg._zxart_lang()}"
+        f"/filter:zxPictureId={pid}",
+        timeout=timeout).get("responseData") or {}).get("zxPicture") or []
+    pic = found[0] if found and isinstance(found[0], dict) else {}
+    ids = pic.get("authorIds") or []
+    ids = ids if isinstance(ids, (list, tuple)) else []
+    names = {}
+    try:
+        rows = (api.zxart_fetch_json(
+            f"/export:author/filter:zxPictureId={pid}/limit:200/",
+            timeout=timeout).get("responseData") or {}).get("author") or []
+        names = {int(a["id"]): str(a.get("title") or "")
+                 for a in rows if isinstance(a, dict) and a.get("id")}
+    except Exception:                   # noqa: BLE001 - one by one, below
+        pass
+    authors = []
+    for one in ids:
+        try:
+            key = int(one)
+        except (TypeError, ValueError):
+            continue
+        authors.append(names.get(key) or api._zxart_resolve_author_name(key))
+    if not ids:
+        authors = list(names.values())
+    tags = pic.get("tags") or []
+    url = pic.get("imageUrl") or entry.get("picture_url")
+    return {"title": pic.get("title"),
+            "author": ", ".join(str(n) for n in authors if n),
+            "category": pic.get("type"), "date": pic.get("year"),
+            "description": pic.get("description"),
+            "pictures": [url] if url else [],
+            # zxArt gives a picture no vote count; its party and place are
+            # sent when its record has them.
+            "facts": {"views": pic.get("views"),
+                      "tags": ", ".join(str(t) for t in tags)
+                      if isinstance(tags, (list, tuple)) else "",
+                      "party": pic.get("partyName") or pic.get("party"),
+                      "place": pic.get("partyPlace"),
+                      "compo": pic.get("compo")}}
+
+
 def _getit_rating(entry_id, timeout=RATING_REQUEST_TIMEOUT):
     """GetIt's rating of an entry, as GetIt-II shows it: GET /nx/<id>/r/
     answers 'score:votes' ('9.9:10': 9.9 out of ten, from ten votes).
@@ -1199,6 +1341,8 @@ def fetch_detail(entry, timeout=DETAIL_REQUEST_TIMEOUT):
                           "machine": d.get("machine"),
                           "language": d.get("language")}}
     if source == "zxart":
+        if entry.get("picture"):        # one of its pictures, not a production
+            return _zxart_picture_detail(entry, timeout)
         return _zxart_detail(entry, timeout)
     return {}
 
@@ -1460,6 +1604,15 @@ def fetch_download(entry, root, progress=None,
             detail = _zxdb_entry(entry_id, DETAIL_REQUEST_TIMEOUT)
             wanted, get = detail.get("downloads") or [], api.zxdb_fetch_bytes
             title = detail.get("title") or entry.get("title")
+        elif entry.get("picture"):
+            # One of zxArt's pictures: the file as its author made it (.scr
+            # and the like), the tab's "original" download. Its address
+            # ends '.../filename:<name>': the name is what follows.
+            original = str(entry.get("original") or "")
+            name = urllib.parse.unquote(urllib.parse.urlparse(
+                original).path.rsplit("/", 1)[-1]).split("filename:")[-1]
+            wanted = [{"url": original, "filename": name}] if original else []
+            title, get = entry.get("title"), api.zxart_fetch_bytes
         else:
             releases = (api.zxart_fetch_json(
                 "/action:filter/export:zxRelease/filter:zxProdId="
@@ -1510,12 +1663,13 @@ def fetch_download(entry, root, progress=None,
 class _Result:
     """One Latest, Random or Search: what each source said so far."""
 
-    def __init__(self, token, mode, query, names, now, src=""):
+    def __init__(self, token, mode, query, names, now, src="", kind=0):
         self.token = token
         self.mode = mode
         self.query = query
         self.src = src             # "" = every source, else the one asked
-        self.key = (mode, query.lower())
+        self.kind = kind           # ZXART_KINDS: 0 unless zxArt alone asked
+        self.key = (mode, query.lower()) + ((kind,) if kind else ())
         self.created = now
         self.last_used = now
         self.state = {name: "pending" for name in names}
@@ -1723,11 +1877,12 @@ class BrowseService:
                 pass
         return names
 
-    def _start(self, mode, query, now, names, src=""):
+    def _start(self, mode, query, now, names, src="", kind=0):
         while len(self._results) >= self.MAX_RESULTS:
             oldest = min(self._results.values(), key=lambda r: r.last_used)
             del self._results[oldest.token]
-        result = _Result(self._new_token(), mode, query, names, now, src)
+        result = _Result(self._new_token(), mode, query, names, now, src,
+                         kind)
         self._results[result.token] = result
         for name in names:
             threading.Thread(
@@ -1739,7 +1894,14 @@ class BrowseService:
     def _work(self, result, name, source, mode, query):
         entries, error = None, ""
         try:
-            if hasattr(source, mode):
+            if result.kind:
+                # Another of the source's lists (zxArt's By letter, its
+                # Pictures): its listing(kind, mode, q) answers it.
+                listing = getattr(source, "listing", None)
+                if listing is None:
+                    raise RuntimeError("this source has one list only")
+                raw = listing(result.kind, mode, query)
+            elif hasattr(source, mode):
                 fn = getattr(source, mode)
                 raw = fn(query) if mode == "search" else fn()
             else:
@@ -1789,14 +1951,23 @@ class BrowseService:
                  if n not in result.told}
         result.told.update(fresh)
         return {"t": result.token, "mode": result.mode, "q": result.query,
-                "src": result.src,
+                "src": result.src, "kind": result.kind,
                 "state": "complete" if result.complete else "pending",
                 "sources": dict(result.state), "errors": dict(result.errors),
                 "new_errors": fresh, "entries": list(result.entries)}
 
     # ---- the one question ---------------------------------------------
-    def query(self, mode, q="", t=None, hold=None, src=""):
+    def query(self, mode, q="", t=None, hold=None, src="", kind=0):
         """Start a result, or read one again by its token `t`.
+
+        `kind` (9.7.85, the route's k=) is for a NEW question put to zxArt
+        alone (`src='zxart'`): 0 its productions, as ever; 1 By letter, the
+        productions whose title starts with `q` - one character is enough
+        there, Latest is the letter 'a' and Random a letter drawn at
+        random; 2 its Pictures, Latest, Random and Search as the tab's
+        Pictures view has them (see ZxartSource). With any other `src`, or
+        none, it is ignored. The snapshot's 'kind' says it back, as does
+        byte 15 of every page of the result. 400 for a kind that is none.
 
         `src` (9.7.82) puts a NEW question to one source alone: 'getit',
         'zxdb', 'zxart' or 'itchio'; '' (or 'all', 'unite') is every source
@@ -1822,6 +1993,14 @@ class BrowseService:
         src = str(src or "").strip().lower()
         if src in ("all", "unite"):
             src = ""
+        try:
+            kind = int(kind or 0)
+        except (TypeError, ValueError):
+            kind = -1
+        if not 0 <= kind < len(ZXART_KINDS):
+            raise BrowseError(400, "bad k (want 0, 1 or 2)")
+        if src != "zxart":
+            kind = 0                    # zxArt's alone: ignored elsewhere
         if t is None or mode:
             if mode not in MODES:
                 raise BrowseError(400, f"bad mode '{mode}' (want latest, "
@@ -1849,19 +2028,24 @@ class BrowseService:
                 if result is None:
                     raise BrowseError(410, "result expired")
             else:
+                # By letter takes one character: a letter is its question.
+                least = 1 if kind == 1 else cfg.SEARCH_MIN_CHARS
                 if mode != "search":
                     query = ""
-                elif len(query) < cfg.SEARCH_MIN_CHARS:
+                elif len(query) < least:
                     raise BrowseError(400, "a search needs "
-                                      f"{cfg.SEARCH_MIN_CHARS} characters at least")
+                                      f"{least} character{'s' * (least > 1)} "
+                                      "at least")
                 elif len(query) > MAX_QUERY_CHARS:
                     raise BrowseError(400, "a search takes "
                                       f"{MAX_QUERY_CHARS} characters at most")
                 names = [src] if src else self._taking_part(mode)
                 result = None if mode == "random" else self._joinable(
-                    (mode, query.lower()), started, names)
+                    (mode, query.lower()) + ((kind,) if kind else ()),
+                    started, names)
                 if result is None:
-                    result = self._start(mode, query, started, names, src)
+                    result = self._start(mode, query, started, names, src,
+                                         kind)
             result.last_used = started
             first = self.HOLD_FIRST if hold is None else min(
                 self.HOLD_FIRST, max(0.0, float(hold)))
@@ -1886,7 +2070,9 @@ class BrowseService:
                 # the answer whatever `mode` and `src` say, and the `src`
                 # that was asked is said back - a Next shows a list under
                 # the source it asked, and refuses one that names another.
+                # So is the kind of zxArt's list it asked for (byte 15).
                 snap["src"] = src if src in SOURCE_CODES else ""
+                snap["kind"] = kind
             return snap
 
     def _joinable(self, key, now, names):
@@ -2062,7 +2248,7 @@ class BrowseService:
         source's own, not folded."""
         first, rows, pages, total = self._slice(snap, page, n)
         offers = self._offers(rows)
-        return {
+        out = {
             "ok": True, "state": snap["state"], "t": snap["t"],
             "src": snap.get("src") or "",
             "page": int(page), "pages": pages, "total": total,
@@ -2075,6 +2261,10 @@ class BrowseService:
                 "picture": e["has_picture"],
                 "download": offers[k],
             } for k, e in enumerate(rows)]}
+        if out["src"] == "zxart":
+            # Which of zxArt's three lists this is, as a word (9.7.85).
+            out["kind"] = ZXART_KINDS[snap.get("kind") or 0]
+        return out
 
     def page_bytes(self, snap, page=1, n=MAX_PAGE_ENTRIES):
         """The page as the compact body: a 16-byte header, then one 96-byte
@@ -2095,10 +2285,14 @@ class BrowseService:
         # code + 1, or 0 for every source. A Next that asked for one reads
         # it back: a bridge older than `src=` ignores the parameter and
         # answers with every source, and sends a 0 here.
+        # Byte 15 (9.7.85): which of zxArt's lists the result is (k=: 0 its
+        # productions, 1 By letter, 2 Pictures), on every page of it. It
+        # was always 0: a Next that asked for a kind reads it back, and
+        # refuses the list of a bridge too old to know k=.
         alone = snap.get("src") or ""
         out += bytes((bits("pending"), RECORD_LEN,
                       SOURCE_CODES[alone] + 1 if alone in SOURCE_CODES else 0,
-                      0))
+                      (snap.get("kind") or 0) if alone == "zxart" else 0))
         for e, offered in zip(rows, self._offers(rows)):
             flags = ((FLAG_PICTURE if e["has_picture"] else 0)
                      | (FLAG_DOWNLOAD if offered else 0)

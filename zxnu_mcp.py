@@ -1673,7 +1673,8 @@ def build_mcp_tools(host):
             },
             "routes": [
                 "GET /u/hello - OK unite-browser <protocol> <version>",
-                "GET /u/list?mode=latest|random|search&q=&page=&n=12&src= - a page of entries",
+                "GET /u/list?mode=latest|random|search&q=&page=&n=12&src= - a page of entries "
+                "(with src=zxart, &k=1 is its By letter list and &k=2 its Pictures)",
                 "GET /u/sheet?t=&page= - that page's pictures, made for the Next's screen",
                 "GET /u/item?t=&i= - one entry, as the detail view shows it "
                 "(&p=1: with its property lines - Author, File, Downloads, Rating...)",

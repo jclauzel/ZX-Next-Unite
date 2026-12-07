@@ -39,7 +39,7 @@ from zxnu_http_bridge import BRIDGE_TOKEN_HEADER, NextSyncHttpBridge   # noqa: E
 from zxnu_nextpic import RESERVED, decode_sheet                    # noqa: E402
 
 P_MAIN, P_NOSVC, P_TOKEN, P_SLOW, P_LIMIT, P_VERBOSE, P_PAD, P_SRC = range(18200, 18208)
-P_PROPS, P_UPDATE, P_UPDATE_TOKEN, P_UPDATE_NOSVC = range(18208, 18212)
+P_PROPS, P_UPDATE, P_UPDATE_TOKEN, P_UPDATE_NOSVC, P_KIND = range(18208, 18213)
 VERSION = zxnu_config.ZX_NEXT_UNITE_VERSION
 LEVEL = [round(v * 255 / 7) for v in range(8)]
 
@@ -3981,6 +3981,236 @@ def phase_update_source():
           == ["@zxnextremote-httpbridge.nex"], files)
 
 
+class FakeZxart:
+    """zxArt's API as zxnu_api.zxart_fetch_json asks it, from canned lists:
+    `prods` and `pics` in the order of their dates, newest first (what
+    'order:date,desc' answers); 'order:title,asc' answers them by title;
+    'filter:zxProdId=' / 'zxPictureId=' one of them; 'export:author' the
+    `authors`. 'filter:title~...' is IGNORED, as zxArt ignores it today.
+    `asked` lists the paths."""
+
+    def __init__(self, prods, pics, authors):
+        self.prods, self.pics, self.authors, self.asked = prods, pics, authors, []
+
+    def __call__(self, path, **_kw):
+        self.asked.append(path)
+        parts = dict(p.split(":", 1) for p in path.strip("/").split("/") if ":" in p)
+        export, filt = parts.get("export"), parts.get("filter", "")
+        if export == "author":
+            return {"responseData": {"author": [dict(a) for a in self.authors]}}
+        rows = {"zxProd": self.prods, "zxPicture": self.pics}.get(export)
+        if rows is None:
+            return {"responseData": {}}
+        if filt.startswith(("zxProdId=", "zxPictureId=")):
+            rows = [r for r in rows if r["id"] == filt.split("=", 1)[1]]
+            return {"totalAmount": len(rows), "responseData": {export: [dict(r) for r in rows]}}
+        if parts.get("order") == "title,asc":
+            rows = sorted(rows, key=lambda r: r["title"].lower())
+        start, limit = int(parts.get("start", 0)), int(parts.get("limit", 20))
+        return {"totalAmount": len(rows),
+                "responseData": {export: [dict(r) for r in rows[start:start + limit]]}}
+
+
+def phase_kind():
+    print("=== k=: zxArt's three lists (productions, By letter, Pictures) for the Next's T key ===")
+    prods = [{"id": str(1000 + i), "title": title, "year": 2026 - i, "votes": 3.9,
+              "imagesUrls": [f"https://zxart.ee/image/id:{1000 + i}/filename:shot.webp"]}
+             for i, title in enumerate(("Zebra", "Banana boat", "Amber", "Santa run", "Alpha",
+                                        "apple pie", "Beta", "Sand castle", "Aardvark", "Bz"))]
+    pics = [{"id": str(2000 + i), "title": title, "year": "1994", "rating": "4.25",
+             "type": "standard", "views": "244", "authorIds": [5001, 5002],
+             "tags": ["Cat", "Mockup"], "description": "A picture.",
+             "imageUrl": f"https://zxart.ee/zximages/id={2000 + i};border=0;zoom=1",
+             "originalUrl": f"https://zxart.ee/file/id:{2000 + i}/filename:Artist_-_Pic{i}_(1994).scr"}
+            for i, title in enumerate(("Combat Lynx", "ZX Format V", "Cat nap", "Catalogue",
+                                       "Dog", "castle"))]
+    fake = FakeZxart(prods, pics, [{"id": 5001, "title": "First Artist"},
+                                   {"id": 5002, "title": "Second Artist"}])
+    fetched = []
+
+    def fetch_bytes(url, timeout=30):
+        fetched.append(url)
+        return b"the original .scr of " + url.rsplit(":", 1)[-1].encode()
+
+    folder = os.path.join(new_root(), "pkg")
+    os.makedirs(folder)
+    with open(os.path.join(folder, "zxnextremote-n2n.nex"), "wb") as f:
+        f.write(b"a .nex")
+    saved = (zxnu_api.zxart_fetch_json, zxnu_api.zxart_fetch_bytes,
+             zxnu_browse.ZxartSource.LETTERS,
+             zxnu_config.ZX_NEXT_UNITE_ZXART_ENABLE_DOWNLOAD_BUTTONS)
+    zxnu_api.zxart_fetch_json, zxnu_api.zxart_fetch_bytes = fake, fetch_bytes
+    service = BrowseService(
+        sources={"getit": FakeSource(getit_entries()[:2]), "zxart": zxnu_browse.ZxartSource()},
+        first_token=0x2000, pictures=FakePictures(), details=REAL_FETCH_DETAIL,
+        downloads=REAL_FETCH_DOWNLOAD, downloads_root=new_root(),
+        update_source=UpdateFolder(folder, {"n2n": "1.22.0"}))
+    bridge = start(P_KIND, service)
+    try:
+        def lst(query):
+            return http(P_KIND, "/u/list?" + query)
+
+        def titles(body):
+            return [r[4:52].rstrip(b"\0").decode() for r in records_of(body)]
+
+        # ---- absent k, and k=0: zxArt's productions, as they always were ----
+        st, plain, _ = lst("mode=latest&src=zxart")
+        check("absent k: zxArt's productions, newest first; byte 14 names zxArt, byte 15 is 0",
+              st == 200 and plain[14] == 3 and plain[15] == 0
+              and titles(plain) == [p["title"] for p in prods], (plain[:16].hex(), titles(plain)))
+        st, same, _ = lst("mode=latest&src=zxart&k=0")
+        check("k=0 is the same answer, byte for byte", st == 200 and same == plain)
+        j = json.loads(lst("mode=latest&src=zxart&json=1")[1])
+        check("its JSON twin says the kind as a word: productions", j.get("kind") == "productions", j)
+
+        # ---- k=1: By letter ----
+        st, body, _ = lst("mode=latest&src=zxart&k=1")
+        t1 = int.from_bytes(body[10:12], "little")
+        check("k=1, Latest (no text yet): the letter is 'a' - the productions whose title starts "
+              "with it, in the order of their titles",
+              st == 200 and titles(body) == ["Aardvark", "Alpha", "Amber", "apple pie"],
+              titles(body))
+        check("...byte 15 says the kind back: 1 (and byte 14 zxArt)", body[14] == 3 and body[15] == 1,
+              body[:16].hex())
+        check("...not by the tab's 'filter:title~' request, which zxArt ignores, but by the walk "
+              "over the title order",
+              not any("filter:title~" in p for p in fake.asked)
+              and any("order:title,asc" in p for p in fake.asked), fake.asked[-4:])
+        for extra in ("", "&k=0", "&k=2", "&k=1", "&src=zxart", "&src=getit&k=2"):
+            st, page2, _ = lst(f"t={t1}&page=2&n=3{extra}")
+            if not (st == 200 and page2[15] == 1 and titles(page2) == ["apple pie"]):
+                check(f"a later page asked by its token ({extra or 'no k'}): byte 15 is still 1",
+                      False, (st, page2[:16].hex(), titles(page2)))
+                break
+        else:
+            check("every page of the result says its kind, 1, whatever k the request carries when "
+                  "it is asked again by its token", True)
+        st, body, _ = lst("mode=search&q=b&src=zxart&k=1")
+        check("k=1 takes a q of ONE character: the letter b",
+              st == 200 and body[15] == 1 and titles(body) == ["Banana boat", "Beta", "Bz"],
+              (st, titles(body)))
+        st, body, _ = lst("mode=search&q=sa&src=zxart&k=1")
+        check("...or more: 'sa'", st == 200 and titles(body) == ["Sand castle", "Santa run"],
+              titles(body))
+        st, body, _ = lst("mode=search&q=&src=zxart&k=1")
+        check("...but not none", st == 400 and b"1 character at least" in body, (st, body))
+        for kind in ("", "&k=0", "&k=2"):
+            st, body, _ = lst(f"mode=search&q=b&src=zxart{kind}")
+            check(f"one character is too short for the other searches ({kind or 'no k'}): 400",
+                  st == 400 and b"3 characters at least" in body, (st, body))
+        zxnu_browse.ZxartSource.LETTERS = "z"
+        st, body, _ = lst("mode=random&src=zxart&k=1")
+        check("k=1, Random: a letter drawn at random (here the alphabet is 'z')",
+              st == 200 and body[15] == 1 and titles(body) == ["Zebra"], titles(body))
+        j = json.loads(lst(f"t={t1}&json=1")[1])
+        check("the JSON twin: letter", j.get("kind") == "letter" and j["src"] == "zxart", j)
+
+        # ---- k=2: Pictures ----
+        st, body, _ = lst("mode=latest&src=zxart&k=2")
+        t2 = int.from_bytes(body[10:12], "little")
+        check("k=2, Latest: zxArt's pictures, newest first, as the tab's Pictures view lists them",
+              st == 200 and titles(body) == [p["title"] for p in pics] and body[14] == 3
+              and body[15] == 2, (body[:16].hex(), titles(body)))
+        recs = records_of(body)
+        check("a picture is an entry like any other: zxArt's source byte, a picture, its rating, "
+              "its type and its year",
+              all(r[1] == 2 and r[0] & 0x01 and r[2] == 42 for r in recs)
+              and recs[0][76:86] == field(b"standard", 10)
+              and int.from_bytes(recs[0][94:96], "little") == 1994, recs[0])
+        st, page2, _ = lst(f"t={t2}&page=2&n=4")
+        check("...and its later pages say 2", st == 200 and page2[15] == 2
+              and titles(page2) == ["Dog", "castle"], (page2[:16].hex(), titles(page2)))
+        st, body, _ = lst("mode=search&q=cat&src=zxart&k=2")
+        check("k=2, Search: the pictures whose title starts with the text",
+              st == 200 and body[15] == 2 and titles(body) == ["Cat nap", "Catalogue"], titles(body))
+        st, body, _ = lst("mode=random&src=zxart&k=2")
+        check("k=2, Random: a page of pictures drawn at random",
+              st == 200 and body[15] == 2
+              and sorted(titles(body)) == sorted(p["title"] for p in pics), titles(body))
+        j = json.loads(lst(f"t={t2}&json=1")[1])
+        check("the JSON twin: pictures", j.get("kind") == "pictures"
+              and j["entries"][0]["title"] == "Combat Lynx" and j["entries"][0]["picture"] is True, j)
+
+        # ---- a picture entry, opened ----
+        st, sheet, _ = http(P_KIND, f"/u/sheet?t={t2}&page=1&n=12&w=5")
+        check("/u/sheet: its thumbnail, like any entry's (the picture's own address)",
+              st == 200 and sheet[:2] == b"US" and sheet[3] == 0
+              and any(e.get("picture_url") == pics[0]["imageUrl"]
+                      for e in service._pictures.entries), sheet[:16].hex())
+        st, body, _ = http(P_KIND, f"/u/item?t={t2}&i=0&p=1")
+        check("/u/item: the picture's own record - its authors by name, its text, the picture "
+              "itself as its one picture",
+              st == 200 and body[5] == 2 and body[7] == 1
+              and item_fields(body)[:3] == [field(b"Combat Lynx", 48),
+                                            field(b"First Artist, Second Artist"[:23], 24),
+                                            field(b"standard", 24)]
+              and item_lines(body[:144 + 45 * body[8]]) == [field(b"A picture.", 45)],
+              (body[:16].hex(), item_fields(body)))
+        check("...asked the way the tab loads a picture",
+              any(p.endswith("/filter:zxPictureId=2000") for p in fake.asked)
+              and any("export:author/filter:zxPictureId=2000" in p for p in fake.asked), fake.asked[-3:])
+        check("its property lines: Author, Type, Year, Views, Tags, and its rating (zxArt counts "
+              "no votes for a picture; no party is in its record)",
+              prop_records(body) == [
+                  prop(0xFF, 7, b"Author First Artist,"), prop(0xFF, 0, b"  Second Artist"),
+                  prop(0xFF, 10, b"Type      standard"), prop(0xFF, 10, b"Year      1994"),
+                  prop(0xFF, 10, b"Views     244"), prop(0xFF, 5, b"Tags Cat, Mockup"),
+                  prop(0xFC, 10, b"Rating    **** 4.2/5")],
+              prop_records(body))
+        zxnu_config.ZX_NEXT_UNITE_ZXART_ENABLE_DOWNLOAD_BUTTONS = False
+        check("its download follows the tab's own rule for zxArt: not offered there, a 403 here",
+              http(P_KIND, f"/u/files?t={t2}&i=0")[0] == 403 and fetched == [])
+        zxnu_config.ZX_NEXT_UNITE_ZXART_ENABLE_DOWNLOAD_BUTTONS = True
+        j = json.loads(http(P_KIND, f"/u/files?t={t2}&i=0&json=1")[1])
+        check("...offered there, its manifest is the original file, as its author made it",
+              j["state"] == "ready" and [r["path"] for r in j["records"]]
+              == ["Combat Lynx/Artist_-_Pic0_(1994).scr"] and fetched == [pics[0]["originalUrl"]],
+              (j, fetched))
+        st, body, _ = http(P_KIND, f"/u/file?t={t2}&i=0&f=0")
+        check("...and the file", st == 200 and body == b"the original .scr of Artist_-_Pic0_(1994).scr",
+              (st, body))
+
+        # ---- k elsewhere, and a k that is none ----
+        st, plain, _ = lst("mode=latest&src=getit")
+        for extra in ("&k=1", "&k=2"):
+            st, body, _ = lst(f"mode=latest&src=getit{extra}")
+            check(f"another source{extra}: k is ignored - GetIt's own list, byte 15 0",
+                  st == 200 and body[15] == 0 and body[14] == 1 and body[16:] == plain[16:],
+                  body[:16].hex())
+        st, plain, _ = lst("mode=latest")
+        st, body, _ = lst("mode=latest&k=2")
+        check("no source at all: k is ignored - every source's list, byte 15 0",
+              st == 200 and body[15] == 0 and body[14] == 0 and body[16:] == plain[16:],
+              body[:16].hex())
+        j = json.loads(lst("mode=latest&src=getit&k=2&json=1")[1])
+        check("...and its JSON twin names no kind", "kind" not in j, j)
+        for bad in ("3", "9", "x", "-1", "1.5"):
+            for src in ("&src=zxart", "&src=getit", ""):
+                st, body, _ = lst(f"mode=latest{src}&k={bad}")
+                if not (st == 400 and b"bad k (want 0, 1 or 2)" in body):
+                    check(f"k={bad}{src}: 400", False, (st, body))
+        check("a k that is not 0, 1 or 2 is a 400, whatever the source",
+              lst("mode=latest&src=zxart&k=3")[0] == 400 and lst("mode=latest&k=3")[0] == 400)
+        try:
+            service.query("latest", src="zxart", kind=7)
+            check("query(kind=7) is refused", False)
+        except BrowseError as ex:
+            check("query(kind=7) is refused with 400", ex.http_status == 400, ex)
+
+        # ---- the update's one-entry result says back the kind it is asked under ----
+        tu = int.from_bytes(http(P_KIND, "/u/update?f=n2n&v=1.21.0")[1][3:5], "little")
+        for extra, src_code, kind in (("&src=zxart&k=2", 3, 2), ("&src=zxart&k=1", 3, 1),
+                                      ("&src=zxart", 3, 0), ("&src=getit&k=2", 1, 0), ("", 0, 0)):
+            st, body, _ = lst(f"mode=latest&t={tu}&w=0{extra}")
+            check(f"the update's list asked with '{extra}': bytes 14 and 15 are what was asked",
+                  st == 200 and body[4] == 1 and body[14] == src_code and body[15] == kind,
+                  body[:16].hex())
+    finally:
+        bridge.stop()
+        (zxnu_api.zxart_fetch_json, zxnu_api.zxart_fetch_bytes, zxnu_browse.ZxartSource.LETTERS,
+         zxnu_config.ZX_NEXT_UNITE_ZXART_ENABLE_DOWNLOAD_BUTTONS) = saved
+
+
 def phase_wiring():
     print("=== the app hands the bridge a service ===")
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -4154,6 +4384,7 @@ def main():
     phase_props()
     phase_update()
     phase_update_source()
+    phase_kind()
     phase_connection_limit()
     phase_trace()
     phase_real_sources()

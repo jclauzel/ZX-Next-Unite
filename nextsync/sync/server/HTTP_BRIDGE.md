@@ -716,8 +716,8 @@ shows it on its own screen. They are of another kind than every route above:
 
 `/u/hello`, `/u/list`, `/u/sheet`, `/u/item`, `/u/pic`, `/u/files` and
 `/u/file` are here since 9.7.81; `/u/item`'s `p=1` (an entry's property
-lines) and `/u/update` (a newer build of the ZX Next Remote that asks)
-since 9.7.85. itch.io is among the sources **for a
+lines), `/u/update` (a newer build of the ZX Next Remote that asks) and
+`/u/list`'s `k` (zxArt's By letter and Pictures lists) since 9.7.85. itch.io is among the sources **for a
 search only**, as in the Unite! tab, and it is **your own library** (what
 your account made, bought or put in a collection), never the whole of
 itch.io: see **itch.io** under `/u/list`.
@@ -749,6 +749,7 @@ curl "http://localhost/u/list?mode=search&q=santa&page=2" --output page2.bin
 | `t` | a result token from an earlier answer: read THAT result again |
 | `w` | the longest the request may wait for the sources, 0 to 6 seconds; left out, the limits under **Pending** |
 | `src` | since 9.7.82: ONE source alone for a new question, `getit`, `zxdb`, `zxart` or `itchio`. Left out (or `all`, `unite`): every source, as before. Ignored when `t` is given: a result keeps the sources it was started with |
+| `k` | since 9.7.85, with `src=zxart` only: which of zxArt's three lists, `0` (or left out) its productions, `1` By letter, `2` Pictures. See **zxArt's three lists** below |
 
 **One source alone (`src`, 9.7.82).** The Next's browser walks the sources
 with its **U** key: Unite! (every source), GetIt, ZXDB, zxArt, itch.io.
@@ -770,6 +771,52 @@ curl "http://localhost/u/list?mode=latest&src=itchio&json=1"
   (below), and the JSON form has `"src"`. A bridge older than 9.7.82
   ignores the parameter, answers with every source and leaves that byte 0:
   that is how a Next tells.
+
+**zxArt's three lists (`k`, 9.7.85).** The ZXArt.ee tab has three views of
+zxArt: Productions, By letter and Pictures. Julien: "add support for being
+able to switch between 'production, By letter, Pictures' in the light
+Browser." ZX Next Remote 1.21.0 has a key for it, **T**, while zxArt is its
+one source, and sends one more parameter with `src=zxart`:
+
+```
+curl "http://localhost/u/list?mode=search&q=b&src=zxart&k=1&json=1"
+curl "http://localhost/u/list?mode=latest&src=zxart&k=2&json=1"
+```
+
+| `k` | The list is |
+|---|---|
+| `0`, or left out | zxArt's productions, exactly as before |
+| `1` | **By letter**: the productions whose title starts with the search text, in the order of their titles. `mode=search&q=` takes ONE character or more here (the three-character minimum is the other searches'); `mode=latest` (no text yet) is the letter `a`; `mode=random` a letter drawn at random |
+| `2` | **Pictures**: zxArt's pictures (its graphics). `mode=latest` the newest, `mode=random` a page drawn at random, `mode=search&q=` the pictures whose title starts with the text (three characters at least) |
+
+* **Byte 15 of the compact header says the kind back** (0, 1 or 2) on every
+  page of the result, including the pages asked again by their token `t`,
+  whatever `k` those requests carry. A Next refuses a list whose byte 15 is
+  not the kind it asked: that is how it tells a bridge older than 9.7.85,
+  which ignores `k` and leaves the byte 0. The JSON form of a list asked of
+  zxArt alone says it as a word, `"kind": "productions"`, `"letter"` or
+  `"pictures"`.
+* `k` with any other `src`, or with none, is ignored: the usual list, byte
+  15 zero, no `kind` in the JSON. A `k` that is not 0, 1 or 2 is a `400`
+  (`bad k`), whatever the source.
+* **By letter is not the tab's own request.** The tab asks zxArt for
+  `filter:title~<letter>`, and zxArt ignores that filter today (2026-12:
+  every letter answers the whole catalogue, from `!` on). The bridge finds
+  the first title that starts with the text by walking zxArt's title order,
+  as the tab's own SEARCH does, and lists the run of titles that follow:
+  200 at the most. It takes some seventeen small requests, about ten
+  seconds: the list is pending meanwhile, like any list. The picture search
+  walks the pictures' title order the same way, for the same reason.
+* **A picture is an entry like any other**: zxArt's source byte, its
+  thumbnail in `/u/sheet`, and in `/u/item` its own record (the names of
+  its authors, its text) with the picture itself as its one picture for
+  `/u/pic`. Its property lines (`p=1`) are `Author`, `Type` (its format:
+  `standard`...), `Year`, `Views`, `Tags` and `Rating`; `Party` and `Place`
+  when its record has them. zxArt counts no votes for a picture, so its
+  rating has none. Its download follows the app's rule for zxArt, as a
+  production's does: where the tab offers one, the manifest is ONE file,
+  the original as its author made it (`.scr` and the like); otherwise
+  `/u/files` is a `403` and the picture is to look at.
 
 **Results and tokens.** The first request (no `t`) asks the catalogues and
 makes a *result*; every answer carries its token `t`, a number from 1 to
@@ -844,7 +891,7 @@ Header:
 | 12 | the sources still PENDING, the same bits |
 | 13 | the length of a record: 96 |
 | 14 | since 9.7.82: the one source the result was asked of (`src`), 1 GetIt, 2 ZXDB, 3 zxArt, 4 itch.io; 0 for every source (and always 0 before 9.7.82) |
-| 15 | zero |
+| 15 | since 9.7.85: which of zxArt's lists the result is (`k`), 0 its productions, 1 By letter, 2 Pictures; 0 for any result not asked of zxArt alone (and always 0 before 9.7.85) |
 
 Record:
 
