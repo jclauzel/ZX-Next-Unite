@@ -715,7 +715,9 @@ shows it on its own screen. They are of another kind than every route above:
   `501 ERR this bridge has no catalogue service`.
 
 `/u/hello`, `/u/list`, `/u/sheet`, `/u/item`, `/u/pic`, `/u/files` and
-`/u/file` are here since 9.7.81. itch.io is among the sources **for a
+`/u/file` are here since 9.7.81; `/u/item`'s `p=1` (an entry's property
+lines) and `/u/update` (a newer build of the ZX Next Remote that asks)
+since 9.7.85. itch.io is among the sources **for a
 search only**, as in the Unite! tab, and it is **your own library** (what
 your account made, bought or put in a collection), never the whole of
 itch.io: see **itch.io** under `/u/list`.
@@ -1037,6 +1039,7 @@ has, and its description as lines ready to print on the Next.
 | `t` | the result token of `/u/list`. Required |
 | `i` | the entry's number in the result, from 0 (record `k` of page `p` of 12 is entry `(p - 1) * 12 + k`; the JSON list gives it as `i`). Required |
 | `w` | the longest the request may wait, 0 to 6 seconds; left out, 6. The Next's browser sends `w=0` |
+| `p` | `1` (9.7.85): with the entry's **property lines** after its description, see below. Anything else, or left out: the answer described here, unchanged to the byte |
 
 **Each source is asked for the entry alone**, the way the app's own tabs
 ask when an entry is opened, and that takes a request or more, so the
@@ -1046,9 +1049,9 @@ for as long as the result lives.
 
 | Source | Asked | Gives |
 |---|---|---|
-| GetIt | the entry's own record (`/nx/<id>/f/`) | its description, version and date; one picture |
-| ZXDB | the entry (`/entries/<id>`; the request a sheet's thumbnail makes, made once for both) | its description or, without one, its remarks; the whole genre; every screen and inlay |
-| zxArt | the production, its releases, its authors | its description; the names of its groups and authors, which the list has as numbers; its pictures and those its releases add |
+| GetIt | the entry's own record (`/nx/<id>/f/`), then its rating (`/nx/<id>/r/`, which answers `score:votes`; a rating that does not come is a line left out, never a failure) | its description, version and date; one picture; for the property lines its file's name, its downloads and its rating |
+| ZXDB | the entry (`/entries/<id>`; the request a sheet's thumbnail makes, made once for both) | its description or, without one, its remarks; the whole genre; every screen and inlay; for the property lines its publisher, machine and language |
+| zxArt | the production, its releases, its authors | its description; the names of its groups and authors, which the list has as numbers; its pictures and those its releases add; for the property lines the number of votes its rating is made of |
 | itch.io | nothing: the library's record came whole with the list, so this is never pending for long and cannot fail | its short text as the description; one picture, its cover |
 
 What a source says nothing about stays as the list has it. A source that
@@ -1080,7 +1083,8 @@ Header, 16 bytes:
 | 9 | the length of a description line's record: 45 |
 | 10..11 | `t` |
 | 12..13 | `i` |
-| 14..15 | zero |
+| 14 | the property lines that follow the description, 0 to 8. Zero unless `p=1` was asked (it always was zero before 9.7.85) |
+| 15 | the length of a property line's record: 23. Zero when byte 14 is zero |
 
 Then 128 bytes of text fields, each folded to the ROM font, cut to its
 length less one and NUL-filled like a list record's:
@@ -1115,6 +1119,180 @@ description has no line: 144 bytes.
 `description` is the whole text with its tags dropped; `lines` is what the
 compact form carries. Pending, the fields are the list's own and `lines`
 is empty.
+
+#### `&p=1` — the property lines (9.7.85)
+
+```
+curl "http://localhost/u/item?t=4660&i=0&p=1&json=1"
+curl "http://localhost/u/item?t=4660&i=0&p=1&w=0" --output item0.bin
+```
+
+Julien, with a picture of the GetIt-II client's detail screen (Author
+em00k / File GetIt-II.zip / Size 37KB / Downloads 595 / GetIt id e1a936 /
+Date 05-11-26 / Rating, five stars, 9.9 (10)): "On the GetIt-II app Getit
+shows the right meta information including rating can you please add the
+same?"
+
+With `p=1` the answer is **the same record, then up to eight ready-made
+lines** the Next prints as they come, one a row, right of the picture:
+which facts an entry shows, in which order and under which words is this
+PC's to decide, source by source, and a new fact costs the Next nothing.
+ZX Next Remote 1.21.0 asks for them and prints them in place of the five
+fixed fields; a build before it never sends `p` and is answered exactly as
+before.
+
+The body is then `144 + 45 x lines + 23 x props` bytes, 778 at most, with
+the count in header byte 14 and the record length, 23, in byte 15. Pending,
+it is the header alone, as without `p`. One property line, 23 bytes:
+
+| Bytes | Content |
+|---|---|
+| 0 | the ink of the line, an RRRGGGBB colour: `0xFF` white for a fact, `0xFC` yellow for a rating |
+| 1 | the length of the LABEL that starts the text, 0 to 20: the Next paints that many leading characters again in its label colour. It counts the label and the spaces after it; 0 is a line with no label (a value's second line) |
+| 2..21 | the text: 20 bytes, characters 32 to 126 only, NUL-filled |
+| 22 | zero |
+
+**How a line is written.** The label is padded with spaces to ten
+characters, so the values stand in a column (`Author    em00k`). A value
+too long for that is pulled left to one space after its label
+(`File GetIt-II.zip`); one too long even so goes on over a second line of
+its own, indented two spaces and with no label, while the eight rows have
+one to spare, and is otherwise cut by this PC and ends with `..`. A text
+that is not ASCII is transliterated like every field (`José` is `Jose`),
+and the copyright sign is spelled `(c)`.
+
+**A fact the source does not give is a line left out, never a made-up
+value.** What each source sends, the most useful first:
+
+| Source | Lines |
+|---|---|
+| GetIt | `Author`, `File` (the download's file name), `Size`, `Downloads`, `GetIt id`, `Date`, as GetIt-II shows them; then `Category`, `Version`, and last `Rating`. When all nine are known the version shares the size's line (`Size      37KB v1.2`), so none is dropped |
+| ZXDB | `Author`, `Publisher` (when it is not the author), `Genre`, `Year`, `Machine`, `Language` |
+| zxArt | `Author`, `Genre`, `Year`, `Rating` |
+| itch.io | `Author`, `Type` (the library's record gives no more) |
+| the program's own update (`/u/update`) | `Version`, `For` (ZX Next Remote or ZX Next Transfer), `Size` once the file is on this PC |
+
+Nothing the fixed fields show is lost: author, category, size, date,
+version and rating each have their line when they are known.
+
+**The rating line** is yellow: as many `*` as stars out of five (rounded
+to the nearest: 9.9 out of 10 is five), then the score and, in brackets,
+the number of votes. GetIt's is its own score out of ten with its votes,
+`Rating ***** 9.9(10)`; zxArt's is the rating the list carries, out of
+five, with the votes when zxArt gives them, `Rating **** 3.9/5(7)`. It is
+written whole whenever twenty columns allow: it gives up the column of
+values first, then the space after its stars, and its votes last. An entry
+nobody rated has no rating line. The header's own rating byte (6) is what
+it always was.
+
+The GetIt entry of the picture:
+
+```
+Author    em00k
+File GetIt-II.zip
+Size      37KB
+Downloads 595
+GetIt id  e1a936
+Date      05-11-26
+Category  App
+Rating ***** 9.9(10)
+```
+
+**The JSON form** with `p=1` has one key more, `props`: the facts with
+their values whole, `[{"label": "Author", "value": "em00k", "ink": 255},
+... {"label": "Rating", "value": "***** 9.9(10)", "ink": 252}]` (and
+`bytes` counts the lines). Without `p=1` there is no `props`.
+
+### `GET /u/update?f=n2n&v=1.21.0` — a newer build of the program that asks (9.7.85)
+
+```
+curl -i "http://localhost/u/update?f=n2n&v=1.21.0"
+curl "http://localhost/u/update?f=zxnt&v=1.21.0&json=1"
+```
+
+Julien: "when entering into the ZXNR Unite browser we could make a request
+to unite, that would check if there is a app update on itch.io if the user
+is connected in Unite with its itch.io account and then the user would be
+presented with a Yes/No question to update now." ZX Next Remote 1.21.0
+asks once a run, as its browser opens. **The question is asked on the
+Next; nothing is asked on this PC.**
+
+| Parameter | Meaning |
+|---|---|
+| `f` | the program's flavor, the `.nex` it is: `n2n`, `httpbridge` or `zxnt`. Required |
+| `v` | the version it runs, digits and dots, 11 characters at most (`1.21.0`). Required |
+
+| Status | When |
+|---|---|
+| `400` | `f` or `v` is missing or is not one |
+| `401` | the bearer token, as for every route |
+| `501` | this bridge has no catalogue service |
+| `204`, `Content-Length: 0` | nothing newer to offer: the check is switched off (Settings, the ZX Next Remote update check), nothing newer is known, or the newest package has no `zxnextremote-<flavor>.nex` |
+| `200` | a newer version can be had: the body below |
+
+The `200` body, `application/octet-stream`, 6 to 16 bytes, nothing after
+it:
+
+| Bytes | Content |
+|---|---|
+| 0..1 | `0x55 0x50` ("UP") |
+| 2 | format version: 1 |
+| 3..4 | `t`: a result token, low byte first, 1 to 65535 |
+| 5.. | the newer version as ASCII text, 1 to 11 characters (`1.22.0`): no NUL, no newline |
+
+With `&json=1`: `{"ok": true, "update": true, "version": "1.22.0",
+"t": 4661}`, and `{"ok": true, "update": false}` (a `200`) in place of the
+`204`.
+
+**`t` is a result that holds ONE entry, the update**, read like any
+other:
+
+* `/u/list` with that `t` answers its one page **whatever `mode` and `src`
+  say**, and byte 14 of the header says back the `src` that was asked (a
+  Next shows a list under the source it asked, and refuses one that names
+  another). The entry is titled `ZX Next Remote <version>` (`ZX Next
+  Transfer <version>` for `zxnt`), its author is `Julien Clauzel Hi8Bytes`,
+  its category `Update`, its source itch.io (where the program comes
+  from); a download is offered and it has no picture;
+* `/u/item` gives a few lines that say what it is: the update of the
+  program you are running; D downloads it over the program's own file if
+  it was started from its own folder, otherwise into `c:/games`; then
+  leave the program and start it again. With `p=1`: `Version`, `For`,
+  `Size`;
+* `/u/files` gives its manifest: **one file, `@zxnextremote-<flavor>.nex`**,
+  with its real length and CRC-32. The leading `@` is the protocol's mark
+  for "the program itself": the Next writes it beside the file it was
+  started from and swaps it in once its CRC-32 is right. While the package
+  is still being fetched from itch.io the manifest is being prepared
+  (state 1), as for any entry;
+* `/u/file` serves that `.nex`, whole and in slices, like any manifest
+  file. Nothing else of its folder can be asked for.
+
+**Where the newer version comes from**, in this order:
+
+1. the newest ZX Next Remote package already on this PC: the newest
+   extracted itch.io folder under the app's data folder
+   (`downloads/itchio/jclauzel/zxnextremote/files/zxnextremote-<version>/`),
+   when it holds `zxnextremote-<flavor>.nex` — the file the Remote
+   Explorer's own "Update to ..." sends;
+2. when an itch.io API key is set in the app (the user is connected with
+   its itch.io account): what itch.io lists for the account, asked in the
+   background at most once every ten minutes and never holding the Next's
+   request more than about 4 seconds — if the answer is not there in time
+   the request is answered from the package on the PC, and the itch.io
+   answer serves the next ask. When itch.io has a version newer than both
+   the Next's and the package's, THAT version is offered; it is downloaded
+   and extracted (where the Settings tab's update check puts it) when the
+   Next asks for the manifest, not during `/u/update`.
+
+"Newer" compares the dotted numbers (`1.22.0` is newer than `1.9.3`); an
+equal or an older version is a `204`.
+
+Each ask is one line of the app's NextSync console:
+`HTTP bridge: 192.168.1.20 (ZX Next Remote n2n 1.21.0) asked for an
+update: 1.22.0 offered`, or `...: up to date (this PC has 1.21.0)`, or the
+reason nothing was offered (the check is switched off, no package is on
+this PC, the newest package has no `.nex` of that flavor).
 
 ### `GET /u/pic?t=4660&i=0&k=0` — one picture of an entry, with its own palette
 

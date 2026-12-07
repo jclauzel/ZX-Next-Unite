@@ -1675,7 +1675,10 @@ def build_mcp_tools(host):
                 "GET /u/hello - OK unite-browser <protocol> <version>",
                 "GET /u/list?mode=latest|random|search&q=&page=&n=12&src= - a page of entries",
                 "GET /u/sheet?t=&page= - that page's pictures, made for the Next's screen",
-                "GET /u/item?t=&i= - one entry, as the detail view shows it",
+                "GET /u/item?t=&i= - one entry, as the detail view shows it "
+                "(&p=1: with its property lines - Author, File, Downloads, Rating...)",
+                "GET /u/update?f=<n2n|httpbridge|zxnt>&v=<version> - a newer build of the "
+                "ZX Next Remote that asks: 204 none, 200 a result whose one entry is the update",
                 "GET /u/pic?t=&i=&k= - one picture of an entry",
                 "GET /u/files?t=&i= - download the entry to this PC and list its files",
                 "GET /u/file?t=&i=&f= - one file of that download, with its CRC-32",

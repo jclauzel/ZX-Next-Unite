@@ -634,7 +634,13 @@ class NextSyncHttpBridge:
         "       &json=1 says the same without the pixels\n"
         "  GET  /u/item?t=<token>&i=<n>     entry n of that result (from 0):\n"
         "       its fields and its description as lines for the Next;\n"
-        "       &json=1 for JSON. Pending while its source is asked\n"
+        "       &json=1 for JSON. Pending while its source is asked.\n"
+        "       &p=1 adds its property lines (Author, File, Downloads,\n"
+        "       Rating...: up to 8 of 23 bytes after the description)\n"
+        "  GET  /u/update?f=<flavor>&v=<version>  a ZX Next Remote asks for\n"
+        "       a newer build of itself (f = n2n | httpbridge | zxnt).\n"
+        "       204 = nothing newer; 200 = 'UP', the token of a result\n"
+        "       whose one entry is the update, and the newer version\n"
         "  GET  /u/pic?t=<token>&i=<n>&k=0  picture k of that entry, with a\n"
         "       palette of its own (&pw=160, &ph=120, up to 256 by 192),\n"
         "       in the sheet's format\n"
@@ -1978,8 +1984,19 @@ class NextSyncHttpBridge:
             t, i, hold = u_entry()
             if not isinstance(t, int):
                 return t
+            # p=1 (9.7.85): with the entry's property lines after its
+            # description ("Author    em00k", up to eight of 23 bytes,
+            # counted in header bytes 14 and 15; a `props` list in the
+            # JSON form). Anything else, or absent: the answer is what it
+            # always was, to the byte - a Next before 1.21.0 checks its
+            # length. Handed to the service only when it is asked, so a
+            # stand-in service with the older signature still answers.
+            want_props = (request.args.get("p") or "").strip() == "1"
             try:
-                got = svc.item(t, i, hold=hold)
+                if want_props:
+                    got = svc.item(t, i, hold=hold, props=True)
+                else:
+                    got = svc.item(t, i, hold=hold)
                 if wants_json():
                     return Response(json.dumps(svc.item_json(got)) + "\n",
                                     mimetype="application/json")
@@ -1987,6 +2004,64 @@ class NextSyncHttpBridge:
                                 mimetype="application/octet-stream")
             except Exception as ex:                  # noqa: BLE001
                 return u_refused(ex)
+
+        # The program's own update (9.7.85): a ZX Next Remote asks, once a
+        # run, whether a newer build of itself can be had. 204 = nothing
+        # newer; 200 = 'U' 'P' 1, the token of a result that holds ONE
+        # entry, the update, and the newer version's text. The Next then
+        # reads that result like any other (/u/list with its t, /u/item,
+        # /u/files, /u/file), and the question "update now?" is asked ON
+        # THE NEXT: nothing is asked on this PC.
+        class _NoContent(Response):
+            """A 204 that still says 'Content-Length: 0'. Werkzeug drops
+            the header from a 204, and the Next's client ends an answer
+            at its declared length: without one it waits for the
+            connection to close before it reads "nothing newer"."""
+
+            def get_wsgi_headers(self, environ):
+                headers = super().get_wsgi_headers(environ)
+                headers["Content-Length"] = "0"
+                return headers
+
+        @app.route("/u/update")
+        def _u_update():
+            svc = self._browse
+            if svc is None or getattr(svc, "update", None) is None:
+                return u_fail("this bridge has no catalogue service", 501)
+            flavor = (request.args.get("f") or "").strip().lower()
+            have = (request.args.get("v") or "").strip()
+            if not flavor:
+                return u_fail("missing ?f= (the program's flavor: n2n, "
+                              "httpbridge or zxnt)", 400)
+            if not have:
+                return u_fail("missing ?v= (the program's own version, "
+                              "such as 1.21.0)", 400)
+            try:
+                got = svc.update(flavor, have)
+            except Exception as ex:                  # noqa: BLE001
+                return u_refused(ex)
+            who = (f"{request.remote_addr or '?'} ("
+                   f"{'ZX Next Transfer' if flavor == 'zxnt' else 'ZX Next Remote'}"
+                   f" {flavor} {have})")
+            if not got.get("update"):
+                self._log(f"HTTP bridge: {who} asked for an update: "
+                          f"{got.get('why') or 'up to date'}")
+                if wants_json():
+                    return Response(
+                        json.dumps({"ok": True, "update": False}) + "\n",
+                        mimetype="application/json")
+                return _NoContent(status=204,
+                                  mimetype="application/octet-stream")
+            self._log(f"HTTP bridge: {who} asked for an update: "
+                      f"{got['version']} offered")
+            if wants_json():
+                return Response(
+                    json.dumps({"ok": True, "update": True,
+                                "version": got["version"],
+                                "t": got["t"]}) + "\n",
+                    mimetype="application/json")
+            return Response(got["body"],
+                            mimetype="application/octet-stream")
 
         @app.route("/u/pic")
         def _u_pic():

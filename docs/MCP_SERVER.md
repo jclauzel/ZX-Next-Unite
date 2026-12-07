@@ -88,7 +88,11 @@ with `&json=1`, from the same service; a `pending` result is asked again with
 its `t`). `nextsync_status` now also says whether the bridge asks for its
 bearer token (`token_required`), whether one is stored, whether the catalogue
 routes answer, and under `token_ask` which machine is asking for the token
-right now and which were answered lately. The token is asked by a Next from
+right now and which were answered lately. Since 9.7.85 the route list of
+`nextsync_browser_info` also names `/u/item`'s `p=1` (an entry's property
+lines: Author, File, Downloads, Rating...) and `/u/update` (a ZX Next Remote
+asking this PC for a newer build of itself); neither is a tool, the Next
+asks them, and the question "update now?" is asked on the Next. The token is asked by a Next from
 its Settings → Token → **a** (1.20.0) and given by the **person at the PC**,
 on screen: no tool answers that question, and no tool returns the token.
 

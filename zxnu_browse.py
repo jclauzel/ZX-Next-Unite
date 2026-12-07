@@ -120,6 +120,32 @@ MAX_LINES = 10
 FLAG_CUT = 0x08               # the description was longer than its lines
 PIC_PW, PIC_PH = 160, 120     # the picture the Next's detail view shows
 DETAIL_REQUEST_TIMEOUT = 10   # seconds each request of a detail may take
+RATING_REQUEST_TIMEOUT = 4    # ...and the one more GetIt's rating takes
+
+# ---- one entry's property lines (/u/item with p=1) -------------------------
+# Ready-made lines for the Next's detail view, "Author    em00k": which facts,
+# in which order and under which words is decided HERE, source by source.
+PROP_LEN = 23                 # ink, label length, 20 characters, NUL
+PROP_TEXT_LEN = 20            # the Next's area is 20 columns wide
+MAX_PROPS = 8                 # ...and 8 rows high
+PROP_LABEL_WIDTH = 10         # a label and its spaces, when the value fits
+INK_WHITE, INK_YELLOW, INK_CYAN = 0xFF, 0xFC, 0x1F     # RRRGGGBB
+INK_GREEN, INK_RED, INK_GREY = 0x1C, 0xE0, 0xB6
+
+# ---- the program's own update (/u/update) ----------------------------------
+UPDATE_MAGIC = b"UP"
+UPDATE_VERSION = 1
+UPDATE_FLAVORS = ("n2n", "httpbridge", "zxnt")
+UPDATE_PRODUCTS = {"n2n": "ZX Next Remote", "httpbridge": "ZX Next Remote",
+                   "zxnt": "ZX Next Transfer"}
+UPDATE_AUTHOR = "Julien Clauzel Hi8Bytes"
+UPDATE_VERSION_MAX = 11       # a version: 1 to 11 characters, digits and dots
+#: What the update's one entry says of itself, wrapped for the Next like any
+#: description (44 characters a line).
+UPDATE_TEXT = (
+    "This is the update of the program you are running. D downloads it over "
+    "the program's own file if it was started from its own folder, otherwise "
+    "into c:/games. Then leave the program and start it again.")
 
 # ---- a download: its manifest, and its files one by one --------------------
 FILES_MAGIC = b"UF"
@@ -241,6 +267,194 @@ def wrap_text(text, width=LINE_LEN - 1, lines=MAX_LINES):
     if line:
         out.append(line)
     return out[:lines], len(out) > lines
+
+
+# ---------------------------------------------------------------------------
+# One entry's property lines: "Author    em00k", ready for the Next to print
+# ---------------------------------------------------------------------------
+
+def _prop(label, value, ink=INK_WHITE, forms=None):
+    """One fact of an entry, or None when it is not known (a line that is
+    left out: a value is never made up). `forms`, for a rating: the same
+    fact from its richest writing to its barest, the first that fits a line
+    being the one sent."""
+    value = " ".join(str("" if value is None else value).split())
+    if not value:
+        return None
+    out = {"label": label, "value": value, "ink": ink}
+    if forms:
+        out["_forms"] = [f for f in forms if f]
+    return out
+
+
+def _size_text(size):
+    """A number of bytes the way the catalogues write a size ('37KB',
+    '1.4MB'), or '' for none."""
+    try:
+        size = int(size)
+    except (TypeError, ValueError):
+        return ""
+    if size <= 0:
+        return ""
+    if size < 1024 * 1024:
+        return f"{max(1, (size + 512) // 1024)}KB"
+    return f"{size / (1024 * 1024):.1f}MB"
+
+
+def _stars_of(score, out_of):
+    """A score as stars out of five, rounded to the nearest (9.9 of 10 is
+    five, as GetIt-II shows it; 3.9 of 5 is four)."""
+    return "*" * max(0, min(5, int(float(score) * 5.0 / out_of + 0.5)))
+
+
+def rating_prop(score, out_of, votes=None, text=None):
+    """The rating line: the stars, the score (`text`, or the number as it
+    is) and the number of votes in brackets when it is known, in yellow -
+    '***** 9.9(10)'. None when there is no score: an entry nobody rated has
+    no line."""
+    try:
+        number = float(score)
+    except (TypeError, ValueError):
+        return None
+    try:
+        votes = int(str(votes).strip())
+    except (TypeError, ValueError):
+        votes = 0
+    if number <= 0 or out_of <= 0:
+        return None
+    stars = _stars_of(number, out_of)
+    said = str(text or score).strip()
+    lead = stars + " " if stars else ""
+    count = f"({votes})" if votes > 0 else ""
+    return _prop("Rating", lead + said + count, INK_YELLOW,
+                 forms=[lead + said + count, stars + said + count, lead + said])
+
+
+def entry_props(entry, detail, size=""):
+    """The facts the detail view shows of an entry, the most useful first,
+    MAX_PROPS at most: [{'label', 'value', 'ink'}]. WHICH facts, in which
+    order and under which words is decided here, source by source; a fact
+    the source does not give is left out, never made up.
+
+    * GetIt, after GetIt-II's own screen: Author, File, Size, Downloads,
+      GetIt id, Date, then the category and the version the list and the
+      record give, and last the rating with its votes.
+    * ZXDB: Author, Publisher, Genre, Year, Machine, Language.
+    * zxArt: Author, Genre, Year, and the rating with its votes.
+    * itch.io (the account's library): Author, Type.
+    * the program's own update: Version, For, Size.
+
+    Nothing the record's fixed fields show is lost: author, category, size,
+    date, version and rating each have their line when they are known."""
+    facts = detail.get("facts") or {}
+    update = entry.get("update")
+    source = entry.get("source")
+    if update:
+        found = [_prop("Version", update.get("version")),
+                 _prop("For", update.get("product")),
+                 _prop("Size", size or detail.get("size"))]
+    elif source == "getit":
+        found = [_prop("Author", detail.get("author")),
+                 _prop("File", facts.get("file")),
+                 _prop("Size", detail.get("size")),
+                 _prop("Downloads", facts.get("downloads")),
+                 _prop("GetIt id", entry.get("id")),
+                 _prop("Date", detail.get("date")),
+                 _prop("Category", detail.get("category")),
+                 _prop("Version", detail.get("version")),
+                 rating_prop(facts.get("score"), 10, facts.get("votes"))]
+    else:
+        rating = entry.get("rating")
+        found = [_prop("Author", detail.get("author")),
+                 _prop("Publisher", facts.get("publisher")),
+                 _prop("Type" if source == "itchio" else "Genre",
+                       detail.get("category")),
+                 _prop("Size", detail.get("size")),
+                 _prop("Year" if source in ("zxdb", "zxart") else "Date",
+                       detail.get("date")),
+                 _prop("Version", detail.get("version")),
+                 _prop("Machine", facts.get("machine")),
+                 _prop("Language", facts.get("language")),
+                 None if rating is None else rating_prop(
+                     rating / 10.0, 5, facts.get("votes"),
+                     text=f"{rating / 10.0:.1f}/5")]
+    found = [p for p in found if p]
+    if len(found) > MAX_PROPS:
+        # One fact too many for the eight rows (a GetIt entry with every
+        # one of them): the version shares the size's line, "37KB v1.2",
+        # so that none is dropped.
+        size_at = next((k for k, p in enumerate(found)
+                        if p["label"] == "Size"), None)
+        version = next((p for p in found if p["label"] == "Version"), None)
+        if size_at is not None and version is not None:
+            said = version["value"]
+            said = said if said[:1] in "vV" else "v" + said
+            found[size_at] = _prop("Size",
+                                   f"{found[size_at]['value']} {said}")
+            found.remove(version)
+    if len(found) > MAX_PROPS:          # the rating keeps its place: last
+        found = found[:MAX_PROPS - 1] + found[-1:]
+    return found
+
+
+def prop_lines(props):
+    """`props` (entry_props') as the lines the Next prints, one a row:
+    [(ink, label length, text)], MAX_PROPS at most, each text
+    PROP_TEXT_LEN characters at most, folded to the ROM font.
+
+    A label is padded with spaces to PROP_LABEL_WIDTH, so that the values
+    stand in a column, when its value then fits the twenty columns; a value
+    too long for that is pulled left to one space after its label; one too
+    long even so goes on over a second line of its own while there is a
+    row to spare, and is otherwise cut, ending with '..' as the Next's own
+    cuts do. The label length is what the Next paints again in its label
+    colour: the label and the spaces after it."""
+    def fold(text):
+        # 32..126 alone here: the copyright sign, which a description line
+        # sends as the font's character 127, is spelled out.
+        return fold_text(str("" if text is None else text).replace(
+            COPYRIGHT, "(c)"))
+
+    props = list(props)[:MAX_PROPS]
+    spare = MAX_PROPS - len(props)
+    lines = []
+    for prop in props:
+        ink = int(prop.get("ink", INK_WHITE)) & 0xFF
+        label = fold(prop.get("label"))[:PROP_LABEL_WIDTH - 1].rstrip()
+        head = label + " " if label else ""
+        room = PROP_TEXT_LEN - len(head)
+        forms = [fold(f) for f in prop.get("_forms") or ()] or [
+            fold(prop.get("value"))]
+        value = next((f for f in forms if len(f) <= room), None)
+        if value is not None:
+            if label and PROP_LABEL_WIDTH + len(value) <= PROP_TEXT_LEN:
+                head = label.ljust(PROP_LABEL_WIDTH)
+            lines.append((ink, len(head), head + value))
+            continue
+        value = forms[0]
+        if spare > 0 and not prop.get("_forms"):
+            first = value[:room]
+            if " " in first.strip() and value[room:room + 1] != " ":
+                first = first[:first.rstrip().rfind(" ")]
+            rest = "  " + value[len(first):].strip()
+            if len(rest) > PROP_TEXT_LEN:
+                rest = rest[:PROP_TEXT_LEN - 2].rstrip() + ".."
+            lines.append((ink, len(head), head + first.rstrip()))
+            lines.append((ink, 0, rest))
+            spare -= 1
+        else:
+            lines.append((ink, len(head),
+                          head + value[:room - 2].rstrip() + ".."))
+    return lines
+
+
+def prop_bytes(line):
+    """One property line as its PROP_LEN bytes: the ink, the label's
+    length, the text NUL-padded to twenty, and a NUL."""
+    ink, label_len, text = line
+    raw = text.encode("latin-1", "replace")[:PROP_TEXT_LEN]
+    return (bytes((ink & 0xFF, min(label_len, PROP_TEXT_LEN))) + raw
+            + bytes(PROP_LEN - 2 - len(raw)))
 
 
 # ---------------------------------------------------------------------------
@@ -653,6 +867,180 @@ def default_sources():
             "zxart": ZxartSource()}
 
 
+# ---------------------------------------------------------------------------
+# The program's own update: what the app knows of a newer ZX Next Remote
+# ---------------------------------------------------------------------------
+
+class ZxnrUpdateSource:
+    """The app's answer to BrowseService's `update_source` (see the class):
+    is there a newer ZX Next Remote than the one that asks? Julien: "when
+    entering into the ZXNR Unite browser we could make a request to unite,
+    that would check if there is a app update on itch.io if the user is
+    connected in Unite with its itch.io account". Called on the bridge's
+    threads: it reads plain values and files, and calls nothing of Qt.
+    `settings` is the app's configuration dictionary, read at every ask.
+
+    Where the newer version comes from, in this order:
+
+    1. the newest ZX Next Remote package already on this PC - the newest
+       extracted itch.io folder under the data root
+       (zxnu_config.find_installed_zxnextremote_version), when it holds
+       zxnextremote-<flavor>.nex: what the Remote Explorer's own "Update
+       to X" sends;
+    2. when an itch.io API key is set ("the user is connected with its
+       itch.io account"): what itch.io lists for the account
+       (zxnu_itchio.latest_zxnextremote_upload), asked ITCH_EVERY seconds
+       apart at the most, in the background, an ask waiting ITCH_WAIT
+       seconds for it and no longer - the answer that comes later serves
+       the next ask. When itch.io has a version newer than both the Next's
+       and the package's, THAT one is offered; it is downloaded and
+       extracted (zxnu_itchio.install_zxnextremote_update, into the folder
+       the Settings tab's update check uses) by the offer's fetch(), when
+       the Next asks for the update's manifest, never by the ask itself.
+
+    Nothing is offered while Settings -> the ZX Next Remote update check
+    is switched off. "Newer" compares the dotted numbers: 1.21.0 is newer
+    than 1.9.3, and an equal or an older version is no update. `why` says
+    why the last ask offered nothing, for the console.
+
+    `latest` and `install` stand in for the two zxnu_itchio calls (tests).
+    """
+
+    ITCH_EVERY = 600.0         # itch.io is asked this many seconds apart
+    ITCH_WAIT = 4.0            # an ask waits this long for it, at the most
+
+    def __init__(self, settings, data_root=None, clock=time.monotonic,
+                 latest=None, install=None):
+        self._settings = settings
+        self._root = data_root
+        self._clock = clock
+        self._latest = latest
+        self._install = install
+        self._lock = threading.Lock()
+        self._listed = None        # (when, key, itch.io's answer or None)
+        self._asking = None        # the Event of the ask under way
+        self._fetching = threading.Lock()      # one download at a time
+        self.why = ""
+
+    def _setting(self, name):
+        try:
+            return str(self._settings.get(name, "") or "").strip()
+        except Exception:               # noqa: BLE001 - reads as not set
+            return ""
+
+    @staticmethod
+    def _numbers(version):
+        """'1.21.0' as (1, 21, 0); () for a text that is no version."""
+        parts = str(version or "").split(".")
+        return (tuple(int(p) for p in parts)
+                if parts and all(p.isdigit() for p in parts) else ())
+
+    def _local(self, flavor):
+        """(version, path of its .nex for `flavor`, why not) of the newest
+        package on this PC."""
+        root = self._root or cfg.ZXNU_DATA_ROOT
+        name, folder = cfg.find_installed_zxnextremote_version(root)
+        if not name or not folder:
+            return "", "", "no ZX Next Remote package is on this PC"
+        version = cfg.zxnextremote_name_version(name)
+        if not version:
+            return "", "", (f"the newest package ({name}) carries no "
+                            "version in its name")
+        nex = os.path.join(folder, f"zxnextremote-{flavor}.nex")
+        if not os.path.isfile(nex):
+            return "", "", (f"the newest package ({name}) has no "
+                            f"zxnextremote-{flavor}.nex")
+        return version, nex, ""
+
+    def _itch(self, key):
+        """What itch.io lists for the account (latest_zxnextremote_upload's
+        dict), or None: nothing listed, or not known yet. Asked in the
+        background, ITCH_EVERY seconds apart at the most; this waits
+        ITCH_WAIT seconds for an ask under way."""
+        with self._lock:
+            kept, now = self._listed, self._clock()
+            if (kept is not None and kept[1] == key
+                    and now - kept[0] < self.ITCH_EVERY):
+                return kept[2]
+            done = self._asking
+            if done is None:
+                done = self._asking = threading.Event()
+                threading.Thread(target=self._ask_itch, args=(key, done),
+                                 daemon=True,
+                                 name="zxnu-browse-update").start()
+        done.wait(self.ITCH_WAIT)
+        with self._lock:
+            kept = self._listed
+            if kept is not None and kept[1] == key and done.is_set():
+                return kept[2]
+        return None                     # late: the next ask has it
+
+    def _ask_itch(self, key, done):
+        info = None
+        try:
+            info = (self._latest or itch.latest_zxnextremote_upload)(key)
+        except Exception:               # noqa: BLE001 - reads as not listed
+            info = None
+        with self._lock:
+            self._listed = (self._clock(), key,
+                            info if isinstance(info, dict) else None)
+            self._asking = None
+        done.set()
+
+    def _fetch_itch(self, flavor, info, key, version):
+        """Download and extract the package itch.io listed (unless it is
+        on this PC by now) and return its .nex for `flavor`. May take as
+        long as the download; raises with the reason."""
+        with self._fetching:
+            have, nex, _why = self._local(flavor)
+            if have == version and nex:
+                return nex              # fetched meanwhile: not twice
+            root = self._root or cfg.ZXNU_DATA_ROOT
+            game = info.get("game") or {"url": cfg.ZXNEXTREMOTE_ITCH_URL,
+                                        "title": "ZX Next Remote"}
+            folder = (self._install or itch.install_zxnextremote_update)(
+                game, key, os.path.join(root, cfg.DOWNLOADS_CSPECT_DIRNAME),
+                (info.get("uploads") or [{}])[0], key_id=info.get("key_id"))
+            nex = os.path.join(str(folder or ""),
+                               f"zxnextremote-{flavor}.nex")
+            if not os.path.isfile(nex):
+                raise DownloadError("The update has no file for this program")
+            return nex
+
+    def __call__(self, flavor, have):
+        self.why = ""
+        if self._setting(cfg.SETTING_ZXNEXTREMOTE_UPDATE_CHECK).lower() in (
+                "false", "0", "no"):
+            self.why = ("the ZX Next Remote update check is switched off "
+                        "in Settings")
+            return None
+        mine = self._numbers(have)
+        local, nex, why_not = self._local(flavor)
+        offer = None
+        if local and self._numbers(local) > mine:
+            offer = {"version": local, "size": os.path.getsize(nex),
+                     "fetch": lambda path=nex: path}
+        key = self._setting(cfg.SETTING_ITCHIO_API_KEY)
+        listed = ""
+        if key:
+            info = self._itch(key)
+            listed = cfg.zxnextremote_name_version(
+                (info or {}).get("filename") or "")
+            if (listed and self._numbers(listed) > mine
+                    and self._numbers(listed) > self._numbers(local)):
+                offer = {"version": listed,
+                         "fetch": lambda: self._fetch_itch(
+                             flavor, info, key, listed)}
+        if offer is None:
+            known = " and ".join(
+                [f"this PC has {local}"] * bool(local)
+                + [f"itch.io lists {listed}"] * bool(listed))
+            self.why = (f"up to date ({known})" if known else
+                        why_not + ("" if key else
+                                   "; no itch.io API key is set"))
+        return offer
+
+
 #: ZXDB's own record of an entry, as the app's parser reads it: id -> (when,
 #: detail). A sheet's thumbnail and the detail view ask for the same record,
 #: one after the other; it is asked for once.
@@ -735,7 +1123,26 @@ def _zxart_detail(entry, timeout):
             "author": ", ".join(n for n in [groups] + authors if n),
             "date": prod.get("year"),
             "description": prod.get("description"),
-            "pictures": list(dict.fromkeys(pictures))}
+            "pictures": list(dict.fromkeys(pictures)),
+            # How many votes the rating the list gave is made of.
+            "facts": {"votes": prod.get("votesAmount")}}
+
+
+def _getit_rating(entry_id, timeout=RATING_REQUEST_TIMEOUT):
+    """GetIt's rating of an entry, as GetIt-II shows it: GET /nx/<id>/r/
+    answers 'score:votes' ('9.9:10': 9.9 out of ten, from ten votes).
+    Returns (score, votes) as the two texts, or ('', '') when the entry has
+    no rating or the request did not answer: a rating is one more line of
+    the detail view, never a reason for the detail to fail."""
+    try:
+        text = api.getit_fetch(
+            f"/nx/{urllib.parse.quote(str(entry_id))}/r/", timeout=timeout)
+        found = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*:\s*(\d+)\s*", text or "")
+    except Exception:                   # noqa: BLE001 - no rating line
+        return "", ""
+    if not found or float(found.group(1)) <= 0 or int(found.group(2)) <= 0:
+        return "", ""
+    return found.group(1), found.group(2)
 
 
 def fetch_detail(entry, timeout=DETAIL_REQUEST_TIMEOUT):
@@ -744,13 +1151,19 @@ def fetch_detail(entry, timeout=DETAIL_REQUEST_TIMEOUT):
     'title', 'author', 'category', 'size', 'date', 'version', 'description'
     and 'pictures' (the addresses of its pictures; the first is the one
     fetch_picture gives). A key left out, or empty, is one the source says
-    nothing new about: the service keeps the list's own value.
+    nothing new about: the service keeps the list's own value. 'facts'
+    holds what the source knows beyond those fields, for the property
+    lines of the Next's detail view (entry_props): a dict whose empty
+    values are facts not known.
 
     * GetIt: GET /nx/<id>/f/ (getit_parse_detail): DESC, VER, DATE, and one
-      picture, the one its address is made from.
+      picture, the one its address is made from; as facts, LINK (the
+      download's file name) and HITS (how often it was downloaded), and
+      the rating, which is one more request (_getit_rating).
     * ZXDB: GET /entries/<id> (zxdb_parse_game_detail): the description or
-      the remarks, the whole genre, every screen and inlay.
-    * zxArt: see _zxart_detail.
+      the remarks, the whole genre, every screen and inlay; as facts, the
+      publisher when it is not the author, the machine and the language.
+    * zxArt: see _zxart_detail; as a fact, the number of votes.
     * itch.io: nothing is asked. The library's record came whole with the
       list: its short text is the description (what the MCP server's
       catalog_detail gives), and its cover, the list's own picture, is its
@@ -765,17 +1178,26 @@ def fetch_detail(entry, timeout=DETAIL_REQUEST_TIMEOUT):
         d = api.getit_parse_detail(api.getit_fetch(
             f"/nx/{urllib.parse.quote(entry_id)}/f/", timeout=timeout))
         url = entry.get("picture_url")
+        score, votes = _getit_rating(entry_id)
         return {"title": d.get("TITL"), "author": d.get("AUTH"),
                 "size": d.get("FSIZ"), "date": d.get("DATE"),
                 "version": d.get("VER"), "description": d.get("DESC"),
-                "pictures": [url] if url else []}
+                "pictures": [url] if url else [],
+                "facts": {"file": d.get("LINK"), "downloads": d.get("HITS"),
+                          "score": score, "votes": votes}}
     if source == "zxdb":
         d = _zxdb_entry(entry_id, timeout)
         return {"title": d.get("title"),
                 "author": d.get("authors") or d.get("publishers"),
                 "category": d.get("genre"), "date": d.get("year"),
                 "description": d.get("description") or d.get("remarks"),
-                "pictures": _zxdb_pictures(d)}
+                "pictures": _zxdb_pictures(d),
+                "facts": {"publisher": (
+                              d.get("publishers") if d.get("authors")
+                              and d.get("publishers") != d.get("authors")
+                              else ""),
+                          "machine": d.get("machine"),
+                          "language": d.get("language")}}
     if source == "zxart":
         return _zxart_detail(entry, timeout)
     return {}
@@ -1108,6 +1530,10 @@ class _Result:
         self.files = collections.OrderedDict()   # (number, k) -> file bytes
         self.files_bytes = 0
         self.downloads = {}        # entry number -> _Download
+        # The program's own update (BrowseService.update): what its one
+        # entry is the update of, and how its file is had.
+        self.update = None         # {'flavor', 'version', 'product', 'size'}
+        self.update_fetch = None   # () -> the path of the .nex on this PC
 
     @property
     def complete(self):
@@ -1175,6 +1601,7 @@ class _Download:
         self.reason = self.why = ""
         self.started = self.ended = now
         self.told = False          # its end was handed out
+        self.fetch = None          # the program's own update: its file
 
     def fail(self, reason, why, now):
         self.state, self.reason, self.why, self.ended = "failed", reason, why, now
@@ -1199,7 +1626,23 @@ class BrowseService:
     is a callable taking an entry, a folder and a progress callback, which
     fetches the entry into a folder of its own under that folder and
     returns it (see fetch_download, the default); `downloads_root` is that
-    folder, the app's own downloads folder when not given."""
+    folder, the app's own downloads folder when not given.
+
+    `update_source` (9.7.85) answers update(): is there a newer build of
+    the ZX Next Remote that asks? It is a callable
+
+        update_source(flavor, have) -> None | {"version": str, "fetch": callable}
+
+    given the flavor ("n2n", "httpbridge" or "zxnt") and the version the
+    Next runs ("1.21.0"). None: nothing newer. Else the newer version (1
+    to 11 characters, digits and dots) and `fetch`, a callable with no
+    argument that returns the path on this PC of
+    zxnextremote-<flavor>.nex; it may block (an itch.io download) and may
+    raise. WHAT is newer is the source's to say: the service trusts an
+    answer that is not None. Two things are optional and read when they
+    are there: a 'size' in the answer (the file's bytes, for the entry's
+    line) and a `why` attribute on the source (why its last answer was
+    None, for the console). With no source there is never an update."""
 
     MAX_RESULTS = 8            # results held; the least recently used goes
     RESULT_TTL = 600.0         # seconds a result outlives its last use
@@ -1221,7 +1664,7 @@ class BrowseService:
 
     def __init__(self, sources=None, clock=time.monotonic, first_token=None,
                  pictures=None, details=None, downloads=None,
-                 downloads_root=None, itchio=None):
+                 downloads_root=None, itchio=None, update_source=None):
         sources = default_sources() if sources is None else dict(sources)
         if itchio is not None and "itchio" not in sources:
             sources["itchio"] = ItchioSource(itchio)
@@ -1238,6 +1681,8 @@ class BrowseService:
         self._details = details
         self._downloads = downloads
         self._downloads_root = downloads_root
+        self._update_source = update_source
+        self._updates = {}         # (flavor, version) -> its result's token
         self._queue = collections.deque()      # _Picture waiting for a worker
         self._fetching = []                    # _Picture being fetched
 
@@ -1435,7 +1880,14 @@ class BrowseService:
                 wake = min(limit, result.created + self.SOURCE_TIMEOUT)
                 self._cond.wait(max(0.01, min(0.5, wake - now)))
             result.last_used = self._clock()
-            return self._snapshot(result)
+            snap = self._snapshot(result)
+            if result.update is not None:
+                # The program's own update (see update()): its one page is
+                # the answer whatever `mode` and `src` say, and the `src`
+                # that was asked is said back - a Next shows a list under
+                # the source it asked, and refuses one that names another.
+                snap["src"] = src if src in SOURCE_CODES else ""
+            return snap
 
     def _joinable(self, key, now, names):
         """A result of the same question made less than JOIN_WINDOW ago. One
@@ -1452,6 +1904,117 @@ class BrowseService:
             if best is None or result.created > best.created:
                 best = result
         return best
+
+    # ---- the program's own update -------------------------------------
+    @staticmethod
+    def _version_text(value):
+        """Whether `value` is a version as /u/update carries one: 1 to
+        UPDATE_VERSION_MAX characters, digits and dots, a digit at least."""
+        value = str(value or "")
+        return bool(re.fullmatch(r"[0-9.]{1,%d}" % UPDATE_VERSION_MAX, value)
+                    and any(ch.isdigit() for ch in value))
+
+    def update(self, flavor, have):
+        """Whether a newer build of the ZX Next Remote that asks can be
+        had (the route /u/update): `flavor` is its .nex ('n2n',
+        'httpbridge' or 'zxnt'), `have` the version it runs ('1.21.0').
+
+        Returns {'update': False, 'why'} - nothing newer; `why` is a line
+        for the console - or {'update': True, 'version', 't', 'body'}: the
+        newer version, the token of a RESULT that holds one entry, the
+        update, and the bytes /u/update answers ('U' 'P' 1, the token, the
+        version's text).
+
+        That result is read like any other: query() with its `t` gives its
+        one page whatever the mode and the source asked, item() its detail,
+        files() its manifest - ONE file, '@zxnextremote-<flavor>.nex', the
+        '@' being the protocol's mark for "the program itself" - and file()
+        that file. The file is had from the update source's fetch() when
+        the manifest is first asked for, never here: an ask is answered at
+        once.
+
+        WHAT is newer is the update source's to say (see the class): this
+        only refuses a version it could not send. Raises BrowseError(400)
+        for a flavor or a version that is not one."""
+        flavor = str(flavor or "").strip().lower()
+        have = str(have or "").strip()
+        if flavor not in UPDATE_FLAVORS:
+            raise BrowseError(400, "bad f (want n2n, httpbridge or zxnt)")
+        if not self._version_text(have):
+            raise BrowseError(400, "bad v (want the program's own version: "
+                                   f"1 to {UPDATE_VERSION_MAX} characters, "
+                                   "digits and dots)")
+        source = self._update_source
+        if source is None:
+            return {"update": False,
+                    "why": "this service has no update source"}
+        try:
+            offer = source(flavor, have)
+        except Exception as exc:        # noqa: BLE001 - a failed question is
+            return {"update": False,    # never read as "there is an update"
+                    "why": "the update source failed "
+                           f"({type(exc).__name__}: {exc})"[:240]}
+        if offer is None:
+            return {"update": False,
+                    "why": str(getattr(source, "why", "") or "up to date")}
+        version = str(offer.get("version") or "") if isinstance(
+            offer, dict) else ""
+        fetch = offer.get("fetch") if isinstance(offer, dict) else None
+        if not self._version_text(version) or not callable(fetch):
+            return {"update": False,
+                    "why": "the update source's answer cannot be sent "
+                           f"(version {version!r:.40}: want 1 to "
+                           f"{UPDATE_VERSION_MAX} characters, digits and "
+                           "dots, and a fetch)"}
+        with self._cond:
+            now = self._clock()
+            self._forget_old(now)
+            self._updates = {k: t for k, t in self._updates.items()
+                             if t in self._results}
+            result = self._results.get(self._updates.get((flavor, version)))
+            if result is None:
+                result = self._start_update(flavor, version,
+                                            offer.get("size"), now)
+            result.update_fetch = fetch         # the answer just given
+            result.last_used = now
+            token = result.token
+        return {"update": True, "version": version, "t": token,
+                "body": (UPDATE_MAGIC + bytes((UPDATE_VERSION,))
+                         + token.to_bytes(2, "little")
+                         + version.encode("ascii"))}
+
+    def _start_update(self, flavor, version, size, now):
+        """The result of one entry that an update is. Call with the lock
+        held. The entry travels as itch.io's (where the program comes
+        from): a source the Next knows, with no source asked for it."""
+        while len(self._results) >= self.MAX_RESULTS:
+            oldest = min(self._results.values(), key=lambda r: r.last_used)
+            del self._results[oldest.token]
+        result = _Result(self._new_token(), "latest", "", [], now)
+        result.key = ("update", flavor)         # joined by no question
+        product = UPDATE_PRODUCTS[flavor]
+        entry = clean_entry("itchio", {
+            "id": f"zxnextremote-{flavor}-{version}",
+            "title": f"{product} {version}", "author": UPDATE_AUTHOR,
+            "category": "Update", "size": _size_text(size),
+            "has_picture": False, "description": UPDATE_TEXT,
+            "download": True})
+        entry["update"] = {"flavor": flavor, "version": version,
+                           "product": product, "size": size}
+        result.entries = [entry]
+        result.update = entry["update"]
+        self._results[result.token] = result
+        self._updates[(flavor, version)] = result.token
+        return result
+
+    @staticmethod
+    def update_json(got):
+        """What update() returned as the dict the route sends with
+        &json=1."""
+        if not got.get("update"):
+            return {"ok": True, "update": False}
+        return {"ok": True, "update": True, "version": got["version"],
+                "t": got["t"]}
 
     # ---- whether an entry's download is offered -----------------------
     def _itchio_key(self):
@@ -1470,6 +2033,9 @@ class BrowseService:
         stays connected to itch.io. Asked at every request."""
         connected, out = None, []
         for entry in entries:
+            if entry.get("update"):     # the program's own update: always
+                out.append(True)
+                continue
             if entry["source"] != "itchio":
                 out.append(download_offered(entry["source"]))
                 continue
@@ -1835,6 +2401,7 @@ class BrowseService:
         pictures = raw.get("pictures")
         if pictures is None:
             pictures = [entry.get("picture_url")]
+        facts = raw.get("facts")
         return {"title": text("title", entry["title"]),
                 "author": text("author", entry["author"]),
                 "category": text("category", entry["category"]),
@@ -1842,7 +2409,13 @@ class BrowseService:
                 "date": text("date", entry["year"]),
                 "version": text("version"),
                 "description": plain_text(raw.get("description")),
-                "pictures": [str(u) for u in pictures if u][:255]}
+                "pictures": [str(u) for u in pictures if u][:255],
+                # What the source knows beyond the fields above, for the
+                # property lines: the facts it gave, the unknown left out.
+                "facts": {str(k): " ".join(str(v).split())
+                          for k, v in (facts.items() if isinstance(
+                              facts, dict) else ())
+                          if v not in (None, "") and str(v).strip()}}
 
     def _item_for(self, result, i):
         """The detail of entry `i` of `result`, its source asked when it
@@ -1865,8 +2438,15 @@ class BrowseService:
     def _item_work(self, item):
         detail, why = None, ""
         try:
-            detail = self._detail_of(
-                item.entry, (self._details or fetch_detail)(dict(item.entry)))
+            update = item.entry.get("update")
+            if update:
+                # The program's own update: nothing is asked of a source,
+                # the service wrote the entry itself.
+                raw = {"description": UPDATE_TEXT, "pictures": [],
+                       "version": update.get("version")}
+            else:
+                raw = (self._details or fetch_detail)(dict(item.entry))
+            detail = self._detail_of(item.entry, raw)
         except Exception as exc:        # noqa: BLE001 - a failed question is
             why = f"{type(exc).__name__}: {exc}"     # never read as an answer
         with self._cond:
@@ -1889,10 +2469,16 @@ class BrowseService:
             502, f"{SOURCE_LABELS[entry['source']]} did not answer for this "
                  f"entry ({item.why[:120]})", log)
 
-    def item(self, t, i, hold=None):
+    def item(self, t, i, hold=None, props=False):
         """What the detail view shows of entry `i` of the result `t` (its
         number in the result, from 0): the list's line, and what its source
         says more when asked for that entry alone (see fetch_detail).
+
+        With `props` (the route's p=1, 9.7.85) the answer also carries the
+        entry's property lines: 'props' [{'label', 'value', 'ink'}] (see
+        entry_props) and, in the body, the lines the Next prints (see
+        prop_lines) after the description, counted in two bytes of the
+        header. Without it the answer is what it always was, to the byte.
 
         Returns {'t', 'i', 'state' ('complete' or 'pending'), 'source',
         'id', 'title', 'author', 'category', 'size', 'date', 'version',
@@ -1938,24 +2524,41 @@ class BrowseService:
                    "download": self._offers([entry])[0],
                    "description": detail["description"],
                    "lines": lines, "cut": cut}
+            if props:
+                # The size of the program's own update is known once its
+                # file is on this PC (or when its source said it).
+                job = result.downloads.get(i)
+                size = entry.get("update", {}).get("size") or (
+                    job.total if job is not None and job.state == "ready"
+                    else 0)
+                found = entry_props(entry, detail, _size_text(size)) if done else []
+                out["props"] = [{k: p[k] for k in ("label", "value", "ink")}
+                                for p in found]
+                out["_prop_lines"] = prop_lines(found)[:MAX_PROPS]
             out["body"] = self._item_bytes(out)
+            out.pop("_prop_lines", None)
             return out
 
     @staticmethod
     def _item_bytes(out):
         """The compact body: a 16-byte header, then, unless it is pending,
-        128 bytes of fields and a 45-byte record for each line."""
+        128 bytes of fields and a 45-byte record for each line - and, when
+        the property lines were asked for (p=1), a 23-byte record for each
+        of them after the last description line. Header bytes 14 and 15
+        say how many and how long (23); both are 0 when they were not
+        asked for, as they always were, and when there is none."""
         pending = out["state"] != "complete"
         flags = ((FLAG_PICTURE if out["picture"] else 0)
                  | (FLAG_DOWNLOAD if out["download"] else 0)
                  | (FLAG_CUT if out["cut"] else 0))
+        props = [] if pending else list(out.get("_prop_lines") or ())
         body = bytearray(ITEM_MAGIC)
         body += bytes((ITEM_VERSION, 1 if pending else 0, flags,
                        SOURCE_CODES[out["source"]],
                        NO_RATING if out["rating"] is None else out["rating"],
                        out["pictures"], len(out["lines"]), LINE_LEN))
         body += out["t"].to_bytes(2, "little") + out["i"].to_bytes(2, "little")
-        body += bytes(2)
+        body += bytes((len(props), PROP_LEN if props else 0))
         if pending:
             return bytes(body)
         body += _field(out["title"], TITLE_LEN)
@@ -1967,6 +2570,8 @@ class BrowseService:
         for line in out["lines"]:       # folded already: not to fold twice
             raw = line.encode("latin-1", "replace")
             body += raw + bytes(LINE_LEN - len(raw))
+        for line in props:
+            body += prop_bytes(line)
         return bytes(body)
 
     @staticmethod
@@ -2104,6 +2709,8 @@ class BrowseService:
         if job is None or (job.state == "failed"
                            and now - job.ended >= self.DOWNLOAD_RETRY):
             job = result.downloads[i] = _Download(result.entries[i], now)
+            if result.update is not None:
+                job.fetch = result.update_fetch
             threading.Thread(target=self._download_work, args=(job,),
                              daemon=True, name="zxnu-browse-download").start()
         return job
@@ -2117,21 +2724,26 @@ class BrowseService:
 
         folder, files, reason, why = "", [], "", ""
         try:
-            os.makedirs(root, exist_ok=True)
-            # The fetcher this service was given; else the source's own way
-            # (itch.io's, which holds the account's key); else the module's.
-            fetch = self._downloads or getattr(
-                self._sources.get(job.entry["source"]), "download",
-                None) or fetch_download
-            folder = fetch(dict(job.entry), root, progress)
-            # The manifest lists a folder whole: it must be the entry's
-            # own, never the downloads folder itself or one outside it.
-            if not folder or not os.path.isdir(folder) or not _inside(
-                    root, folder):
-                raise RuntimeError("the download is not a folder of its "
-                                   f"own under {root}")
-            files = build_manifest(
-                folder, job.entry["title"] or job.entry["id"])
+            if job.entry.get("update"):
+                folder, files = self._update_files(job)
+            else:
+                os.makedirs(root, exist_ok=True)
+                # The fetcher this service was given; else the source's
+                # own way (itch.io's, which holds the account's key); else
+                # the module's.
+                fetch = self._downloads or getattr(
+                    self._sources.get(job.entry["source"]), "download",
+                    None) or fetch_download
+                folder = fetch(dict(job.entry), root, progress)
+                # The manifest lists a folder whole: it must be the
+                # entry's own, never the downloads folder itself or one
+                # outside it.
+                if not folder or not os.path.isdir(folder) or not _inside(
+                        root, folder):
+                    raise RuntimeError("the download is not a folder of "
+                                       f"its own under {root}")
+                files = build_manifest(
+                    folder, job.entry["title"] or job.entry["id"])
             if not files:
                 raise DownloadError("Nothing to download")
         except DownloadError as exc:
@@ -2151,6 +2763,28 @@ class BrowseService:
                     job.total = sum(f[2] for f in files)
                     job.state, job.percent, job.ended = "ready", 100, now
             self._cond.notify_all()
+
+    @staticmethod
+    def _update_files(job):
+        """The manifest of the program's own update: ONE file, the .nex its
+        source's fetch() gives (it may download it first, and may raise),
+        under the path '@zxnextremote-<flavor>.nex'. The '@' is the
+        protocol's mark for "the program itself": the Next writes the file
+        beside the one it was started from and swaps it in once its CRC-32
+        is right. Returns (the file's folder, the manifest); file() then
+        serves that one file and nothing else of the folder."""
+        flavor = job.entry["update"]["flavor"]
+        if job.fetch is None:
+            raise DownloadError("The update is no longer offered")
+        path = job.fetch()
+        if not path or not os.path.isfile(path):
+            raise DownloadError("The update's file is not on the PC")
+        path = os.path.abspath(path)
+        length = os.path.getsize(path)
+        if not 0 < length <= 0xFFFFFFFF:
+            raise DownloadError("The update's file cannot be sent")
+        return os.path.dirname(path), [
+            (path, f"@zxnextremote-{flavor}.nex", length, _crc32_of(path))]
 
     def files(self, t, i, first=0, n=MAX_PAGE_ENTRIES, hold=None):
         """The files a download of entry `i` of the result `t` is made of.

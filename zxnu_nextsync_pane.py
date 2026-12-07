@@ -989,11 +989,18 @@ def build_nextsync_pane(
         # configuration dictionary, reads the plain values the itch.io tab
         # keeps there (_itchio_connected, _itchio_library, ...) and calls
         # nothing of Qt.
+        # The same service answers a ZX Next Remote that asks for a newer
+        # build of itself (/u/update, 9.7.85): ZxnrUpdateSource reads the
+        # newest package on this PC and, with an itch.io API key set, what
+        # itch.io lists - from the configuration dictionary and the disk
+        # alone, like ItchioApp. The question is asked on the Next.
         if getattr(host, "_browse_service", None) is None:
             try:
                 from zxnu_browse import BrowseService, ItchioApp
+                from zxnu_browse import ZxnrUpdateSource
                 host._browse_service = BrowseService(
-                    itchio=ItchioApp(vars(host), configuration_dictionary))
+                    itchio=ItchioApp(vars(host), configuration_dictionary),
+                    update_source=ZxnrUpdateSource(configuration_dictionary))
             except Exception:                        # noqa: BLE001
                 logging.exception("the catalogue service (zxnu_browse) "
                                   "could not be built; /u/ routes answer 501")
