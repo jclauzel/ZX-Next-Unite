@@ -580,7 +580,7 @@ def build_nextsync_pane(
     host.nextsync_mode_tabs.setToolTip(
         "SD Card Utility: mount an HDF/IMG disk image and move files in and out of it.\n"
         "Remote Explorer: a dual-pane file explorer (local <-> Next).\n"
-        "Run '.sync5 -L' (-l or -listen) on your Next, then transfer files with ->: / :<-,\n"
+        "Run '.sync5' on your Next, then transfer files with ->: / :<-,\n"
         "drag & drop, or the right-click menu (New Folder / Rename / Delete).\n"
         "Legacy NextSync: the traditional one-way NextSync push (PC -> Next),\n"
         "shown only while Settings -> 'Enable legacy NextSync tab' is on.")
@@ -989,11 +989,18 @@ def build_nextsync_pane(
         # configuration dictionary, reads the plain values the itch.io tab
         # keeps there (_itchio_connected, _itchio_library, ...) and calls
         # nothing of Qt.
+        # The same service answers a ZX Next Remote that asks for a newer
+        # build of itself (/u/update, 9.7.85): ZxnrUpdateSource reads the
+        # newest package on this PC and, with an itch.io API key set, what
+        # itch.io lists - from the configuration dictionary and the disk
+        # alone, like ItchioApp. The question is asked on the Next.
         if getattr(host, "_browse_service", None) is None:
             try:
                 from zxnu_browse import BrowseService, ItchioApp
+                from zxnu_browse import ZxnrUpdateSource
                 host._browse_service = BrowseService(
-                    itchio=ItchioApp(vars(host), configuration_dictionary))
+                    itchio=ItchioApp(vars(host), configuration_dictionary),
+                    update_source=ZxnrUpdateSource(configuration_dictionary))
             except Exception:                        # noqa: BLE001
                 logging.exception("the catalogue service (zxnu_browse) "
                                   "could not be built; /u/ routes answer 501")
@@ -1030,8 +1037,8 @@ def build_nextsync_pane(
                 "NextSync HTTP bridge started",
                 ui_tr_now(
                     "Serving on port {port}. A Next with the .http dot "
-                    "command (or curl) can now drive the Next connected in "
-                    "'.sync5 -L' (-l or -listen).").format(port=port),
+                    "command (or curl) can now drive the Next connected with "
+                    "'.sync5'.").format(port=port),
                 variant="green", duration_ms=6000)
         elif host._re_bridge.port_in_use:
             # Something (IIS? another server instance?) already owns the
@@ -1108,7 +1115,9 @@ def build_nextsync_pane(
     # 'Start Remote Explorer NextSync server' button text shown once a sync
     # root is chosen.
     _RE_START_TEXT = "▶ Start Remote Explorer NextSync server"
-    _RE_NO_ROOT_TEXT = "Please set a sync root folder on the left local file explorer"
+    # No sync root: there is no button to set one any more, the sync root
+    # FOLLOWS the local pane - so the text says what to do about it now.
+    _RE_NO_ROOT_TEXT = "Browse to a folder on the left: it becomes the sync root"
 
     def _re_update_start_button():
         # Reflect the current state on the Remote Explorer's server button
@@ -1147,9 +1156,9 @@ def build_nextsync_pane(
         """The "Next:" pane label while DISCONNECTED, mirroring the start
         button's three states."""
         if host._re_running:
-            return "Next: (waiting for .sync5 -L (-l or -listen) …)"
+            return "Next: (waiting for .sync5 …)"
         if not getattr(host, "_re_sync_root", ""):
-            return "Next: Select a sync root folder"
+            return "Next: Browse to a folder on the left"
         return "Next: Start NextSync server"
 
     # Cache the host/IP block briefly: refresh_idle_status fires on every
@@ -1169,7 +1178,7 @@ def build_nextsync_pane(
             except Exception:
                 return ""
             lines = ["The Next's files will appear here.",
-                     "Run '.sync5 -L' (-l or -listen) on your Next "
+                     "Run '.sync5' on your Next "
                      "to connect.", ""]
             if hostname:
                 lines += ["Running on host:", f"    {hostname}"]
@@ -1195,38 +1204,126 @@ def build_nextsync_pane(
                               "the address:",
                               f"    .sync5 {addr}",
                               "then start the remote session any time with:",
-                              "    .sync5 -L   (-l or -listen)",
+                              "    .sync5",
                               "or a ZX Next Remote listener."]
             _re_ip_info_cache["text"] = "\n".join(lines)
             _re_ip_info_cache["t"] = now
         return _re_ip_info_cache["text"]
 
+    # ONE navigation step of the local pane reports up to three things, one
+    # after the other in the same call: the folder browsed, the sync root
+    # that followed it and (a typed or picked path) the remembered list.
+    # Each handler used to rewrite the whole hdfg.cfg by itself: two or
+    # three writes of the file for one double-click. They set their key in
+    # the dictionary at once, as before, and the FILE is written once, on
+    # the next turn of the event loop (the splitters' rule below, with no
+    # delay: nothing here repeats while a mouse moves). A quit in that turn
+    # loses nothing: every quit path closes the window, and the closeEvent
+    # save writes the dictionary.
+    _re_nav_flush = QTimer(host)
+    _re_nav_flush.setSingleShot(True)
+    _re_nav_flush.setInterval(0)
+    _re_nav_flush.timeout.connect(save_configuration_file)
+
+    def _re_save_soon():
+        # A timer belongs to its thread, the UI's: anything reporting from
+        # another one (none does today) gets the plain save it always had.
+        if threading.current_thread() is threading.main_thread():
+            _re_nav_flush.start()
+        else:
+            save_configuration_file()
+
     def _re_on_local_dir_changed(path):
         # The widget reports the folder its LOCAL pane is now browsing
         # (9.7.62), the twin of _re_on_remote_cwd_changed below for the
-        # Next pane: persisted at once, so the next build reopens on it.
-        # The sync root is NOT touched here - browsing never moves it
-        # (9.7.22); SETTING_NEXTSYNC_EXPLORERPATH is written by
+        # Next pane: persisted (_re_save_soon), so the next build reopens
+        # on it. The sync root is not written here: it follows the same
+        # folder when that one may be a sync root, and
+        # SETTING_NEXTSYNC_EXPLORERPATH is written by
         # _re_on_sync_root_changed alone. The widget reports only a CHANGE
         # and never during its own restore, so a build rewrites nothing.
         try:
             configuration_dictionary[SETTING_NEXTSYNC_RE_LOCAL_DIR] = (
                 path or "")
-            save_configuration_file()
+            _re_save_soon()
         except Exception:
             logging.exception("could not persist the Remote Explorer's "
                               "local folder")
 
     def _re_on_sync_root_changed(root):
-        # The widget reports the user picked (or changed) the local sync root.
+        # The widget reports the local sync root: the folder its local pane
+        # is showing, which the sync root FOLLOWS (there is no 'Set current
+        # folder as new sync root folder' button any more) - when that
+        # folder may be one: the widget keeps the last suitable root on a
+        # drive root, the home folder and the like, and reports nothing
+        # then. Persisted (_re_save_soon), as a click on that button was -
+        # unless it is the very value already on record: the widget also
+        # reports the root it opens on, and a build must not rewrite
+        # hdfg.cfg on every launch. (A first run's default is on record
+        # with its trailing "/", so this report IS what writes it to disk.)
+        # Quiet: the file log only, never the console, never a toast.
         host._re_sync_root = (root or "").strip()
-        if host._re_sync_root:
+        if host._re_sync_root and str(configuration_dictionary.get(
+                SETTING_NEXTSYNC_EXPLORERPATH) or "") != host._re_sync_root:
             try:
                 configuration_dictionary[SETTING_NEXTSYNC_EXPLORERPATH] = host._re_sync_root
-                save_configuration_file()
+                _re_save_soon()
+                logging.info("NextSync: the sync root follows the Remote "
+                             f"Explorer's local pane: {host._re_sync_root}")
             except Exception:
                 pass
         _re_update_start_button()
+
+    def _re_adopt_sync_root():
+        """The Remote Explorer's sync root, ADOPTED SILENTLY when none is
+        set - and "" only when no folder at all can be one.
+
+        Every guard that used to refuse without a sync root ("Set a sync
+        root folder first…", "Please select a sync root first…", "Define a
+        sync root folder first…") asks here before it refuses, so a user
+        who has never heard of a sync root is never sent to look for one
+        (Julien: "I don't want to annoy the user with that sync root folder
+        the first time he uses the app since he likely doesn't know what
+        that is"). In order: the folder the local pane is showing; the
+        saved root, when this pane has not been built yet; the default one
+        (default_nextsync_sync_root: the folder the app was started from,
+        else its data folder), which the pane is then moved to. No question,
+        no toast, no console line. What is left for the callers to report
+        is the real error: nothing here is a folder that can be used.
+
+        A root that is NO LONGER A FOLDER is no root: the one in hand was
+        deleted, renamed or unplugged since it was set, and every caller
+        would hand it to a server or a copy that then fails on it. It is
+        forgotten here (the saved setting is left alone: the folder may
+        come back, a removable drive does) and the adoption below runs as
+        if none had been set."""
+        if getattr(host, "_re_sync_root", ""):
+            if os.path.isdir(host._re_sync_root):
+                return host._re_sync_root
+            host._re_sync_root = ""
+
+        def _spelled(path):
+            return (normalize_history_folder(path)
+                    or str(path).replace("\\", "/").rstrip("/"))
+
+        widget = getattr(host, "_re_widget", None)
+        if widget is not None:
+            shown = widget.sync_root()      # the pane's folder, when usable
+            if shown and os.path.isdir(shown):
+                _re_on_sync_root_changed(shown)
+        else:
+            saved = str(configuration_dictionary.get(
+                SETTING_NEXTSYNC_EXPLORERPATH) or "").strip()
+            if saved and os.path.isdir(saved):
+                _re_on_sync_root_changed(_spelled(saved))
+        if not getattr(host, "_re_sync_root", ""):
+            root = default_nextsync_sync_root()
+            if root and widget is not None:
+                widget.set_local_dir(root)  # the pane goes there, the root follows
+            if root and not getattr(host, "_re_sync_root", ""):
+                _re_on_sync_root_changed(_spelled(root))
+        return getattr(host, "_re_sync_root", "") or ""
+    host._re_adopt_sync_root = _re_adopt_sync_root
 
     def _re_on_local_history_changed(raw):
         # The Remote Explorer's sync-root box reports its remembered list
@@ -1238,7 +1335,7 @@ def build_nextsync_pane(
         try:
             configuration_dictionary[
                 SETTING_NEXTSYNC_EXPLORERPATH_HISTORY] = raw
-            save_configuration_file()
+            _re_save_soon()
         except Exception:
             logging.exception(
                 "NextSync: saving the sync-root history failed")
@@ -1595,6 +1692,17 @@ def build_nextsync_pane(
             return host._re_widget
         start_dir = configuration_dictionary.get(SETTING_NEXTSYNC_EXPLORERPATH) or None
         local_dir = configuration_dictionary.get(SETTING_NEXTSYNC_RE_LOCAL_DIR) or None
+        # Neither the saved sync root nor the folder the pane was last in
+        # is there any more (both are usually filled or repaired when the
+        # cfg loads - _fill_default_nextsync_root - but this widget is built
+        # lazily, and a folder can go in between): open on the default sync
+        # root rather than on nothing, so the pane - and with it the sync
+        # root, which follows the pane - starts somewhere sensible without
+        # a word to the user.
+        if not ((start_dir and os.path.isdir(start_dir))
+                or (local_dir and os.path.isdir(
+                    normalize_history_folder(local_dir) or ""))):
+            start_dir = default_nextsync_sync_root() or start_dir
         local_hist = configuration_dictionary.get(
             SETTING_NEXTSYNC_EXPLORERPATH_HISTORY) or ""
         remote_cwd = configuration_dictionary.get(SETTING_NEXTSYNC_REMOTE_CWD) or None
@@ -1856,8 +1964,8 @@ def build_nextsync_pane(
         host.nextsync_log_stack.addWidget(container)
         _re_mini_sync_mode()
         _re_apply_item_colors()          # tint to the user's configured colours
-        # Sync the cached sync root with whatever the widget restored (a saved
-        # path enables Start; first run leaves it disabled).
+        # Sync the cached sync root with the folder the widget opened on (it
+        # is the sync root, and enables Start - on a first run too).
         host._re_sync_root = widget.sync_root() or ""
         widget.set_idle_status_provider(_re_idle_status)
         widget.set_idle_details_provider(_re_idle_details)
@@ -2013,12 +2121,12 @@ def build_nextsync_pane(
             # Gated on a real prior connection so a session that never got
             # one (e.g. a failing bind emitting disconnected) can't loop.
             add_nextsync_log_window(
-                # '.sync5 -listen' is a literal the Next must receive verbatim,
+                # '.sync5' is a literal the Next must receive verbatim,
                 # so it is interpolated rather than left inside the translation.
                 ui_tr_now("Remote explorer: the Next disconnected (BREAK / Bye) "
                           "— restarting the listen server; run {command} on "
                           "your Next to reconnect.").format(
-                              command="'.sync5 -L' (-l or -listen)"))
+                              command="'.sync5'"))
             QTimer.singleShot(250, _re_auto_relisten)
             return
         add_nextsync_log_window(ui_tr_now(
@@ -2082,13 +2190,14 @@ def build_nextsync_pane(
     def _nextsync_start_listen_server():
         if host._re_running:
             return
-        # A sync root must be chosen first (the button is normally disabled
-        # without one; this guards direct/programmatic calls).
-        if not getattr(host, "_re_sync_root", ""):
+        # A sync root is needed - and is never asked for: it is the folder
+        # the left local pane shows, adopted here when a direct/programmatic
+        # call arrives before one is on record. Only a real failure is left
+        # to report: no folder at all can be used.
+        if not _re_adopt_sync_root():
             add_nextsync_log_window(ui_tr_now(
-                "Set a sync root folder first: navigate to the folder in the "
-                "left local file explorer and press 'Set current folder as "
-                "new sync root folder'."))
+                "No folder can be the sync root yet: browse to a folder in "
+                "the left local file explorer, it becomes the sync root."))
             return
         # Can't run the listen server while a normal sync is in progress —
         # both servers bind port 2048. Cancel with a clear advisory.
@@ -2208,7 +2317,7 @@ def build_nextsync_pane(
         host._show_toast("NextSync server started",
                          ui_tr_now("You can now start your Next {command} "
                                    "dot command.").format(
-                             command="'.sync5 -L' (-l or -listen)"),
+                             command="'.sync5'"),
                          variant="green", duration_ms=3000)
 
     def _nextsync_stop_listen_server():
@@ -2391,7 +2500,7 @@ def build_nextsync_pane(
             # proceed. 30 s so it survives the walk to the Next.
             host._show_toast(
                 "You have started a Remote Explorer nextsync server already",
-                "Start '.sync5 -L' (-l or -listen) on your Next and retry "
+                "Start '.sync5' on your Next and retry "
                 "again (canceling the upload / send process for now).",
                 variant="yellow", duration_ms=30000)
             return True
@@ -2597,8 +2706,9 @@ def build_nextsync_pane(
             host.nextsync_pygame_button.setVisible(False)
             host.nextsync_re_start_button.setVisible(True)
             host.nextsync_re_play_label.setVisible(host._re_running)
-            # Set the button state: disabled with a "pick a sync root" prompt
-            # until the user selects one, then "Start" (pulsing yellow).
+            # Set the button state: disabled with a "browse to a folder"
+            # prompt while no folder can be the sync root, else "Start"
+            # (pulsing yellow).
             _re_update_start_button()
             # Give the Remote Explorer the full width AND the full height:
             # hide the local file explorer column (with its SyncIgnore /
@@ -2624,10 +2734,9 @@ def build_nextsync_pane(
                 add_nextsync_log_window(
                     ui_tr_now(
                         "Remote explorer: navigate to a folder in the left file "
-                        "explorer, press 'Set current folder as new sync root "
-                        "folder', click 'Start Remote Explorer NextSync server', "
+                        "explorer, click 'Start Remote Explorer NextSync server', "
                         "then run {command} on your Next.").format(
-                            command="'.sync5 -L' (-l or -listen)"))
+                            command="'.sync5'"))
         else:
             # The listen server SURVIVES leaving the Remote Explorer view
             # (2026-08-07). Stopping it here sent a protocol 'Q' — or, with

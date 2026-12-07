@@ -20,7 +20,7 @@ Floyd's. Every tab is documented in the
 ## Showcase
 
 **The Remote Explorer, live** — a real Spectrum Next's SD card browsed over
-Wi-Fi from the app (the Next runs `.sync5 -l` or `-L`): full two-pane file
+Wi-Fi from the app (the Next runs `.sync5`): full two-pane file
 management, both directions, remote zip/unzip included.
 
 ![Live Remote Explorer session with a real Spectrum Next](docs/media/remote-explorer-live.gif)
@@ -87,12 +87,20 @@ emulator launch buttons below:
   A path with no drive letter needs no quotes: `.sync5 -send somefile.tap`
   sends from the folder you are in. On a first run the sync root defaults to
   the folder the app was started from, so the Remote Explorer server can
-  start straight away; choose another one any time. The Remote Explorer's listener does not
+  start straight away, with nothing asked. From then on the sync root is
+  simply the folder the Remote Explorer's left pane shows: browse to another
+  folder and the sync root follows, with no button to press. One exception,
+  for safety: a drive's root, your home folder (or a folder above it) and a
+  system folder never become the sync root just because you walked there —
+  a Legacy sync sends everything under its root. You can still browse and
+  transfer there; the sync root stays the last folder that may be one, and
+  the path box's tooltip shows which. The Remote Explorer's listener does not
   serve `-send`, and `-send` cannot be combined with `-listen`.
 - ⭐ **Remote Explorer** — a two-pane file manager for your Next's **real
   filesystem over Wi-Fi**: browse, drag & drop, upload/download and manage files
-  (new folder, delete) directly — no SD-card swapping. Run `.sync5 -listen`
-  (short: `-l` or `-L`) on the Next to connect, and launch the app with the
+  (new folder, delete) directly — no SD-card swapping. The folder the left
+  pane shows is the NextSync sync root: there is nothing to set. Run `.sync5`
+  on the Next to connect, and launch the app with the
   `-start-remote-explorer-listener` switch to have the listen server running
   from startup with no clicks. See the
   [Wiki](https://github.com/jclauzel/ZX-Next-Unite/wiki#remote-file-explorer).

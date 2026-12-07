@@ -47,8 +47,52 @@ Requires pygame.
 `python zx-next-unite.py -start-remote-explorer-listener` opens the NextSync
 tab's Remote Explorer view and starts its `.sync5 -listen` server right at
 startup using the saved sync root (this run only — the saved Settings are not
-modified; without a saved sync root the usual "pick a sync root first"
-advisory is logged instead).
+modified; without a saved sync root one is adopted silently, see below).
+
+**The sync root follows the Remote Explorer's local pane** (after 9.7.84, not
+yet versioned). The 'Set current folder as new sync root folder' button of
+that pane and its "Set this folder as the new sync root?" question are gone:
+every move of the pane goes through `RemoteExplorerWidget._set_local_dir`,
+which calls `_follow_sync_root` — the host (`_re_on_sync_root_changed`) is told
+once per CHANGE and persists it, with no question, toast or console line. The
+path box remembers only what is typed or picked in it (plus its menu's
+'Remember this folder', as on the SD Card tab). At build the pane opens on the
+saved sync root, else the folder it was last in, else home — the saved root
+FIRST on purpose: a cfg from before the follow can hold a confirmed root and a
+merely browsed folder, and opening on the latter would make it the folder a
+Classic sync sends with no action of the user's. Nothing asks for a sync root
+any more: `_fill_default_nextsync_root` (silent; also covers a saved root that
+is gone) and `host._re_adopt_sync_root` (the pane's folder, the saved root, the
+default) stand in before any guard refuses. The Legacy NextSync tab keeps its
+own explorer, its own button and its own run-time root
+(`left_file_nextsync_explorer_selection_full_filename_path`, read from the
+shared `SETTING_NEXTSYNC_EXPLORERPATH` at load only). Pinned by
+`test_sync_root_and_local_pane`, `test_sync_root_empty_configuration`,
+`test_default_sync_root.py` and the offscreen suite's phases 6, 11 and 17.
+
+**...but not anywhere** (9.7.85, review). `_follow_sync_root` leaves the sync
+root where it is when the pane is on a drive root, the home folder, a folder
+above it or a system folder (`zxnu_remote_explorer.sync_root_may_not_follow`):
+the pane shows it, local operations land in it, the host is told of no new
+root, nothing is said, and the path box's tooltip names the real root
+(`_show_sync_root_hint`). That rule is `zxnu_config.nextsync_root_unsuitable`
+MINUS its write test, on purpose: on Windows that test creates and removes a
+file in the folder, which changes the folder's modified date (measured), and
+a walk would stamp every folder merely looked at —
+`test_sync_root_not_everywhere` holds the two functions to the same answers
+otherwise. The saved root is still taken as it is at build (`saved=True`),
+and the pane then goes back to the folder it was left on when that one could
+not be a root. `_set_local_dir` makes its folder ABSOLUTE first, and a
+relative path typed in the box is read against the folder shown (`..` used to
+be saved as the sync root). The three host handlers a navigation step reaches
+(`_re_on_local_dir_changed`, `_re_on_sync_root_changed`,
+`_re_on_local_history_changed`) set their key and share ONE single-shot save
+(`_re_save_soon`): hdfg.cfg was written two or three times a double-click.
+`_re_adopt_sync_root` never returns a root that is no longer a folder, and
+MCP's `nextsync_set_sync_root` refuses an unsuitable folder with the reason
+(the full rule there: one probe, asked for). Pinned by
+`test_sync_root_not_everywhere` and the offscreen suite's phase 11
+(`_phase11_sync_root_review`: the real cfg, the writes counted).
 
 ## Packaging (optional)
 

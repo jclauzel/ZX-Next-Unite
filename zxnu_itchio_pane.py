@@ -603,7 +603,7 @@ def build_itchio_pane(
                         "ZX Next Remote is sent through a live Remote Explorer "
                         "session, so its files land exactly where you "
                         "choose.\n\n"
-                        "On the Next run  .sync5 -listen  (or start ZX Next "
+                        "On the Next run  .sync5  (or start ZX Next "
                         "Remote itself), then in the NextSync tab switch to "
                         "Remote Explorer and press the start-server "
                         "button.\n\n"
@@ -614,7 +614,7 @@ def build_itchio_pane(
                         host, _ZXNR_DLG,
                         "The Remote Explorer server is running, but no Next "
                         "has connected to it yet.\n\n"
-                        "On the Next run  .sync5 -listen  (or start ZX Next "
+                        "On the Next run  .sync5  (or start ZX Next "
                         "Remote itself), then press “Send via "
                         "NextSync” again.")
                     return

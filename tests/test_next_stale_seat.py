@@ -782,7 +782,7 @@ def test_settings_switch_wiring():
             check(f"{code}: tooltip keeps the line structure",
                   cat[tooltip].count("\n") == tooltip.count("\n"),
                   cat[tooltip].count("\n"))
-            for verbatim in ("'.sync5 -L'", "CSpect", "UART Replacement",
+            for verbatim in ("'.sync5'", "CSpect", "UART Replacement",
                              "ZX Next Remote", "QLNextRemote", "MAME",
                              "ZX-Next-Unite", "ZX Spectrum Next"):
                 check(f"{code}: tooltip keeps {verbatim} verbatim",

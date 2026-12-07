@@ -96,7 +96,7 @@ Remove-Item -Recurse -Force $dest                          # if installed via op
 1. **Settings → "Enable NextSync HTTP bridge"** (port 80 by default).
 2. **NextSync tab → start the Remote Explorer listen server** (or launch
    the app with `-start-remote-explorer-listener`).
-3. On the Next: `.sync5 -listen` (or a ZX Next Remote **Listener**), dialled
+3. On the Next: `.sync5` (or a ZX Next Remote **Listener**), dialled
    at the PC running Unite.
 
 `nextsync5.py -w` (the standalone server) works too — it is a

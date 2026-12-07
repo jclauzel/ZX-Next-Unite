@@ -159,7 +159,7 @@ for code in ("es", "pt", "pl", "ru", "cs", "fr"):
         check(f"{code}: tooltip keeps the line structure",
               cat[tooltip].count("\n") == tooltip.count("\n"),
               str(cat[tooltip].count("\n")))
-        for verbatim in ("'.sync5 -listen'", "'.sync5'", "CRC-32", "NextSync",
+        for verbatim in ("'.sync5'", "CRC-32", "NextSync",
                          "ZX Next Remote", "v5.9.2+", "1.0.8+"):
             check(f"{code}: tooltip keeps {verbatim} verbatim", verbatim in cat[tooltip])
     tv = cat.get(TOAST) or toasts.get(code, {}).get(TOAST)

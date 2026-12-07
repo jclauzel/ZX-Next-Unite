@@ -28,7 +28,7 @@ from PySide6.QtGui import QColor
 from zxnu_mcp import MCP_DEFAULT_PORT  # noqa: F401  (re-exported by the star import)
 
 
-ZX_NEXT_UNITE_VERSION = "9.7.84"
+ZX_NEXT_UNITE_VERSION = "9.7.85"
 # Version of the bundled NextSync .sync5 dotN command (nextsync/sync/server/
 # dot/syncdev, also attached to GitHub releases as the "sync5" asset). MUST be
 # kept in sync with the banner in nextsync/sync/z88dk/nextsync.c ("NextSync
@@ -744,7 +744,7 @@ SETTING_NEXTSYNC_DROP_SILENT_NEXT = "nextsync_drop_silent_next"  # "false" => a 
 SETTING_RE_MACHINE_NAMES       = "nextsync_re_machine_names"  # JSON {address: friendly name} for the Remote Explorer's machine combo ("10.0.0.185 #1 - N-Go")
 SETTING_RE_MACHINE_COLORS      = "nextsync_re_machine_colors"  # JSON {address: "#rrggbb"} tint for the Remote Explorer's machine combo and session tabs (empty = untinted)
 SETTING_NEXTSYNC_REMOTE_CWD    = "nextsync_remote_cwd"     # last Next-side folder browsed in the Remote Explorer, restored on reconnect (falls back to "/" if gone)
-SETTING_NEXTSYNC_RE_LOCAL_DIR  = "nextsync_re_local_dir"   # the folder the Remote Explorer's LOCAL pane was browsing, reopened on the next build (9.7.62); the sync root (SETTING_NEXTSYNC_EXPLORERPATH) is what that pane COMMITS, this is where it IS - browsing never moves the sync root
+SETTING_NEXTSYNC_RE_LOCAL_DIR  = "nextsync_re_local_dir"   # the folder the Remote Explorer's LOCAL pane was browsing, reopened on the next build (9.7.62); this is where the pane IS; since 9.7.85 the sync root (SETTING_NEXTSYNC_EXPLORERPATH) follows it, except onto a folder that may not be one (a drive root, the home folder: zxnu_remote_explorer.sync_root_may_not_follow), where the saved root stays
 SETTING_NEXTSYNC_RE_LOCAL_SORT = "nextsync_re_local_sort"  # Remote Explorer local pane sort, "<name|size|type>:<asc|desc>" (default "name:asc")
 SETTING_NEXTSYNC_RE_NEXT_SORT  = "nextsync_re_next_sort"   # Remote Explorer Next pane sort, "<name|size|type>:<asc|desc>" (default "name:asc")
 SETTING_NEXTSYNC_EXTRA_DRIVES  = "nextsync_extra_drives"   # user-declared extra Next drives (e.g. "DE"): the dot only reports C/M/current, extra SD-reader letters are added by hand

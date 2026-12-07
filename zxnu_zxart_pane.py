@@ -1201,46 +1201,54 @@ def build_zxart_pane(
         host._zxart_last_query = query
         offset = max(0, (page - 1) * ZXART_PAGE_SIZE)
 
+        def _walk_progress(msg: str):
+            # Called from the background thread — post to Qt main thread.
+            QMetaObject.invokeMethod(
+                host.zxart_status_label, "setText", Qt.QueuedConnection,
+                Q_ARG(str, msg))
+
+        # zxArt IGNORES 'filter:title~<text>' today (2026-12: whatever the
+        # text, it answers the whole list, its totalAmount unchanged). The
+        # two views that asked it - By letter, and the Pictures search -
+        # therefore listed the same thing for every letter and every word.
+        # Both now walk zxArt's title order, as the Productions search
+        # always has (zxart_prefix_search): the titles that START WITH the
+        # letter or the text, in title order, one page of 200 at the most -
+        # and the same list a Next is given for /u/list's k=1 and k=2. The
+        # walk is some seventeen small requests, on the worker thread like
+        # every search here: the tab shows its usual busy state meanwhile.
         if mode == "pictures":
             if query:
-                path = (
-                    f"/export:zxPicture/language:{_zxart_lang()}/start:{offset}"
-                    f"/limit:{ZXART_PAGE_SIZE}/filter:title~{urllib.parse.quote(query)}"
-                )
+                def _fn_pic():
+                    entries, total = zxart_prefix_search(
+                        query, progress_cb=_walk_progress, export="zxPicture")
+                    _zxart_prefetch_names_for_entries(entries)
+                    return ("pictures", entries, total, 1, 1)
             else:
                 path = (
                     f"/export:zxPicture/language:{_zxart_lang()}/start:{offset}"
                     f"/limit:{ZXART_PAGE_SIZE}/order:date,desc"
                 )
 
-            def _fn_pic():
-                resp = zxart_fetch_json(path)
-                entries, total = zxart_parse_picture_list(resp)
-                total_pages = max(1, (total + ZXART_PAGE_SIZE - 1) // ZXART_PAGE_SIZE) if total else 1
-                _zxart_prefetch_names_for_entries(entries)
-                return ("pictures", entries, total, page, total_pages)
+                def _fn_pic():
+                    resp = zxart_fetch_json(path)
+                    entries, total = zxart_parse_picture_list(resp)
+                    total_pages = max(1, (total + ZXART_PAGE_SIZE - 1) // ZXART_PAGE_SIZE) if total else 1
+                    _zxart_prefetch_names_for_entries(entries)
+                    return ("pictures", entries, total, page, total_pages)
 
             _fn = _fn_pic
 
         elif mode == "byletter":
             letter = host.zxart_letter_combo.currentData() or "a"
-            if letter == "#":
-                filt = "title~0,1,2,3,4,5,6,7,8,9"
-            else:
-                filt = f"title~{urllib.parse.quote(letter)}"
-            path = (
-                f"/export:zxProd/language:{_zxart_lang()}/start:{offset}"
-                f"/limit:{ZXART_PAGE_SIZE}/filter:{filt}/order:title,asc"
-            )
 
             def _fn_letter():
-                resp = zxart_fetch_json(path)
-                entries, total = zxart_parse_prod_list(resp)
-                total_pages = max(1, (total + ZXART_PAGE_SIZE - 1) // ZXART_PAGE_SIZE) if total else 1
+                entries, total = zxart_letter_search(
+                    letter, progress_cb=_walk_progress)
                 for e in entries:
                     e["_kind"] = "zxart_prod"
                 _zxart_prefetch_names_for_entries(entries)
-                return ("byletter", entries, total, page, total_pages)
+                return ("byletter", entries, total, 1, 1)
 
             _fn = _fn_letter
 
@@ -1413,9 +1421,13 @@ def build_zxart_pane(
             )
             resp = zxart_fetch_json(path)
             if kind == "pictures":
+                # The parser's own kind stands: "zxart_picture", the one
+                # every consumer asks for (the tile's fetcher, the detail,
+                # the downloads, the favourites). Random used to restamp
+                # its pictures "zxart_pic", a kind nothing knows: each was
+                # then taken for a production with no picture, and its
+                # tile drew the "FILE" placeholder (reported on 9.7.84).
                 entries, _tot = zxart_parse_picture_list(resp)
-                for e in entries:
-                    e["_kind"] = "zxart_pic"
             else:
                 entries, _tot = zxart_parse_prod_list(resp)
                 for e in entries:

@@ -2573,7 +2573,7 @@ def _listen_session_inner(conn, stats, _test_commands=None):
                 else:
                     print(f'{timestamp()} | update COMPLETE: sync {v} is on '
                           'the card. The session will close - run .sync5 '
-                          "-listen on the Next, then 'version' here to "
+                          "on the Next, then 'version' here to "
                           'confirm.')
                     sendpacket(conn, b"Q", 0)
                 _goodbye_linger(conn)
@@ -3409,7 +3409,7 @@ for x in sys.argv[1:]:
               rejected. Example: -flask-connection-limit:5 ('=' also
               accepted).
         -forceexit / -forceexit=<host[:port]>
-            - One-shot: tell the Next connected in '.sync5 -L' (-l or -listen) to close
+            - One-shot: tell the Next connected with '.sync5' to close
               the connection and exit gracefully to BASIC, by calling the
               /forceexit route of an already-running HTTP bridge (default
               127.0.0.1:80 - this server's -w/-http, or the ZX-Next-Unite

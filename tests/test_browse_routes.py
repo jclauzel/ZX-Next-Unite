@@ -11,6 +11,7 @@ folder made here and removed at the end, never in the app's own.
 Run with: python test_browse_routes.py
 """
 import atexit
+import inspect
 import io
 import json
 import os
@@ -39,6 +40,7 @@ from zxnu_http_bridge import BRIDGE_TOKEN_HEADER, NextSyncHttpBridge   # noqa: E
 from zxnu_nextpic import RESERVED, decode_sheet                    # noqa: E402
 
 P_MAIN, P_NOSVC, P_TOKEN, P_SLOW, P_LIMIT, P_VERBOSE, P_PAD, P_SRC = range(18200, 18208)
+P_PROPS, P_UPDATE, P_UPDATE_TOKEN, P_UPDATE_NOSVC, P_KIND = range(18208, 18213)
 VERSION = zxnu_config.ZX_NEXT_UNITE_VERSION
 LEVEL = [round(v * 255 / 7) for v in range(8)]
 
@@ -2942,6 +2944,7 @@ def phase_token_guard():
     try:
         want = f"ERR missing or invalid {BRIDGE_TOKEN_HEADER}\n".encode()
         for path in ("/u/hello", "/u/list?mode=latest", "/u/sheet?t=4660", "/u/item?t=4660&i=0",
+                     "/u/item?t=4660&i=0&p=1", "/u/update?f=n2n&v=1.21.0",
                      "/u/pic?t=4660&i=0", "/u/files?t=4660&i=0", "/u/file?t=4660&i=0&f=0"):
             st, body, _ = http(P_TOKEN, path)
             check(f"no token: {path} -> 401, the bridge's own body", st == 401 and body == want,
@@ -3207,16 +3210,19 @@ def phase_real_sources():
              zxnu_api._http_fetch_bytes_with_retry)
     broken = set()
 
+    link = ["santa.nex"]
+
     def getit_fetch(path, timeout=10):
         asked.append(("getit", path, timeout))
-        return ("^IDID^022dd3^TITL^Santa & The Magic Wagon^LINK^santa.nex^FSIZ^364KB^AUTH^Hi8Bytes"
+        return (f"^IDID^022dd3^TITL^Santa & The Magic Wagon^LINK^{link[0]}^FSIZ^364KB^AUTH^Hi8Bytes"
                 "^HITS^12^MD5^abc^VER^1.2^DESC^A game.\r\nIts second line.^DATE^2026-11-30^URL^http://x^")
 
     def zxdb_fetch_json(path, **kw):                                       # noqa: F811
         asked.append(("zxdb", path, kw.get("timeout")))
         return {"_id": "0046485", "_source": {
             "title": "Atlantis", "genreType": "Arcade Game: Maze", "originalYearOfRelease": 2026,
-            "authors": [{"name": "Daleman"}], "remarks": "A remark.",
+            "authors": [{"name": "Daleman"}], "publishers": [{"name": "Daleman Soft"}],
+            "machineType": "ZX-Spectrum 48K", "language": "English", "remarks": "A remark.",
             "screens": [{"url": "/zxscreens/0046485/a-run-1.png", "type": "Running screen"},
                         {"url": "/zxscreens/0046485/a-load-1.png", "type": "Loading screen"}]}}
 
@@ -3227,6 +3233,7 @@ def phase_real_sources():
         if path.startswith("/export:zxProd/"):
             return {"responseData": {"zxProd": [{
                 "id": 606941, "title": "Go 9x9", "year": 2026, "description": "<p>A board game.</p>",
+                "votes": 3.91, "votesAmount": 7,
                 "imagesUrls": ["https://zxart.ee/a.webp", "https://zxart.ee/b.webp"],
                 "authorsInfo": [{"authorId": 5001}, {"authorId": 5002}], "groupsIds": [9001]}]}}
         if path.startswith("/action:filter/export:zxRelease/"):
@@ -3249,11 +3256,24 @@ def phase_real_sources():
         wait = zxnu_browse.DETAIL_REQUEST_TIMEOUT
         got = REAL_FETCH_DETAIL({"source": "getit", "id": "022dd3",
                                  "picture_url": "https://zxnext.uk/nx/022dd3/i/"})
-        check("GetIt: the entry's own record: its description on one line, version, date, one picture",
+        check("GetIt: the entry's own record, in ONE request: its description on one line, version, "
+              "date, one picture; as facts its file and its downloads - and no rating asked",
               asked == [("getit", "/nx/022dd3/f/", wait)] and got ==
               {"title": "Santa & The Magic Wagon", "author": "Hi8Bytes", "size": "364KB",
                "date": "2026-11-30", "version": "1.2", "description": "A game. Its second line.",
-               "pictures": ["https://zxnext.uk/nx/022dd3/i/"]}, (asked, got))
+               "pictures": ["https://zxnext.uk/nx/022dd3/i/"],
+               "facts": {"file": "santa.nex", "downloads": "12"}},
+              (asked, got))
+        for said in ("https://zxnext.uk/files/games/santa.nex", "games/2026/santa.nex",
+                     "games\\2026\\santa.nex", "/santa.nex"):
+            link[0] = said
+            got = REAL_FETCH_DETAIL({"source": "getit", "id": "022dd3", "picture_url": "u"})
+            check(f"GetIt: the File fact is the link's base name ({said})",
+                  got["facts"]["file"] == "santa.nex", got["facts"])
+        link[0] = ""
+        check("GetIt: no link is no File fact",
+              REAL_FETCH_DETAIL({"source": "getit", "id": "022dd3"})["facts"]["file"] == "")
+        link[0] = "santa.nex"
         del asked[:]
         entry = {"source": "zxdb", "id": "0046485", "picture_url": None}
         got = REAL_FETCH_DETAIL(entry)
@@ -3263,7 +3283,9 @@ def phase_real_sources():
               "every screen in the app's order",
               asked == [("zxdb", "/entries/0046485", wait)] and got ==
               {"title": "Atlantis", "author": "Daleman", "category": "Arcade Game: Maze",
-               "date": "2026", "description": "A remark.", "pictures": shots}, (asked, got))
+               "date": "2026", "description": "A remark.", "pictures": shots,
+               "facts": {"publisher": "Daleman Soft", "machine": "ZX-Spectrum 48K",
+                         "language": "English"}}, (asked, got))
         del asked[:]
         picture = REAL_FETCH_PICTURE(entry)
         check("ZXDB: the thumbnail after the detail asks for the record no second time, and is "
@@ -3284,7 +3306,8 @@ def phase_real_sources():
               got == {"title": "Go 9x9", "author": "Some Group, First Coder, Second Coder",
                       "date": 2026, "description": "<p>A board game.</p>",
                       "pictures": ["https://zxart.ee/a.webp", "https://zxart.ee/b.webp",
-                                   "https://zxart.ee/inlay.jpg"]}, got)
+                                   "https://zxart.ee/inlay.jpg"],
+                      "facts": {"votes": 7}}, got)
         broken.update(("/action:filter/export:zxRelease/", "/export:author/filter:zxProdId="))
         got = REAL_FETCH_DETAIL({"source": "zxart", "id": "606941"})
         check("zxArt: without its releases and its author list, fewer pictures and the names one by one",
@@ -3301,10 +3324,14 @@ def phase_real_sources():
               REAL_FETCH_DETAIL({"source": "itchio", "id": "1"}) == {})
         full = BrowseService._detail_of(
             {"title": "T", "author": "A", "category": "C", "size": "", "year": 1999,
-             "picture_url": "https://x/p.png"}, {"title": "", "description": "<b>D</b>", "date": 2001})
-        check("the service fills what a source left out from the list's own line",
+             "picture_url": "https://x/p.png"},
+            {"title": "", "description": "<b>D</b>", "date": 2001,
+             "facts": {"file": " a.zip ", "downloads": 595, "score": "", "votes": None}})
+        check("the service fills what a source left out from the list's own line, and keeps of its "
+              "facts the ones that are known",
               full == {"title": "T", "author": "A", "category": "C", "size": "", "date": "2001",
-                       "version": "", "description": "D", "pictures": ["https://x/p.png"]}, full)
+                       "version": "", "description": "D", "pictures": ["https://x/p.png"],
+                       "facts": {"file": "a.zip", "downloads": "595"}}, full)
     finally:
         (zxnu_api.getit_fetch, zxnu_api.zxdb_fetch_json, zxnu_api.zxart_fetch_json,
          zxnu_api._http_fetch_bytes_with_retry) = saved
@@ -3312,6 +3339,1088 @@ def phase_real_sources():
     check("a service made with no fetcher of its own uses the module's (here, this file's fake)",
           BrowseService(sources={})._pictures is None
           and zxnu_browse.fetch_picture is DEFAULT_PICTURES)
+
+
+def prop_records(body):
+    """The property lines of a /u/item body, as they are on the wire: where
+    the header says they are (after its description lines), 23 bytes each."""
+    at = 144 + 45 * body[8]
+    return [body[at + 23 * k:at + 23 * (k + 1)] for k in range((len(body) - at) // 23)]
+
+
+def prop(ink, label_len, text):
+    """A 23-byte property line assembled by hand, for comparison."""
+    return bytes((ink, label_len)) + field(text, 20) + b"\0"
+
+
+def phase_props():
+    print("=== /u/item?p=1: the property lines (GetIt-II's facts), and absent p as it always was ===")
+    table = {
+        # GetIt-II's own screen: Author em00k / File GetIt-II.zip / Size 37KB / Downloads 595 /
+        # GetIt id e1a936 / Date 05-11-26 / Rating five stars 9.9 (10).
+        "022dd3": {"title": "GetIT-II", "author": "em00k", "size": "37KB", "date": "05-11-26",
+                   "description": "New GetIT client.", "pictures": [pic_url("022dd3")],
+                   "facts": {"file": "GetIt-II.zip", "downloads": "595", "score": "9.9", "votes": "10"}},
+        # Every fact at once, a version too: nine for eight rows.
+        "aa0001": {"author": f"Jos{E_ACUTE} {chr(0xA9)}", "size": "12KB", "date": "2026-11-30",
+                   "version": "1.2", "description": "",
+                   "facts": {"file": "A-very-long-file-name-indeed.zip", "downloads": "7",
+                             "score": "7.4", "votes": "1234"}},
+        # No rating, no file, no downloads: fewer lines, nothing made up.
+        "aa0002": {"author": "Ann", "category": "Tool", "size": "9KB", "description": "",
+                   "facts": {"score": "", "votes": ""}},
+        "0046485": {"category": "Arcade Game: Maze", "author": "Daleman", "date": "2026",
+                    "description": "A maze.",
+                    "facts": {"publisher": "Daleman Soft", "machine": "ZX-Spectrum 48K",
+                              "language": "English"}},
+        "606941": {"author": "Some Group, First Coder, Second Coder", "description": "<p>Go.</p>",
+                   "facts": {"votes": 7}},
+        "z1": {"pictures": []},
+        "z3": {"author": "Someone", "pictures": []},
+        "z5": {"pictures": []},
+    }
+    gate = threading.Event()
+    service, _src = make_service(details=FakeDetails(table, slow=("g00003",), gate=gate))
+    bridge = start(P_PROPS, service)
+    white, yellow = 0xFF, 0xFC
+    try:
+        t = int.from_bytes(http(P_PROPS, "/u/list?mode=latest")[1][10:12], "little")
+        where = {}
+        for page in (1, 2, 3):
+            where.update({e["id"]: e["i"] for e in json.loads(http(
+                P_PROPS, f"/u/list?mode=latest&t={t}&n=12&page={page}&json=1")[1])["entries"]})
+
+        def item(entry_id, extra=""):
+            return http(P_PROPS, f"/u/item?t={t}&i={where[entry_id]}{extra}")
+
+        # ---- absent p: what 9.7.84 sends, to the byte ----
+        st, plain, hd = item("022dd3")
+        check("absent p: the record as it always was - 16 + 128 + 45 a line, header bytes 14 and 15 "
+              "both 0",
+              st == 200 and len(plain) == 144 + 45 and plain[8] == 1 and plain[14:16] == b"\0\0"
+              and hd.get("Content-Length") == str(144 + 45), (st, len(plain), plain[:16].hex()))
+        for extra in ("&p=0", "&p=2", "&p=", "&p=yes", "&p=11"):
+            check(f"{extra[1:]}: anything else than p=1 is the same answer, byte for byte",
+                  item("022dd3", extra)[1] == plain)
+        j = json.loads(item("022dd3", "&json=1")[1])
+        check("absent p, the JSON twin has no props either", "props" not in j and j["bytes"] == 189, j)
+
+        # ---- p=1: GetIt, eight lines ----
+        st, body, hd = item("022dd3", "&p=1")
+        want = [prop(white, 10, b"Author    em00k"), prop(white, 5, b"File GetIt-II.zip"),
+                prop(white, 10, b"Size      37KB"), prop(white, 10, b"Downloads 595"),
+                prop(white, 10, b"GetIt id  022dd3"), prop(white, 10, b"Date      05-11-26"),
+                prop(white, 10, b"Category  Game"), prop(yellow, 7, b"Rating ***** 9.9(10)")]
+        check("p=1: Content-Length is 144 + 45 x lines + 23 x props, exactly; header byte 14 the "
+              "number of lines, byte 15 their length, 23",
+              st == 200 and len(body) == 144 + 45 + 23 * 8 == int(hd.get("Content-Length"))
+              and body[14] == 8 and body[15] == 23, (st, len(body), body[:16].hex()))
+        check("p=1: everything before the property lines is the record without them, but the two "
+              "header bytes", body[:14] == plain[:14] and body[16:189] == plain[16:], body[:16].hex())
+        check("p=1, GetIt: GetIt-II's own facts in its order, then the category, the rating last "
+              "in yellow with its stars, score and votes; a value that does not fit beside a "
+              "padded label is pulled left, not cut",
+              prop_records(body) == want, prop_records(body))
+        j = json.loads(item("022dd3", "&p=1&json=1")[1])
+        check("p=1, the JSON twin: props as {label, value, ink}, the values whole",
+              j["props"] == [
+                  {"label": "Author", "value": "em00k", "ink": white},
+                  {"label": "File", "value": "GetIt-II.zip", "ink": white},
+                  {"label": "Size", "value": "37KB", "ink": white},
+                  {"label": "Downloads", "value": "595", "ink": white},
+                  {"label": "GetIt id", "value": "022dd3", "ink": white},
+                  {"label": "Date", "value": "05-11-26", "ink": white},
+                  {"label": "Category", "value": "Game", "ink": white},
+                  {"label": "Rating", "value": "***** 9.9(10)", "ink": yellow}]
+              and j["bytes"] == len(body), j.get("props"))
+
+        # ---- nine facts for eight rows; a value cut; a text that is not ASCII ----
+        st, body, _ = item("aa0001", "&p=1")
+        got = prop_records(body)
+        check("nine facts: still eight lines, none dropped - the version shares the size's line",
+              st == 200 and body[14] == 8 and len(body) == 144 + 23 * 8
+              and prop(white, 10, b"Size      12KB v1.2") in got
+              and not any(r[2:].startswith(b"Version") for r in got), got)
+        check("a value too long for its line, no row to spare: cut by the PC, ending with '..'",
+              prop(white, 5, b"File A-very-long-f..") in got, got)
+        check("a text that is not ASCII is transliterated; the copyright sign spelled out (32..126 "
+              "alone on these lines)",
+              prop(white, 10, b"Author    Jose (c)") in got
+              and all(32 <= c <= 126 for r in got for c in r[2:22].rstrip(b"\0")), got)
+        check("four digits of votes: the rating gives up its space before its votes",
+              got[-1] == prop(yellow, 7, b"Rating ****7.4(1234)"), got[-1])
+        check("every line: 23 bytes, an ink, a label length of 0 to 20, 20 bytes of text, a NUL",
+              all(len(r) == 23 and r[1] <= 20 and r[22] == 0 for r in got))
+
+        # ---- fewer facts: fewer lines, never a made-up value ----
+        st, body, _ = item("aa0002", "&p=1")
+        got = prop_records(body)
+        check("an entry with no file, no downloads, no date and no rating has no such line",
+              st == 200 and body[14] == len(got) == 4 and body[15] == 23
+              and [r[2:22].rstrip(b"\0").split(b" ")[0] for r in got]
+              == [b"Author", b"Size", b"GetIt", b"Category"], got)
+
+        # ---- 0 and 1 line ----
+        st, body, hd = item("z5", "&p=1")
+        check("0 lines: an entry its source knows nothing of - byte 14 is 0, byte 15 is 0, and the "
+              "length is the record's alone",
+              st == 200 and body[14:16] == b"\0\0" and len(body) == 144 + 45 * body[8]
+              and hd.get("Content-Length") == str(len(body)), (len(body), body[:16].hex()))
+        j = json.loads(item("z5", "&p=1&json=1")[1])
+        check("0 lines, the JSON twin: an empty list", j["props"] == [], j.get("props"))
+        st, body, _ = item("z3", "&p=1")
+        check("1 line: 144 + 45 x lines + 23",
+              st == 200 and body[14] == 1 and body[15] == 23 and len(body) == 144 + 45 * body[8] + 23
+              and prop_records(body) == [prop(white, 10, b"Author    Someone")], prop_records(body))
+
+        # ---- zxArt: its rating stays, with its votes when zxArt gives them ----
+        st, body, _ = item("606941", "&p=1")
+        check("zxArt: author (on two lines while a row is spare), year, and the rating it always "
+              "showed - stars, 3.9/5, the votes",
+              st == 200 and prop_records(body) == [
+                  prop(white, 7, b"Author Some Group,"), prop(white, 0, b"  First Coder, Sec.."),
+                  prop(white, 10, b"Year      2026"), prop(yellow, 7, b"Rating **** 3.9/5(7)")],
+              prop_records(body))
+        st, body, _ = item("z1", "&p=1")
+        check("zxArt: a rating with no vote count known is the rating alone",
+              prop_records(body) == [prop(white, 10, b"Year      1991"),
+                                     prop(yellow, 7, b"Rating ***** 5.0/5")], prop_records(body))
+        check("...and the header's own rating byte is what it was", body[6] == 50)
+
+        # ---- ZXDB ----
+        st, body, _ = item("0046485", "&p=1")
+        check("ZXDB: author, publisher, genre, year, machine, language - a long value on a second "
+              "line while rows are spare, cut once they are not",
+              st == 200 and prop_records(body) == [
+                  prop(white, 10, b"Author    Daleman"),
+                  prop(white, 10, b"Publisher Daleman"), prop(white, 0, b"  Soft"),
+                  prop(white, 6, b"Genre Arcade Game:"), prop(white, 0, b"  Maze"),
+                  prop(white, 10, b"Year      2026"),
+                  prop(white, 8, b"Machine ZX-Spectru.."),
+                  prop(white, 10, b"Language  English")], prop_records(body))
+
+        # ---- pending ----
+        st, body, _ = item("g00003", "&p=1&w=0")
+        check("p=1, pending: the header alone, no line counted yet",
+              st == 200 and len(body) == 16 and body[3] == 1 and body[14:16] == b"\0\0", body.hex())
+        j = json.loads(item("g00003", "&p=1&w=0&json=1")[1])
+        check("p=1, pending, the JSON twin: no props yet", j["state"] == "pending" and j["props"] == [], j)
+        gate.set()
+        check("...then whole, with its lines",
+              wait_until(lambda: item("g00003", "&p=1&w=0")[1][3:4] == b"\0")
+              and item("g00003", "&p=1")[1][14] >= 3)
+
+        # ---- the service's own item() ----
+        got = service.item(t, where["022dd3"], props=True)
+        check("item(props=True): the props, and a body that carries their lines",
+              [p["label"] for p in got["props"]] == ["Author", "File", "Size", "Downloads", "GetIt id",
+                                                    "Date", "Category", "Rating"]
+              and len(got["body"]) == 144 + 45 + 23 * 8 and "_prop_lines" not in got, got["props"])
+        got = service.item(t, where["022dd3"])
+        check("item(): without props, neither the key nor the lines",
+              "props" not in got and len(got["body"]) == 189)
+    finally:
+        gate.set()
+        bridge.stop()
+
+    # ---- the composers by themselves: itch.io, the update, the limits ----
+    entry = {"source": "itchio", "id": "1002", "title": "ZX Next Transfer", "rating": None}
+    detail = {"author": "Hi8Bytes", "category": "tool", "size": "", "date": "", "version": "", "facts": {}}
+    check("itch.io: what the library's record gives - the author and the type",
+          zxnu_browse.prop_lines(zxnu_browse.entry_props(entry, detail))
+          == [(white, 10, "Author    Hi8Bytes"), (white, 10, "Type      tool")])
+    entry = {"source": "itchio", "id": "u", "rating": None,
+             "update": {"flavor": "zxnt", "version": "1.22.0", "product": "ZX Next Transfer"}}
+    check("the program's own update: Version, For, Size",
+          zxnu_browse.prop_lines(zxnu_browse.entry_props(entry, dict(detail, size=""), "197KB"))
+          == [(white, 10, "Version   1.22.0"), (white, 4, "For ZX Next Transfer"),
+              (white, 10, "Size      197KB")])
+    many = [{"label": f"L{k}", "value": "v", "ink": white} for k in range(12)]
+    check("never more than eight lines, each of twenty characters at the most",
+          len(zxnu_browse.prop_lines(many)) == 8
+          and all(len(text) <= 20 for _ink, _n, text in zxnu_browse.prop_lines(
+              [{"label": "A label far too long", "value": "x" * 90, "ink": white}] * 8)))
+    check("a rating of nothing is no line; nor is one that is not a number",
+          zxnu_browse.rating_prop("", 10) is None and zxnu_browse.rating_prop("0", 10, 3) is None
+          and zxnu_browse.rating_prop("n/a", 10) is None)
+    check("GetIt-II's rounding: 9.9 of 10 is five stars, 7.4 is four, 0.9 none",
+          [zxnu_browse.rating_prop(s, 10, 1)["value"] for s in ("9.9", "7.4", "0.9")]
+          == ["***** 9.9(1)", "**** 7.4(1)", "0.9(1)"])
+
+    # ---- zxArt's party facts: a name or nothing, a place or nothing ----
+    pic = {"source": "zxart", "id": "p", "title": "A picture", "rating": None, "picture": True}
+
+    def shown(**facts):
+        return [(p["label"], p["value"]) for p in zxnu_browse.entry_props(
+            pic, dict(detail, author="", category="", facts=facts))]
+    check("a party is shown by its name, its place when it is one",
+          shown(party="Chaos Constructions 2019", place="3")
+          == [("Party", "Chaos Constructions 2019"), ("Place", "3")], shown(party="CC", place="3"))
+    check("place 0 is no place: no line for 0, '0', nothing, or what is no number",
+          all(shown(place=v) == [] for v in (0, "0", " 0 ", "", None, "-1", "n/a")),
+          [shown(place=v) for v in (0, "0", " 0 ", "", None, "-1", "n/a")])
+    check("a party that is only a number (zxArt's partyId) is no line: a party is shown by name",
+          all(shown(party=v) == [] for v in (311, "311", " 311 ", "", None, 0)),
+          [shown(party=v) for v in (311, "311", " 311 ", "", None, 0)])
+
+    # ---- GetIt's rating: one switch; ONE attempt, for the property lines alone ----
+    check("GetIt's rating request is ON as shipped (9.7.85: the rating is what was asked for)",
+          zxnu_browse.GETIT_RATING_REQUEST is True)
+    calls, answer = [], [b"9.9:10"]
+
+    def fetch_once(url, headers=None, timeout=None):
+        calls.append((url, dict(headers or {}), timeout))
+        if isinstance(answer[0], Exception):
+            raise answer[0]
+        return answer[0]
+    saved = (zxnu_browse._fetch_once, zxnu_browse.GETIT_RATING_REQUEST)
+    zxnu_browse._fetch_once = fetch_once
+    try:
+        check("_getit_rating: 'score:votes', by ONE request with GetIt's user agent and the short wait",
+              zxnu_browse._getit_rating("022dd3") == ("9.9", "10") and calls == [
+                  (zxnu_config.GETIT_BASE_URL + "/nx/022dd3/r/",
+                   {"User-Agent": zxnu_config.GETIT_USER_AGENT}, zxnu_browse.RATING_REQUEST_TIMEOUT)],
+              calls)
+        for said, why in ((b"0:0", "an entry nobody rated"), (b"", "an empty answer"),
+                          (b"<html>404</html>", "an answer that is not a rating"),
+                          (OSError("timed out"), "a request that fails")):
+            del calls[:]
+            answer[0] = said
+            check(f"_getit_rating: {why} is no rating - and ONE attempt, never a second",
+                  zxnu_browse._getit_rating("022dd3") == ("", "") and len(calls) == 1, calls)
+        answer[0] = b"9.9:10"
+        check("the one request is no retrying fetcher: _fetch_once has no loop and no sleep",
+              not any(word in inspect.getsource(saved[0]) for word in ("for ", "while ", "sleep", "retry")))
+
+        def rating_service(fail=()):
+            return make_service(details=FakeDetails(fail=set(fail)))
+
+        # Off (the switch): nothing leaves the PC, whatever is asked.
+        zxnu_browse.GETIT_RATING_REQUEST = False
+        del calls[:]
+        service, _src = rating_service()
+        t = service.query("latest", src="getit")["t"]
+        first = service.item(t, 0, props=True)
+        check("switched off: the property lines are asked and NO rating request is made; the entry "
+              "is complete, with no rating of GetIt's",
+              calls == [] and first["state"] == "complete"
+              and service._results[t].items[0].rating is None, (calls, first["state"]))
+
+        # On: once per entry, for the property lines alone.
+        zxnu_browse.GETIT_RATING_REQUEST = True
+        service, _src = rating_service()
+        t = service.query("latest", src="getit")["t"]
+        plain = service.item(t, 0)
+        check("switched on: the detail asked WITHOUT its property lines makes no rating request",
+              calls == [] and plain["state"] == "complete", calls)
+        got = service.item(t, 0, props=True)
+        check("...asked WITH them: one request, and the rating is a fact of the entry",
+              len(calls) == 1 and got["state"] == "complete"
+              and service._results[t].items[0].rating == ("9.9", "10"), (calls, got["state"]))
+        for _again in range(3):
+            service.item(t, 0, props=True)
+        check("...asked again and again: still that one request (the answer is kept with the entry)",
+              len(calls) == 1, calls)
+        del calls[:]
+        answer[0] = OSError("timed out")
+        got = service.item(t, 1, props=True)
+        for _again in range(3):
+            service.item(t, 1, props=True)
+        check("a rating request that fails: the entry is complete without it, and it is not asked "
+              "again - one attempt, in all",
+              len(calls) == 1 and got["state"] == "complete"
+              and service._results[t].items[1].rating == ("", ""), (calls, got["state"]))
+        answer[0] = b"9.9:10"
+
+        # Never for an entry whose own detail failed, nor for another source's.
+        del calls[:]
+        service, _src = rating_service(fail={getit_entries()[0]["id"]})
+        t = service.query("latest", src="getit")["t"]
+        try:
+            service.item(t, 0, props=True)
+            check("an entry whose source gave no detail: its 502", False)
+        except BrowseError as ex:
+            check("an entry whose source gave no detail: its 502, and NO rating request for it",
+                  ex.http_status == 502 and calls == [], (ex.http_status, calls))
+        service, _src = make_service()
+        snap = service.query("latest")
+        for k, e in enumerate(snap["entries"]):
+            if e["source"] != "getit":
+                try:
+                    service.item(snap["t"], k, props=True)
+                except BrowseError:
+                    pass
+        check("no rating request for an entry of another source", calls == [], calls)
+    finally:
+        zxnu_browse._fetch_once, zxnu_browse.GETIT_RATING_REQUEST = saved
+
+
+class UpdateFolder:
+    """An update source that points at a folder: `versions` maps a flavor to
+    the version it offers (a Next that has that one or a newer is offered
+    nothing), the file being <folder>/zxnextremote-<flavor>.nex. `gate` holds
+    a fetch; `fail` makes it raise. `asked` lists the asks, `fetched` the
+    fetches. Like ZxnrUpdateSource it has ask(), which gives the reason
+    WITH the answer, and holds no reason of its own."""
+
+    def __init__(self, folder, versions, gate=None, fail=None):
+        self.folder, self.versions, self.gate, self.fail = folder, versions, gate, fail
+        self.asked, self.fetched = [], []
+        self.raises = self.says = None
+
+    def __call__(self, flavor, have):
+        return self.ask(flavor, have)[0]
+
+    def ask(self, flavor, have):
+        self.asked.append((flavor, have))
+        if self.raises is not None:
+            raise self.raises
+        if self.says is not None:
+            return self.says, ""
+        version = self.versions.get(flavor)
+        mine = tuple(int(p) for p in have.split(".") if p)
+        if not version or tuple(int(p) for p in version.split(".")) <= mine:
+            return None, "up to date (the folder has %s)" % (version or "nothing")
+
+        def fetch():
+            self.fetched.append(flavor)
+            if self.gate is not None:
+                self.gate.wait(30)
+            if self.fail is not None:
+                raise self.fail
+            return os.path.join(self.folder, f"zxnextremote-{flavor}.nex")
+        return {"version": version, "fetch": fetch}, ""
+
+
+def phase_update():
+    print("=== /u/update: the program's own update, asked by the Next, and its one-entry result ===")
+    folder = os.path.join(new_root(), "pkg")
+    os.makedirs(folder)
+    nex = b"Next" + bytes(range(256)) * 9 + b"the end"         # 2315 bytes: three slices
+    for flavor in ("n2n", "zxnt"):
+        with open(os.path.join(folder, f"zxnextremote-{flavor}.nex"), "wb") as f:
+            f.write(nex)
+    with open(os.path.join(folder, "not-for-the-next.txt"), "wb") as f:
+        f.write(b"a neighbour of the .nex, never listed and never served")
+    source = UpdateFolder(folder, {"n2n": "1.22.0", "zxnt": "1.22.0", "httpbridge": "1.21.0"})
+    service, _src = make_service(update_source=source)
+    logs = []
+    bridge = start(P_UPDATE, service, log=logs.append)
+    bare = start(P_UPDATE_NOSVC, None)
+    try:
+        # ---- 501, and the 400s ----
+        st, body, _ = http(P_UPDATE_NOSVC, "/u/update?f=n2n&v=1.21.0")
+        check("a bridge with no catalogue service: 501",
+              st == 501 and body == b"ERR this bridge has no catalogue service\n", (st, body))
+        for path, why in (("/u/update", "no f"), ("/u/update?v=1.21.0", "no f"),
+                          ("/u/update?f=n2n", "no v"), ("/u/update?f=n2n&v=", "an empty v"),
+                          ("/u/update?f=next&v=1.21.0", "a flavor that is none"),
+                          ("/u/update?f=n2n&v=1.21a", "a v with a letter"),
+                          ("/u/update?f=n2n&v=1.21.0-beta", "a v with more than digits and dots"),
+                          ("/u/update?f=n2n&v=...", "a v with no digit"),
+                          ("/u/update?f=n2n&v=1.", "a v that ends on a dot"),
+                          ("/u/update?f=n2n&v=1..2", "a v with two dots in a row"),
+                          ("/u/update?f=n2n&v=.1", "a v that starts with a dot"),
+                          ("/u/update?f=n2n&v=1.21.", "a version and a dot"),
+                          ("/u/update?f=n2n&v=123456789.12", "a v of twelve characters")):
+            st, body, _ = http(P_UPDATE, path)
+            check(f"{why}: 400, the usual refusal", st == 400 and body.startswith(b"ERR "), (st, body))
+        st, body, _ = http(P_UPDATE, "/u/update?f=n2n&json=1")
+        check("a 400, the JSON shape", st == 400 and json.loads(body)["status"] == 400, (st, body))
+        check("a refused ask asked the update source nothing", source.asked == [])
+
+        # ---- 204: nothing newer ----
+        for have, why in (("1.22.0", "the same version"), ("1.22.1", "a Next that is newer"),
+                          ("2.0", "a Next that is much newer")):
+            st, body, hd = http(P_UPDATE, f"/u/update?f=n2n&v={have}")
+            check(f"{why}: 204, Content-Length 0, no body",
+                  st == 204 and body == b"" and hd.get("Content-Length") == "0", (st, body, hd))
+        st, body, _ = http(P_UPDATE, "/u/update?f=httpbridge&v=1.21.0")
+        check("a flavor the source has nothing newer for: 204", st == 204 and body == b"")
+        st, body, _ = http(P_UPDATE, "/u/update?f=n2n&v=1.22.0&json=1")
+        check("nothing newer, the JSON twin: 200 and update false",
+              st == 200 and json.loads(body) == {"ok": True, "update": False}, (st, body))
+        check("each of those asks is a line on the console, with who asked and why not",
+              sum("asked for an update: up to date (the folder has 1.22.0)" in ln for ln in logs) == 4
+              and any("127.0.0.1 (ZX Next Remote n2n 1.22.1) asked for an update: up to date" in ln
+                      for ln in logs), logs)
+        check("an ask that offers nothing makes no result", not service._results)
+
+        # ---- a source that is not to be believed, or fails: 204, with the reason ----
+        for says, why in (({"version": "1.22.0-beta", "fetch": lambda: ""}, "a version with a letter"),
+                          ({"version": "", "fetch": lambda: ""}, "an empty version"),
+                          ({"version": "123456789.12", "fetch": lambda: ""}, "twelve characters"),
+                          ({"version": "....", "fetch": lambda: ""}, "no digit"),
+                          ({"version": "1.22.", "fetch": lambda: ""}, "a version that ends on a dot"),
+                          ({"version": "1..22", "fetch": lambda: ""}, "two dots in a row"),
+                          ({"version": "1.22.0"}, "no fetch"), ("1.22.0", "not a dict")):
+            source.says = says
+            st, body, _ = http(P_UPDATE, "/u/update?f=n2n&v=1.21.0")
+            check(f"the source answers {why}: refused, 204", st == 204 and body == b"", (st, body))
+        source.says, source.raises = None, OSError("no network")
+        st, body, _ = http(P_UPDATE, "/u/update?f=n2n&v=1.21.0")
+        check("the source raises: 204, never an update made of a failure", st == 204 and body == b"")
+        source.raises = None
+        check("...and the console says why each time",
+              sum("the update source's answer cannot be sent" in ln for ln in logs) == 8
+              and any("the update source failed (OSError: no network)" in ln for ln in logs), logs[-10:])
+        check("still no result", not service._results)
+
+        # ---- the plain hook, with no ask(): update_source(flavor, have) ----
+        plain = make_service(update_source=lambda flavor, have: None)[0]
+        check("a source that is only a callable still answers: None is nothing newer, the reason "
+              "the service's own",
+              plain.update("n2n", "1.21.0") == {"update": False, "why": "up to date"})
+        fetched = make_service(update_source=lambda flavor, have: {
+            "version": "9.9", "fetch": lambda: ""})[0].update("zxnt", "1.21.0")
+        check("...and its dict is the update", fetched["update"] and fetched["version"] == "9.9", fetched)
+
+        # ---- the reason comes back with the answer: never another Next's ----
+        class TwoAtOnce:
+            """Two asks inside the source at the same moment, each with its own reason."""
+            def __init__(self):
+                self.inside = threading.Barrier(2, timeout=10)
+
+            def ask(self, flavor, have):
+                self.inside.wait()              # both asks are in before either answers
+                return None, f"up to date for {flavor} {have}"
+        both, said = make_service(update_source=TwoAtOnce())[0], {}
+
+        def one(flavor, have):
+            said[flavor] = both.update(flavor, have)["why"]
+        pair = [threading.Thread(target=one, args=a) for a in (("n2n", "1.1"), ("zxnt", "2.2"))]
+        for th in pair:
+            th.start()
+        for th in pair:
+            th.join(15)
+        check("two Nexts asking at the same moment are each told their own reason",
+              said == {"n2n": "up to date for n2n 1.1", "zxnt": "up to date for zxnt 2.2"}, said)
+
+        # ---- no source at all: 204 ----
+        check("a service with no update source: nothing newer, ever",
+              make_service()[0].update("n2n", "0.0.1") == {
+                  "update": False, "why": "this service has no update source"})
+
+        # ---- 200 ----
+        del logs[:]
+        st, body, hd = http(P_UPDATE, "/u/update?f=n2n&v=1.21.0")
+        t = int.from_bytes(body[3:5], "little")
+        check("a newer version: 200, 'U' 'P' 1, the result's token, the version's text and nothing "
+              "after it",
+              st == 200 and body == b"UP\x01" + t.to_bytes(2, "little") + b"1.22.0" and 1 <= t <= 65535
+              and hd.get("Content-Type") == "application/octet-stream"
+              and hd.get("Content-Length") == "11", (st, body, hd))
+        check("the console: who asked, and what was offered",
+              any("127.0.0.1 (ZX Next Remote n2n 1.21.0) asked for an update: 1.22.0 offered" in ln
+                  for ln in logs), logs)
+        check("the ask fetched nothing: the file is had when the manifest is asked for",
+              source.fetched == [])
+        st, body, _ = http(P_UPDATE, "/u/update?f=n2n&v=1.21.0&json=1")
+        check("the JSON twin, and the same result for the same update asked again",
+              st == 200 and json.loads(body) == {"ok": True, "update": True, "version": "1.22.0", "t": t},
+              (st, body))
+        st, body, _ = http(P_UPDATE, "/u/update?f=n2n&v=1.9.3")
+        check("1.9.3 is older than 1.22.0: dotted numbers, not text", st == 200 and body[5:] == b"1.22.0")
+
+        # ---- the result walked: list ----
+        st, body, _ = http(P_UPDATE, f"/u/list?mode=latest&page=1&n=12&t={t}&w=0")
+        title = b"ZX Next Remote 1.22.0"
+        check("/u/list with that t: one page, one entry, complete, no source failed or pending",
+              st == 200 and len(body) == 16 + 96 and body[:8] == bytes((0x55, 0x4C, 1, 0, 1, 1, 1, 0))
+              and body[8:10] == b"\x01\x00" and int.from_bytes(body[10:12], "little") == t
+              and body[12] == 0 and body[13] == 96 and body[14] == 0, body[:16].hex())
+        check("the entry: a download offered, no picture, the program's name and the new version, "
+              "its author",
+              records_of(body) == [record(0x02, 3, 255, title, b"Julien Clauzel Hi8Bytes", b"Update")],
+              records_of(body))
+        wrong = []
+        for extra, code in (("&src=getit", 1), ("&src=zxdb", 2), ("&src=zxart", 3), ("&src=itchio", 4),
+                            ("&src=all", 0), ("", 0)):
+            for mode in ("latest", "random", "search&q=santa"):
+                st, again, _ = http(P_UPDATE, f"/u/list?mode={mode}&page=1&n=12&t={t}&w=0{extra}")
+                if not (st == 200 and again[14] == code and again[16:] == body[16:]
+                        and again[:14] == body[:14]):
+                    wrong.append((mode, extra, st, again[:16].hex()))
+        check("/u/list with that t answers its one page whatever mode and src say, and says back "
+              "the src it was asked (a Next refuses a list under another name)", not wrong, wrong)
+        j = json.loads(http(P_UPDATE, f"/u/list?t={t}&json=1&src=zxart")[1])
+        check("the list's JSON twin",
+              j["total"] == 1 and j["state"] == "complete" and j["src"] == "zxart" and j["entries"] == [{
+                  "i": 0, "source": "itchio", "id": "zxnextremote-n2n-1.22.0",
+                  "title": "ZX Next Remote 1.22.0", "author": "Julien Clauzel Hi8Bytes",
+                  "category": "Update", "size": "", "year": 0, "rating": None, "picture": False,
+                  "download": True}], j)
+        st, sheet, _ = http(P_UPDATE, f"/u/sheet?t={t}&page=1&n=12&w=2")
+        check("its sheet: one cell, no picture, and nothing fetched for it",
+              st == 200 and sheet[:2] == b"US" and service._pictures.calls == [], (st, sheet[:16].hex()))
+
+        # ---- item ----
+        st, body, _ = http(P_UPDATE, f"/u/item?t={t}&i=0&p=1")
+        lines = [ln.rstrip(b"\0").decode() for ln in item_lines(body[:144 + 45 * body[8]])]
+        check("/u/item: the entry, a download offered, no picture, its few lines of 44 characters "
+              "at the most",
+              st == 200 and body[:8] == bytes((0x55, 0x49, 1, 0, 0x02, 3, 255, 0))
+              and 3 <= body[8] <= 6 and all(len(ln) <= 44 for ln in lines)
+              and item_fields(body)[:2] == [field(title, 48), field(b"Julien Clauzel Hi8Bytes", 24)]
+              and item_fields(body)[5] == field(b"1.22.0", 12), (body[:16].hex(), lines))
+        said = " ".join(lines)
+        check("...which say what it is, where D writes it, and to start the program again",
+              "update of the program you are running" in said and "c:/games" in said
+              and "start it again" in said, said)
+        check("its property lines: Version and For; the size is not known before the file is had",
+              prop_records(body) == [prop(0xFF, 10, b"Version   1.22.0"),
+                                     prop(0xFF, 4, b"For ZX Next Remote")], prop_records(body))
+
+        # ---- files, file ----
+        st, body, _ = http(P_UPDATE, f"/u/files?t={t}&i=0")
+        crc = crc_of(nex)
+        check("/u/files: ready, ONE file, '@zxnextremote-n2n.nex' - the '@' for \"the program "
+              "itself\" - with its real size and CRC-32",
+              st == 200 and body[:8] == bytes((0x55, 0x46, 1, 0, 100, 1, 136, 0))
+              and body[8:10] == b"\x01\x00" and int.from_bytes(body[12:16], "little") == len(nex)
+              and file_records(body) == [(len(nex), crc, "@zxnextremote-n2n.nex")],
+              (body[:16].hex(), file_records(body)))
+        check("the file was had once, when the manifest was asked for", source.fetched == ["n2n"])
+        j = json.loads(http(P_UPDATE, f"/u/files?t={t}&i=0&json=1")[1])
+        check("the manifest's JSON twin",
+              j["state"] == "ready" and j["files"] == 1 and j["records"] == [
+                  {"f": 0, "path": "@zxnextremote-n2n.nex", "length": len(nex), "crc": crc}], j)
+        st, body, hd = http(P_UPDATE, f"/u/file?t={t}&i=0&f=0")
+        check("/u/file: the .nex whole", st == 200 and body == nex
+              and hd.get("Content-Length") == str(len(nex)), (st, len(body)))
+        pieces = [http(P_UPDATE, f"/u/file?t={t}&i=0&f=0&s={s}")[1] for s in range(3)]
+        check("/u/file: and in slices of 1024 bytes",
+              [len(p) for p in pieces] == [1024, 1024, len(nex) - 2048] and b"".join(pieces) == nex,
+              [len(p) for p in pieces])
+        check("/u/file: a slice past its end, and a second file, are 400s: the folder's other file "
+              "is not in the manifest",
+              http(P_UPDATE, f"/u/file?t={t}&i=0&f=0&s=3")[0] == 400
+              and http(P_UPDATE, f"/u/file?t={t}&i=0&f=1")[0] == 400)
+        st, body, _ = http(P_UPDATE, f"/u/item?t={t}&i=0&p=1")
+        check("once the file is on this PC the entry's lines give its size",
+              prop_records(body)[-1] == prop(0xFF, 10, b"Size      2KB"), prop_records(body))
+        check("an entry past the one: 400", http(P_UPDATE, f"/u/item?t={t}&i=1")[0] == 400)
+
+        # ---- ZX Next Transfer: its own name, its own file ----
+        st, body, _ = http(P_UPDATE, "/u/update?f=zxnt&v=1.21.0")
+        t2 = int.from_bytes(body[3:5], "little")
+        st, body, _ = http(P_UPDATE, f"/u/list?mode=latest&t={t2}&w=0")
+        check("flavor zxnt: another result, titled ZX Next Transfer",
+              t2 != t and records_of(body)[0][4:52] == field(b"ZX Next Transfer 1.22.0", 48),
+              records_of(body))
+        j = json.loads(http(P_UPDATE, f"/u/files?t={t2}&i=0&json=1")[1])
+        check("...and its manifest names '@zxnextremote-zxnt.nex'",
+              [r["path"] for r in j["records"]] == ["@zxnextremote-zxnt.nex"], j)
+
+        # ---- a fetch that takes its time, then one that fails ----
+        gate = threading.Event()
+        slow = UpdateFolder(folder, {"n2n": "1.23.0"}, gate=gate)
+        service._update_source = slow
+        t3 = int.from_bytes(http(P_UPDATE, "/u/update?f=n2n&v=1.22.0")[1][3:5], "little")
+        st, body, _ = http(P_UPDATE, f"/u/files?t={t3}&i=0&w=0")
+        check("while the package is still being fetched the manifest is \"being prepared\" (state 1)",
+              st == 200 and body[3] == 1 and body[5] == 0 and len(body) == 16, body.hex())
+        check("...and its file is not to be had yet: 409",
+              http(P_UPDATE, f"/u/file?t={t3}&i=0&f=0")[0] == 409)
+        gate.set()
+        check("...then ready, as for any entry",
+              wait_until(lambda: http(P_UPDATE, f"/u/files?t={t3}&i=0&w=0")[1][3] == 0))
+        broken = UpdateFolder(folder, {"n2n": "1.24.0"}, fail=RuntimeError("itch.io said no"))
+        service._update_source = broken
+        t4 = int.from_bytes(http(P_UPDATE, "/u/update?f=n2n&v=1.22.0")[1][3:5], "little")
+        st, body, _ = http(P_UPDATE, f"/u/files?t={t4}&i=0")
+        check("a fetch that raises: the manifest has failed, with a line for the Next",
+              st == 200 and body[3] == 2 and body[16:80] == field(b"The download failed", 64),
+              body[:40])
+        gone = UpdateFolder(os.path.join(folder, "nowhere"), {"n2n": "1.25.0"})
+        service._update_source = gone
+        t5 = int.from_bytes(http(P_UPDATE, "/u/update?f=n2n&v=1.22.0")[1][3:5], "little")
+        st, body, _ = http(P_UPDATE, f"/u/files?t={t5}&i=0")
+        check("a fetch that gives a file that is not there: failed, and said so",
+              st == 200 and body[3] == 2
+              and body[16:80] == field(b"The update's file is not on the PC", 64), body[:60])
+        check("the results of five updates are five results; none was joined by a Latest",
+              len({t, t2, t3, t4, t5}) == 5
+              and int.from_bytes(http(P_UPDATE, "/u/list?mode=latest")[1][10:12], "little")
+              not in (t, t2, t3, t4, t5))
+    finally:
+        bridge.stop()
+        bare.stop()
+
+    # ---- the token guard ----
+    source = UpdateFolder(folder, {"n2n": "1.22.0"})
+    service, _src = make_service(update_source=source)
+    bridge = start(P_UPDATE_TOKEN, service, auth_token="S3cret-token")
+    try:
+        st, body, _ = http(P_UPDATE_TOKEN, "/u/update?f=n2n&v=1.21.0")
+        check("behind the token guard like every /u/ route: no token, 401, and nothing asked",
+              st == 401 and source.asked == [], (st, body))
+        st, body, _ = http(P_UPDATE_TOKEN, "/u/update?f=n2n&v=1.21.0", {BRIDGE_TOKEN_HEADER: "S3cret-token"})
+        check("with the token: the update", st == 200 and body[:3] == b"UP\x01" and body[5:] == b"1.22.0")
+        st, body, _ = http(P_UPDATE_TOKEN, "/u/update?f=n2n&v=1.22.0", {BRIDGE_TOKEN_HEADER: "S3cret-token"})
+        check("with the token: nothing newer", st == 204 and body == b"")
+    finally:
+        bridge.stop()
+
+
+def phase_update_source():
+    print("=== ZxnrUpdateSource: the package on this PC, then what itch.io lists (no network) ===")
+    Source = zxnu_browse.ZxnrUpdateSource
+    key_check, key_api = zxnu_config.SETTING_ZXNEXTREMOTE_UPDATE_CHECK, zxnu_config.SETTING_ITCHIO_API_KEY
+
+    def data_root(*versions, flavors=("n2n", "httpbridge", "zxnt")):
+        """A data root holding those extracted packages, as the itch.io tab lays them out."""
+        root = new_root()
+        files = os.path.join(root, zxnu_config.DOWNLOADS_CSPECT_DIRNAME, "jclauzel", "zxnextremote",
+                             "files")
+        os.makedirs(files)
+        for version in versions:
+            os.makedirs(os.path.join(files, f"zxnextremote-{version}"))
+            for flavor in flavors:
+                with open(os.path.join(files, f"zxnextremote-{version}",
+                                       f"zxnextremote-{flavor}.nex"), "wb") as f:
+                    f.write(f"{flavor} {version}".encode())
+        return root, files
+
+    def no_itch(_key):
+        raise AssertionError("itch.io was asked with no API key set")
+
+    # ---- rule 1: the newest package on this PC ----
+    root, files = data_root("1.20.0", "1.22.0")
+    source = Source({}, data_root=root, latest=no_itch)
+    offer = source("n2n", "1.21.0")
+    nex = os.path.join(files, "zxnextremote-1.22.0", "zxnextremote-n2n.nex")
+    check("the newest package on this PC is newer than the Next: offered, its .nex the file",
+          offer is not None and offer["version"] == "1.22.0" and offer["fetch"]() == nex
+          and offer["size"] == os.path.getsize(nex), offer)
+    check("the same version, or an older package, is no update - and why not is said",
+          source("n2n", "1.22.0") is None
+          and source.ask("n2n", "1.22.0") == (None, "up to date (this PC has 1.22.0)")
+          and source("n2n", "1.30.0") is None, source.ask("n2n", "1.22.0"))
+    check("the reason comes back with the answer: the source keeps none of its own to be read "
+          "by the next ask", not hasattr(source, "why"))
+    check("dotted numbers, not text: 1.22.0 is newer than 1.9.3", source("n2n", "1.9.3") is not None)
+    check("a version is its numbers, whatever their count: a Next on 1.22 or 1.22.0.0 HAS 1.22.0 "
+          "(it was offered it again: (1, 22, 0) > (1, 22))",
+          source("n2n", "1.22") is None and source("n2n", "1.22.0.0") is None
+          and source("n2n", "01.022.0") is None and source("n2n", "1.21") is not None
+          and source("n2n", "1.21.9.9") is not None and source("n2n", "1.22.0.1") is None)
+    served = BrowseService(sources={}, update_source=source)
+    check("...so the route's answer to v=1.22 is nothing newer (204), and to v=1.21 the update",
+          served.update("n2n", "1.22") == {"update": False, "why": "up to date (this PC has 1.22.0)"}
+          and served.update("n2n", "1.21")["update"], served.update("n2n", "1.22"))
+    check("the check switched off in Settings: nothing, whatever is on the PC",
+          all(Source({key_check: off}, data_root=root, latest=no_itch)("n2n", "1.0.0") is None
+              for off in ("false", "0", "no", "False"))
+          and Source({key_check: "true"}, data_root=root, latest=no_itch)("n2n", "1.0.0") is not None)
+    off = Source({key_check: "false"}, data_root=root, latest=no_itch).ask("n2n", "1.0.0")
+    check("...and the console is told", off[0] is None and "switched off in Settings" in off[1], off)
+    root2, _files2 = data_root("1.22.0", flavors=("n2n", "httpbridge"))
+    source = Source({}, data_root=root2, latest=no_itch)
+    none = source.ask("zxnt", "1.21.0")
+    check("the newest package has no .nex of this flavor: nothing, and said",
+          none[0] is None and "has no zxnextremote-zxnt.nex" in none[1]
+          and source("n2n", "1.21.0") is not None, none)
+    source = Source({}, data_root=new_root(), latest=no_itch)
+    check("no package on this PC and no itch.io key: nothing, and said",
+          source.ask("n2n", "1.21.0")
+          == (None, "no ZX Next Remote package is on this PC; no itch.io API key is set"),
+          source.ask("n2n", "1.21.0"))
+
+    # ---- rule 2: itch.io, when an API key is set ----
+    clock = Clock()
+    asked, installed = [], []
+
+    def latest(key):
+        asked.append(key)
+        return listing[0]
+
+    def install(game, key, dest, upload, key_id=None, **_kw):
+        installed.append((game.get("url"), key, dest, upload.get("filename"), key_id))
+        folder = os.path.join(dest, "jclauzel", "zxnextremote", "files", "zxnextremote-1.23.0")
+        os.makedirs(folder, exist_ok=True)
+        for flavor in ("n2n", "httpbridge"):
+            with open(os.path.join(folder, f"zxnextremote-{flavor}.nex"), "wb") as f:
+                f.write(b"1.23.0 from itch.io")
+        return folder
+
+    listing = [{"game": {"url": zxnu_config.ZXNEXTREMOTE_ITCH_URL, "title": "ZX Next Remote"},
+                "game_id": 1, "key_id": 77, "filename": "zxnextremote-1.23.0.zip",
+                "version_name": "zxnextremote-1.23.0",
+                "uploads": [{"id": 9, "filename": "zxnextremote-1.23.0.zip"}]}]
+    source = Source({key_api: " the-key "}, data_root=root, clock=clock, latest=latest, install=install)
+    offer = source("n2n", "1.21.0")
+    check("itch.io lists a version newer than the Next's and the package's: THAT one is offered",
+          offer is not None and offer["version"] == "1.23.0" and asked == ["the-key"], (offer, asked))
+    check("...and nothing was downloaded by the ask", installed == [])
+    path = offer["fetch"]()
+    check("its fetch downloads and extracts the package where the Settings tab's update check "
+          "puts it, and gives the flavor's .nex",
+          installed == [(zxnu_config.ZXNEXTREMOTE_ITCH_URL, "the-key",
+                         os.path.join(root, zxnu_config.DOWNLOADS_CSPECT_DIRNAME),
+                         "zxnextremote-1.23.0.zip", 77)]
+          and path.endswith(os.path.join("zxnextremote-1.23.0", "zxnextremote-n2n.nex"))
+          and open(path, "rb").read() == b"1.23.0 from itch.io", (installed, path))
+    check("a second fetch finds it on this PC: it is not downloaded twice",
+          offer["fetch"]() == path and len(installed) == 1)
+    offer = source("n2n", "1.21.0")
+    check("...and from then on it IS the package on this PC (rule 1), itch.io not asked again "
+          "within ten minutes",
+          offer["version"] == "1.23.0" and offer["fetch"]() == path and asked == ["the-key"]
+          and "size" in offer, (offer, asked))
+    # ---- one writer of the package at a time: the bridge's fetch and the Settings updater ----
+    check("the Settings tab's updater (zxnu_itchio.install_zxnextremote_update) installs under "
+          "ZXNR_INSTALL_LOCK",
+          "with ZXNR_INSTALL_LOCK:" in inspect.getsource(zxnu_itchio.install_zxnextremote_update))
+    installed_before, held = len(installed), threading.Event()
+    waiting = Source({key_api: "k"}, data_root=data_root("1.20.0")[0], clock=clock, latest=latest,
+                     install=install)("n2n", "1.21.0")
+    got = []
+
+    def fetch_it():
+        held.set()
+        got.append(waiting["fetch"]())
+    with zxnu_itchio.ZXNR_INSTALL_LOCK:         # the Settings updater is writing the zip
+        th = threading.Thread(target=fetch_it)
+        th.start()
+        held.wait(5)
+        time.sleep(0.3)
+        check("while the Settings updater holds the install lock the bridge's fetch downloads "
+              "nothing: it waits its turn", len(installed) == installed_before and not got,
+              (len(installed), got))
+    th.join(15)
+    check("...and has the package once the lock is free",
+          len(installed) == installed_before + 1 and got
+          and got[0].endswith("zxnextremote-n2n.nex"), (len(installed), got))
+
+    try:
+        Source({key_api: "k"}, data_root=data_root("1.20.0")[0], latest=latest,
+               install=install)("zxnt", "1.21.0")["fetch"]()
+        check("a package from itch.io with no .nex of this flavor: the fetch says so", False)
+    except zxnu_browse.DownloadError as ex:
+        check("a package from itch.io with no .nex of this flavor: the fetch says so",
+              str(ex) == "The update has no file for this program", ex)
+    clock.t += 599
+    source("n2n", "1.21.0")
+    check("599 s later: still not asked again", asked.count("the-key") == 1, asked)
+    clock.t += 2
+    source("n2n", "1.21.0")
+    check("after ten minutes itch.io is asked again", asked.count("the-key") == 2, asked)
+
+    listing[0] = dict(listing[0], filename="zxnextremote-1.22.0.zip")
+    root3, files3 = data_root("1.22.0")
+    source = Source({key_api: "k"}, data_root=root3, latest=latest, install=install)
+    offer = source("n2n", "1.21.0")
+    check("itch.io lists what the PC already has: the package on the PC is the offer",
+          offer["version"] == "1.22.0" and offer["fetch"]() == os.path.join(
+              files3, "zxnextremote-1.22.0", "zxnextremote-n2n.nex"))
+    check("itch.io and the PC both no newer than the Next: nothing, both named",
+          source.ask("n2n", "1.22.0")
+          == (None, "up to date (this PC has 1.22.0 and itch.io lists 1.22.0)"),
+          source.ask("n2n", "1.22.0"))
+    listing[0] = None
+    source = Source({key_api: "k"}, data_root=root3, latest=latest, install=install)
+    check("itch.io lists nothing for the account: the package on the PC still answers",
+          source("n2n", "1.21.0")["version"] == "1.22.0")
+
+    def broken(_key):
+        raise OSError("no network")
+    source = Source({key_api: "k"}, data_root=root3, latest=broken, install=install)
+    check("itch.io does not answer: the package on the PC still answers",
+          source("n2n", "1.21.0")["version"] == "1.22.0")
+
+    # ---- itch.io never holds an ask ----
+    gate = threading.Event()
+    listing[0] = {"filename": "zxnextremote-1.30.0.zip", "uploads": [{}]}
+
+    def slow(key):
+        asked.append("slow")
+        gate.wait(30)
+        return listing[0]
+    source = Source({key_api: "k"}, data_root=root3, latest=slow, install=install)
+    source.ITCH_WAIT = 0.2
+    t0 = time.monotonic()
+    offer = source("n2n", "1.21.0")
+    took = time.monotonic() - t0
+    check("itch.io is late: the ask is answered from what is known, within its wait",
+          offer["version"] == "1.22.0" and took < 2.0, (offer["version"], round(took, 2)))
+    offer = source("n2n", "1.21.0")
+    check("...a second ask does not start a second question of itch.io",
+          asked.count("slow") == 1 and offer["version"] == "1.22.0", asked)
+    gate.set()
+    check("...and the answer that came later serves the next ask",
+          wait_until(lambda: source("n2n", "1.21.0")["version"] == "1.30.0"))
+
+    # ---- the hook as the service is given it ----
+    service = BrowseService(sources={}, update_source=Source({}, data_root=root, latest=no_itch))
+    got = service.update("httpbridge", "1.21.0")
+    check("BrowseService(update_source=ZxnrUpdateSource(settings)): the update, end to end",
+          got["update"] and got["version"] == "1.23.0" and got["body"][:3] == b"UP\x01", got)
+    files = service.files(got["t"], 0)
+    check("...its manifest: the package's own .nex, under '@zxnextremote-httpbridge.nex'",
+          files["state"] == "ready" and [r["path"] for r in files["records"]]
+          == ["@zxnextremote-httpbridge.nex"], files)
+
+
+class FakeZxart:
+    """zxArt's API as zxnu_api.zxart_fetch_json asks it, from canned lists:
+    `prods` and `pics` in the order of their dates, newest first (what
+    'order:date,desc' answers); 'order:title,asc' answers them by title;
+    'filter:zxProdId=' / 'zxPictureId=' one of them; 'export:author' the
+    `authors`. 'filter:title~...' is IGNORED, as zxArt ignores it today.
+    `asked` lists the paths."""
+
+    def __init__(self, prods, pics, authors):
+        self.prods, self.pics, self.authors, self.asked = prods, pics, authors, []
+
+    def __call__(self, path, **_kw):
+        self.asked.append(path)
+        parts = dict(p.split(":", 1) for p in path.strip("/").split("/") if ":" in p)
+        export, filt = parts.get("export"), parts.get("filter", "")
+        if export == "author":
+            return {"responseData": {"author": [dict(a) for a in self.authors]}}
+        rows = {"zxProd": self.prods, "zxPicture": self.pics}.get(export)
+        if rows is None:
+            return {"responseData": {}}
+        if filt.startswith(("zxProdId=", "zxPictureId=")):
+            rows = [r for r in rows if r["id"] == filt.split("=", 1)[1]]
+            return {"totalAmount": len(rows), "responseData": {export: [dict(r) for r in rows]}}
+        if parts.get("order") == "title,asc":
+            rows = sorted(rows, key=lambda r: r["title"].lower())
+        start, limit = int(parts.get("start", 0)), int(parts.get("limit", 20))
+        return {"totalAmount": len(rows),
+                "responseData": {export: [dict(r) for r in rows[start:start + limit]]}}
+
+
+def phase_kind():
+    print("=== k=: zxArt's three lists (productions, By letter, Pictures) for the Next's T key ===")
+    prods = [{"id": str(1000 + i), "title": title, "year": 2026 - i, "votes": 3.9,
+              "imagesUrls": [f"https://zxart.ee/image/id:{1000 + i}/filename:shot.webp"]}
+             for i, title in enumerate(("Zebra", "Banana boat", "Amber", "Santa run", "Alpha",
+                                        "apple pie", "Beta", "Sand castle", "Aardvark", "Bz"))]
+    pics = [{"id": str(2000 + i), "title": title, "year": "1994", "rating": "4.25",
+             "type": "standard", "views": "244", "authorIds": [5001, 5002],
+             "tags": ["Cat", "Mockup"], "description": "A picture.",
+             "imageUrl": f"https://zxart.ee/zximages/id={2000 + i};border=0;zoom=1",
+             "originalUrl": f"https://zxart.ee/file/id:{2000 + i}/filename:Artist_-_Pic{i}_(1994).scr"}
+            for i, title in enumerate(("Combat Lynx", "ZX Format V", "Cat nap", "Catalogue",
+                                       "Dog", "castle"))]
+    # What zxArt's records say of a party today: its NUMBER (never its name), the compo, and a
+    # place that is "0" for a picture placed nowhere. One picture was placed; one has no original.
+    for pic in pics:
+        pic.update(partyId=311, compo="standard", partyPlace="0")
+    pics[1]["partyPlace"] = "23"
+    del pics[4]["originalUrl"]
+    fake = FakeZxart(prods, pics, [{"id": 5001, "title": "First Artist"},
+                                   {"id": 5002, "title": "Second Artist"}])
+    fetched = []
+
+    def fetch_bytes(url, timeout=30):
+        fetched.append(url)
+        return b"the original .scr of " + url.rsplit(":", 1)[-1].encode()
+
+    folder = os.path.join(new_root(), "pkg")
+    os.makedirs(folder)
+    with open(os.path.join(folder, "zxnextremote-n2n.nex"), "wb") as f:
+        f.write(b"a .nex")
+    saved = (zxnu_api.zxart_fetch_json, zxnu_api.zxart_fetch_bytes,
+             zxnu_browse.ZxartSource.LETTERS,
+             zxnu_config.ZX_NEXT_UNITE_ZXART_ENABLE_DOWNLOAD_BUTTONS)
+    zxnu_api.zxart_fetch_json, zxnu_api.zxart_fetch_bytes = fake, fetch_bytes
+    service = BrowseService(
+        sources={"getit": FakeSource(getit_entries()[:2]), "zxart": zxnu_browse.ZxartSource()},
+        first_token=0x2000, pictures=FakePictures(), details=REAL_FETCH_DETAIL,
+        downloads=REAL_FETCH_DOWNLOAD, downloads_root=new_root(),
+        update_source=UpdateFolder(folder, {"n2n": "1.22.0"}))
+    bridge = start(P_KIND, service)
+    try:
+        def lst(query):
+            return http(P_KIND, "/u/list?" + query)
+
+        def titles(body):
+            return [r[4:52].rstrip(b"\0").decode() for r in records_of(body)]
+
+        # ---- absent k, and k=0: zxArt's productions, as they always were ----
+        st, plain, _ = lst("mode=latest&src=zxart")
+        check("absent k: zxArt's productions, newest first; byte 14 names zxArt, byte 15 is 0",
+              st == 200 and plain[14] == 3 and plain[15] == 0
+              and titles(plain) == [p["title"] for p in prods], (plain[:16].hex(), titles(plain)))
+        st, same, _ = lst("mode=latest&src=zxart&k=0")
+        check("k=0 is the same answer, byte for byte", st == 200 and same == plain)
+        j = json.loads(lst("mode=latest&src=zxart&json=1")[1])
+        check("its JSON twin says the kind as a word: productions", j.get("kind") == "productions", j)
+
+        # ---- k=1: By letter ----
+        st, body, _ = lst("mode=latest&src=zxart&k=1")
+        t1 = int.from_bytes(body[10:12], "little")
+        check("k=1, Latest (no text yet): the letter is 'a' - the productions whose title starts "
+              "with it, in the order of their titles",
+              st == 200 and titles(body) == ["Aardvark", "Alpha", "Amber", "apple pie"],
+              titles(body))
+        check("...byte 15 says the kind back: 1 (and byte 14 zxArt)", body[14] == 3 and body[15] == 1,
+              body[:16].hex())
+        check("...not by the tab's 'filter:title~' request, which zxArt ignores, but by the walk "
+              "over the title order",
+              not any("filter:title~" in p for p in fake.asked)
+              and any("order:title,asc" in p for p in fake.asked), fake.asked[-4:])
+        for extra in ("", "&k=0", "&k=2", "&k=1", "&src=zxart", "&src=getit&k=2"):
+            st, page2, _ = lst(f"t={t1}&page=2&n=3{extra}")
+            if not (st == 200 and page2[15] == 1 and titles(page2) == ["apple pie"]):
+                check(f"a later page asked by its token ({extra or 'no k'}): byte 15 is still 1",
+                      False, (st, page2[:16].hex(), titles(page2)))
+                break
+        else:
+            check("every page of the result says its kind, 1, whatever k the request carries when "
+                  "it is asked again by its token", True)
+        st, body, _ = lst("mode=search&q=b&src=zxart&k=1")
+        check("k=1 takes a q of ONE character: the letter b",
+              st == 200 and body[15] == 1 and titles(body) == ["Banana boat", "Beta", "Bz"],
+              (st, titles(body)))
+        st, body, _ = lst("mode=search&q=sa&src=zxart&k=1")
+        check("...or more: 'sa'", st == 200 and titles(body) == ["Sand castle", "Santa run"],
+              titles(body))
+        st, body, _ = lst("mode=search&q=&src=zxart&k=1")
+        check("...but not none", st == 400 and b"1 character at least" in body, (st, body))
+        for kind in ("", "&k=0", "&k=2"):
+            st, body, _ = lst(f"mode=search&q=b&src=zxart{kind}")
+            check(f"one character is too short for the other searches ({kind or 'no k'}): 400",
+                  st == 400 and b"3 characters at least" in body, (st, body))
+        zxnu_browse.ZxartSource.LETTERS = "z"
+        st, body, _ = lst("mode=random&src=zxart&k=1")
+        check("k=1, Random: a letter drawn at random (here the alphabet is 'z')",
+              st == 200 and body[15] == 1 and titles(body) == ["Zebra"], titles(body))
+        j = json.loads(lst(f"t={t1}&json=1")[1])
+        check("the JSON twin: letter", j.get("kind") == "letter" and j["src"] == "zxart", j)
+
+        # ---- k=2: Pictures ----
+        st, body, _ = lst("mode=latest&src=zxart&k=2")
+        t2 = int.from_bytes(body[10:12], "little")
+        check("k=2, Latest: zxArt's pictures, newest first, as the tab's Pictures view lists them",
+              st == 200 and titles(body) == [p["title"] for p in pics] and body[14] == 3
+              and body[15] == 2, (body[:16].hex(), titles(body)))
+        recs = records_of(body)
+        check("a picture is an entry like any other: zxArt's source byte, a picture, its rating, "
+              "its type and its year",
+              all(r[1] == 2 and r[0] & 0x01 and r[2] == 42 for r in recs)
+              and recs[0][76:86] == field(b"standard", 10)
+              and int.from_bytes(recs[0][94:96], "little") == 1994, recs[0])
+        st, page2, _ = lst(f"t={t2}&page=2&n=4")
+        check("...and its later pages say 2", st == 200 and page2[15] == 2
+              and titles(page2) == ["Dog", "castle"], (page2[:16].hex(), titles(page2)))
+        st, body, _ = lst("mode=search&q=cat&src=zxart&k=2")
+        check("k=2, Search: the pictures whose title starts with the text",
+              st == 200 and body[15] == 2 and titles(body) == ["Cat nap", "Catalogue"], titles(body))
+        st, body, _ = lst("mode=random&src=zxart&k=2")
+        check("k=2, Random: a page of pictures drawn at random",
+              st == 200 and body[15] == 2
+              and sorted(titles(body)) == sorted(p["title"] for p in pics), titles(body))
+        j = json.loads(lst(f"t={t2}&json=1")[1])
+        check("the JSON twin: pictures", j.get("kind") == "pictures"
+              and j["entries"][0]["title"] == "Combat Lynx" and j["entries"][0]["picture"] is True, j)
+
+        # ---- a picture entry, opened ----
+        st, sheet, _ = http(P_KIND, f"/u/sheet?t={t2}&page=1&n=12&w=5")
+        check("/u/sheet: its thumbnail, like any entry's (the picture's own address)",
+              st == 200 and sheet[:2] == b"US" and sheet[3] == 0
+              and any(e.get("picture_url") == pics[0]["imageUrl"]
+                      for e in service._pictures.entries), sheet[:16].hex())
+        st, body, _ = http(P_KIND, f"/u/item?t={t2}&i=0&p=1")
+        check("/u/item: the picture's own record - its authors by name, its text, the picture "
+              "itself as its one picture",
+              st == 200 and body[5] == 2 and body[7] == 1
+              and item_fields(body)[:3] == [field(b"Combat Lynx", 48),
+                                            field(b"First Artist, Second Artist"[:23], 24),
+                                            field(b"standard", 24)]
+              and item_lines(body[:144 + 45 * body[8]]) == [field(b"A picture.", 45)],
+              (body[:16].hex(), item_fields(body)))
+        check("...asked the way the tab loads a picture",
+              any(p.endswith("/filter:zxPictureId=2000") for p in fake.asked)
+              and any("export:author/filter:zxPictureId=2000" in p for p in fake.asked), fake.asked[-3:])
+        check("its property lines: Author, Type, Year, Views, Tags, and its rating (zxArt counts "
+              "no votes for a picture). Its record has a party's NUMBER and the place \"0\": neither "
+              "is a line - a party is shown by its name alone, and 0 is no place",
+              prop_records(body) == [
+                  prop(0xFF, 7, b"Author First Artist,"), prop(0xFF, 0, b"  Second Artist"),
+                  prop(0xFF, 10, b"Type      standard"), prop(0xFF, 10, b"Year      1994"),
+                  prop(0xFF, 10, b"Views     244"), prop(0xFF, 5, b"Tags Cat, Mockup"),
+                  prop(0xFC, 10, b"Rating    **** 4.2/5")],
+              prop_records(body))
+        zxnu_config.ZX_NEXT_UNITE_ZXART_ENABLE_DOWNLOAD_BUTTONS = False
+        check("its download follows the tab's own rule for zxArt: not offered there, a 403 here",
+              http(P_KIND, f"/u/files?t={t2}&i=0")[0] == 403 and fetched == [])
+        zxnu_config.ZX_NEXT_UNITE_ZXART_ENABLE_DOWNLOAD_BUTTONS = True
+        j = json.loads(http(P_KIND, f"/u/files?t={t2}&i=0&json=1")[1])
+        check("...offered there, its manifest is the original file, as its author made it",
+              j["state"] == "ready" and [r["path"] for r in j["records"]]
+              == ["Combat Lynx/Artist_-_Pic0_(1994).scr"] and fetched == [pics[0]["originalUrl"]],
+              (j, fetched))
+        st, body, _ = http(P_KIND, f"/u/file?t={t2}&i=0&f=0")
+        check("...and the file", st == 200 and body == b"the original .scr of Artist_-_Pic0_(1994).scr",
+              (st, body))
+        st, body, _ = http(P_KIND, f"/u/item?t={t2}&i=1&p=1")
+        check("a picture that was placed at a party: its Place is a line, the party's number still "
+              "is not",
+              st == 200 and prop(0xFF, 10, b"Place     23") in prop_records(body)
+              and not any(b"Party" in p or b"311" in p for p in prop_records(body)), prop_records(body))
+
+        # ---- a picture with no original file: to look at, never offered as a download ----
+        dog, had = [p["title"] for p in pics].index("Dog"), len(fetched)
+        st, body, _ = lst(f"t={t2}&page=1&n=12")
+        flags = [r[0] for r in records_of(body)]
+        check("a picture with no original file carries NO download flag in the list, while the app "
+              "offers zxArt's downloads and every other picture carries it",
+              st == 200 and flags[dog] & 0x01 and not flags[dog] & 0x02
+              and all(f & 0x02 for k, f in enumerate(flags) if k != dog), flags)
+        j = json.loads(lst(f"t={t2}&json=1")[1])
+        check("...its JSON twin: download false for that one alone",
+              [e["download"] for e in j["entries"]] == [k != dog for k in range(len(pics))],
+              [e["download"] for e in j["entries"]])
+        st, body, _ = http(P_KIND, f"/u/item?t={t2}&i={dog}")
+        check("...nor in its detail view, which still shows its picture",
+              st == 200 and body[4] & 0x01 and not body[4] & 0x02 and body[7] == 1, body[:16].hex())
+        st, body, _ = http(P_KIND, f"/u/files?t={t2}&i={dog}")
+        check("...and its manifest is refused like any download that is not offered: 403, nothing "
+              "fetched", st == 403 and len(fetched) == had, (st, body, fetched[had:]))
+
+        # ---- k elsewhere, and a k that is none ----
+        st, plain, _ = lst("mode=latest&src=getit")
+        for extra in ("&k=1", "&k=2"):
+            st, body, _ = lst(f"mode=latest&src=getit{extra}")
+            check(f"another source{extra}: k is ignored - GetIt's own list, byte 15 0",
+                  st == 200 and body[15] == 0 and body[14] == 1 and body[16:] == plain[16:],
+                  body[:16].hex())
+        st, plain, _ = lst("mode=latest")
+        st, body, _ = lst("mode=latest&k=2")
+        check("no source at all: k is ignored - every source's list, byte 15 0",
+              st == 200 and body[15] == 0 and body[14] == 0 and body[16:] == plain[16:],
+              body[:16].hex())
+        j = json.loads(lst("mode=latest&src=getit&k=2&json=1")[1])
+        check("...and its JSON twin names no kind", "kind" not in j, j)
+        for bad in ("3", "9", "x", "-1", "1.5"):
+            for src in ("&src=zxart", "&src=getit", ""):
+                st, body, _ = lst(f"mode=latest{src}&k={bad}")
+                if not (st == 400 and b"bad k (want 0, 1 or 2)" in body):
+                    check(f"k={bad}{src}: 400", False, (st, body))
+        check("a k that is not 0, 1 or 2 is a 400, whatever the source",
+              lst("mode=latest&src=zxart&k=3")[0] == 400 and lst("mode=latest&k=3")[0] == 400)
+        try:
+            service.query("latest", src="zxart", kind=7)
+            check("query(kind=7) is refused", False)
+        except BrowseError as ex:
+            check("query(kind=7) is refused with 400", ex.http_status == 400, ex)
+
+        # ---- the update's one-entry result says back the kind it is asked under ----
+        tu = int.from_bytes(http(P_KIND, "/u/update?f=n2n&v=1.21.0")[1][3:5], "little")
+        for extra, src_code, kind in (("&src=zxart&k=2", 3, 2), ("&src=zxart&k=1", 3, 1),
+                                      ("&src=zxart", 3, 0), ("&src=getit&k=2", 1, 0), ("", 0, 0)):
+            st, body, _ = lst(f"mode=latest&t={tu}&w=0{extra}")
+            check(f"the update's list asked with '{extra}': bytes 14 and 15 are what was asked",
+                  st == 200 and body[4] == 1 and body[14] == src_code and body[15] == kind,
+                  body[:16].hex())
+    finally:
+        bridge.stop()
+        (zxnu_api.zxart_fetch_json, zxnu_api.zxart_fetch_bytes, zxnu_browse.ZxartSource.LETTERS,
+         zxnu_config.ZX_NEXT_UNITE_ZXART_ENABLE_DOWNLOAD_BUTTONS) = saved
 
 
 def phase_wiring():
@@ -3484,6 +4593,10 @@ def main():
     phase_token_guard()
     phase_pad()
     phase_src()
+    phase_props()
+    phase_update()
+    phase_update_source()
+    phase_kind()
     phase_connection_limit()
     phase_trace()
     phase_real_sources()

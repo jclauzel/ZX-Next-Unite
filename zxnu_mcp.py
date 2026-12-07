@@ -837,10 +837,12 @@ def stdio_main(argv=None, stdin=None, stdout=None, environ=None):
 #       "flask_installed", "token_required", "token_stored",
 #       "catalogue_routes", "token_ask": {"asking", "granted", "refused"}
 #       or None} - never the token itself
-#   browser_list(mode, query, source, page, t) -> dict               (9.7.83)
+#   browser_list(mode, query, source, page, t, kind) -> dict         (9.7.83)
 #       the page of twelve the bridge's /u/list answers with &json=1, from
 #       the same catalogue service; source "" = every source, t 0 = a new
-#       question; raises McpToolError (no service yet, a refused question)
+#       question; kind (9.7.85) is the route's k= for source "zxart": 0 its
+#       productions, 1 By letter, 2 Pictures (0 with any other source);
+#       raises McpToolError (no service yet, a refused question)
 #   next_sessions() -> (active, [(sid, addr, name)], max_peers) | None
 #   next_cmd(op, a1, a2, session, timeout) -> dict    the worker's reply dict
 #   next_select(sid) -> (ok, message)
@@ -866,7 +868,7 @@ ZX Next Unite drives ZX Spectrum Next machines - real ones over Wi-Fi \
 image (.img/.hdf) on this PC.
 
 Workflows:
-- Real Next: nextsync_listener_start, then on the Next run `.sync5 -L` \
+- Real Next: nextsync_listener_start, then on the Next run `.sync5` \
 (or ZX Next Remote's Listener) pointed at this PC's address; next_sessions \
 lists the seated machines, next_ls/next_get/next_put move files, \
 next_deploy pushes a build, verifies it (CRC-32 computed ON the Next) and \
@@ -903,6 +905,10 @@ c:/dot, m:/. Tool failures come back as isError results with the reason.
 CATALOG_SOURCES = ("unite", "getit", "zxdb", "zxart", "itchio")
 CATALOG_MAX_LIMIT = 200
 CATALOG_MIN_QUERY = 3          # the tabs' own SEARCH_MIN_CHARS
+# nextsync_browser_list's `kind`: zxArt's three lists, in the order of the
+# bridge route's k= (0, 1, 2) - zxnu_browse.ZXART_KINDS, the word the JSON
+# answer says back (tests/test_mcp_server.py holds the two together).
+BROWSER_LIST_KINDS = ("productions", "letter", "pictures")
 CATALOG_TIMEOUT = 75.0         # Unite!'s own fan-out watchdog is 30 s
 # What an agent is shown of an entry. The app's entries also carry whole
 # server payloads (zxArt's "_source") and rendering hints; none of that helps
@@ -1544,7 +1550,7 @@ def build_mcp_tools(host):
 
     @tool("nextsync_listener_start",
           "Start the Remote Explorer's NextSync listener (TCP 2048): a Next "
-          "running `.sync5 -L` or ZX Next Remote's Listener then dials this "
+          "running `.sync5` or ZX Next Remote's Listener then dials this "
           "PC and is seated for the next_* tools. Optionally sets the sync "
           "root first (the local folder the Remote Explorer's left pane "
           "shows). The classic server must not be running.",
@@ -1565,7 +1571,12 @@ def build_mcp_tools(host):
 
     @tool("nextsync_set_sync_root",
           "Set the NextSync sync root: the local folder the classic server "
-          "sends and the Remote Explorer's left pane shows. Persisted.",
+          "sends and the Remote Explorer's left pane shows. Persisted. The "
+          "pane moves there, and the sync root follows that pane: it "
+          "changes again when the user browses to another folder. A drive "
+          "root, the home folder (or a folder above it), a system folder "
+          "or a folder that cannot be written to is refused, with the "
+          "reason: a Classic sync sends everything under its root.",
           {"path": param("string", "an existing local folder")}, required=("path",))
     def nextsync_set_sync_root(args):
         path = str(args.get("path") or "").strip()
@@ -1671,9 +1682,13 @@ def build_mcp_tools(host):
             },
             "routes": [
                 "GET /u/hello - OK unite-browser <protocol> <version>",
-                "GET /u/list?mode=latest|random|search&q=&page=&n=12&src= - a page of entries",
+                "GET /u/list?mode=latest|random|search&q=&page=&n=12&src= - a page of entries "
+                "(with src=zxart, &k=1 is its By letter list and &k=2 its Pictures)",
                 "GET /u/sheet?t=&page= - that page's pictures, made for the Next's screen",
-                "GET /u/item?t=&i= - one entry, as the detail view shows it",
+                "GET /u/item?t=&i= - one entry, as the detail view shows it "
+                "(&p=1: with its property lines - Author, File, Downloads, Rating...)",
+                "GET /u/update?f=<n2n|httpbridge|zxnt>&v=<version> - a newer build of the "
+                "ZX Next Remote that asks: 204 none, 200 a result whose one entry is the update",
                 "GET /u/pic?t=&i=&k= - one picture of an entry",
                 "GET /u/files?t=&i= - download the entry to this PC and list its files",
                 "GET /u/file?t=&i=&f= - one file of that download, with its CRC-32",
@@ -1701,6 +1716,17 @@ def build_mcp_tools(host):
            "source": param("string", "one source alone; absent or 'unite' = "
                            "every source, as the browser opens",
                            enum=list(CATALOG_SOURCES)),
+           "kind": param("string", "source 'zxart' alone (ignored with any "
+                         "other): which of its three lists, the bridge "
+                         "route's k= 0 / 1 / 2 - 'productions' (the "
+                         "default), 'letter' (By letter: mode search with a "
+                         "query of one character or more lists the titles "
+                         "that start with it, '#' those that start with a "
+                         "digit; latest is the letter a, random a letter "
+                         "drawn at random) or 'pictures' (zxArt's pictures: "
+                         "latest, random, or a search of their titles). The "
+                         "answer's `kind` says the word back",
+                         default="productions", enum=list(BROWSER_LIST_KINDS)),
            "page": param("integer", "the page, from 1", minimum=1, default=1),
            "t": param("integer", "a result token from an earlier answer: read "
                       "THAT result again (its next page, or a pending one)",
@@ -1708,13 +1734,22 @@ def build_mcp_tools(host):
     def nextsync_browser_list(args):
         mode = str(args.get("mode") or "latest").strip()
         query = str(args.get("query") or "").strip()
-        if mode == "search" and len(query) < CATALOG_MIN_QUERY and not args.get("t"):
-            raise McpToolError("the query needs at least %d characters" % CATALOG_MIN_QUERY)
         source = str(args.get("source") or "").strip()
         if source == "unite":
             source = ""
+        name = str(args.get("kind") or "productions").strip().lower()
+        if name not in BROWSER_LIST_KINDS:
+            raise McpToolError("unknown kind '%s' (want %s)"
+                               % (name, ", ".join(BROWSER_LIST_KINDS)))
+        # zxArt's alone, as the route's k=: ignored with any other source.
+        kind = BROWSER_LIST_KINDS.index(name) if source == "zxart" else 0
+        # By letter takes one character: a letter is its question.
+        least = 1 if kind == 1 else CATALOG_MIN_QUERY
+        if mode == "search" and len(query) < least and not args.get("t"):
+            raise McpToolError("the query needs at least %d character%s"
+                               % (least, "s" * (least > 1)))
         return host.browser_list(mode, query, source, int(args.get("page") or 1),
-                                 int(args.get("t") or 0))
+                                 int(args.get("t") or 0), kind)
 
     # ---- the Nexts seated on the listener ------------------------------------
     def _roster():
@@ -2255,7 +2290,7 @@ def build_mcp_tools(host):
         if not _roster()["sessions"]:
             raise McpToolError(
                 "no Next is seated on the listener: start it "
-                "(nextsync_listener_start) and run `.sync5 -L` or ZX Next "
+                "(nextsync_listener_start) and run `.sync5` or ZX Next "
                 "Remote's Listener on the Next first")
         got = _download(args)
         remote_dir = (str(args.get("remote_dir") or "/games").replace("\\", "/")

@@ -1010,13 +1010,19 @@ def zxart_safe_url(url: str) -> str:
     """Percent-encode any non-ASCII characters in *url* so the request can be
     sent over HTTP. Some zxArt asset URLs (e.g. Clive prod images) include
     Cyrillic characters in their filenames which would otherwise cause
-    ``UnicodeEncodeError`` inside ``http.client``."""
+    ``UnicodeEncodeError`` inside ``http.client``.
+
+    A SPACE (or a control character) is encoded too: zxArt's .webp picture
+    names have them (``.../filename:312rv .webp``), and ``http.client``
+    refuses such an address outright ("URL can't contain control
+    characters"), so that picture never came."""
     try:
         if not url:
             return url
-        # Already pure ASCII -> nothing to do.
+        # Already pure ASCII, with nothing http.client refuses -> as it is.
         url.encode("ascii")
-        return url
+        if not any(ch <= " " or ch == "\x7f" for ch in url):
+            return url
     except UnicodeEncodeError:
         pass
     try:
@@ -1511,8 +1517,9 @@ def zxart_parse_prod_list(response: dict) -> tuple:
 
 
 
-def _zxart_title_at(offset: int) -> str:
-    """Return the lowercase title at ``offset`` within the title-asc ordering.
+def _zxart_title_at(offset: int, export: str = "zxProd") -> str:
+    """Return the lowercase title at ``offset`` within the title-asc ordering
+    of ``export`` (zxProd, the productions, or zxPicture, the pictures).
 
     Uses a ``limit:1`` probe which is reliable at any depth in the catalog
     (unlike larger windows which can hit HTTP 500 on some offsets).
@@ -1520,11 +1527,11 @@ def _zxart_title_at(offset: int) -> str:
     """
     try:
         resp = zxart_fetch_json(
-            f"/export:zxProd/language:{_zxart_lang()}/start:{offset}/limit:1"
+            f"/export:{export}/language:{_zxart_lang()}/start:{offset}/limit:1"
             f"/order:title,asc",
             timeout=15,
         )
-        prods = (resp.get("responseData") or {}).get("zxProd", [])
+        prods = (resp.get("responseData") or {}).get(export, [])
         if isinstance(prods, list) and prods:
             return str(prods[0].get("title") or "").lower()
     except Exception as exc:
@@ -1533,8 +1540,17 @@ def _zxart_title_at(offset: int) -> str:
 
 
 def zxart_prefix_search(query: str, progress_cb=None,
-                        window: int = 200, max_results: int = 200) -> tuple:
-    """Find zxART productions whose title *starts with* ``query``.
+                        window: int = 200, max_results: int = 200,
+                        export: str = "zxProd", keep=None) -> tuple:
+    """Find zxART productions whose title *starts with* ``query`` - or, with
+    ``export="zxPicture"``, the pictures whose title does (the same walk
+    over the pictures' own title order; their entries are
+    zxart_parse_picture_list's).
+
+    ``keep`` replaces the "starts with ``query``" test for the titles kept
+    (a predicate of the lowercase title): the walk still starts at the
+    first title that is not before ``query``. zxart_letter_search uses it
+    for '#', the titles that start with a digit.
 
     Strategy:
       1. Probe the total catalog size via the sentinel.
@@ -1561,10 +1577,13 @@ def zxart_prefix_search(query: str, progress_cb=None,
 
     _notify(f"Searching zxART for titles starting with '{query}'…")
 
+    pictures = export == "zxPicture"
+    parse = zxart_parse_picture_list if pictures else zxart_parse_prod_list
+
     # 1. catalog size — cheap single-item probe
     try:
         resp0 = zxart_fetch_json(
-            f"/export:zxProd/language:{_zxart_lang()}/start:0/limit:1/order:date,desc",
+            f"/export:{export}/language:{_zxart_lang()}/start:0/limit:1/order:date,desc",
             timeout=10,
         )
         total = int(resp0.get("totalAmount") or 0)
@@ -1577,7 +1596,8 @@ def zxart_prefix_search(query: str, progress_cb=None,
     lo, hi = 0, total
     while lo < hi:
         mid = (lo + hi) // 2
-        title = _zxart_title_at(mid)
+        title = (_zxart_title_at(mid, export) if pictures
+                 else _zxart_title_at(mid))
         if not title:
             # treat unknown as "past the query" so we shrink to the lower half
             hi = mid
@@ -1591,12 +1611,12 @@ def zxart_prefix_search(query: str, progress_cb=None,
 
     # 3. fetch a window and filter client-side
     path = (
-        f"/export:zxProd/language:{_zxart_lang()}/start:{start}/limit:{window}"
+        f"/export:{export}/language:{_zxart_lang()}/start:{start}/limit:{window}"
         f"/order:title,asc"
     )
     try:
         resp = zxart_fetch_json(path, timeout=30)
-        entries, _ = zxart_parse_prod_list(resp)
+        entries, _ = parse(resp)
     except Exception as exc:
         # If the window straddles a known bad offset, shrink it.
         logging.warning("zxart_prefix_search window fetch failed: %s — retrying smaller", exc)
@@ -1604,11 +1624,11 @@ def zxart_prefix_search(query: str, progress_cb=None,
         for sub_off in range(start, start + window, 25):
             try:
                 resp = zxart_fetch_json(
-                    f"/export:zxProd/language:{_zxart_lang()}/start:{sub_off}/limit:25"
+                    f"/export:{export}/language:{_zxart_lang()}/start:{sub_off}/limit:25"
                     f"/order:title,asc",
                     timeout=20,
                 )
-                sub, _ = zxart_parse_prod_list(resp)
+                sub, _ = parse(resp)
                 entries.extend(sub)
             except Exception as sub_exc:
                 logging.warning("zxart_prefix_search sub-window %d failed: %s", sub_off, sub_exc)
@@ -1619,17 +1639,37 @@ def zxart_prefix_search(query: str, progress_cb=None,
     seen_match = False
     for e in entries:
         title = (e.get("title") or "").lower()
-        if title.startswith(q_lower):
+        if keep(title) if keep is not None else title.startswith(q_lower):
             matched.append(e)
             seen_match = True
         elif seen_match:
             # past the prefix range — done
             break
 
-    for e in matched:
-        e["_kind"] = "zxart_prod"
+    if not pictures:                    # a picture keeps its parser's kind
+        for e in matched:
+            e["_kind"] = "zxart_prod"
     _notify("")
     return matched[:max_results], len(matched)
+
+
+def zxart_letter_search(letter: str, progress_cb=None) -> tuple:
+    """The productions whose title starts with ``letter`` - a letter, or
+    more text - in the order of their titles: the ZXArt.ee tab's "By
+    letter" view, and the list a Next asks with ``k=1``. '#' is the titles
+    that start with a digit.
+
+    By the walk over zxArt's title order (zxart_prefix_search), NOT by
+    asking zxArt for ``filter:title~<letter>``: it ignores that filter
+    (2026-12: every letter answered the whole catalogue, from '!' on, with
+    its totalAmount unchanged), so the view listed the same productions
+    whatever the letter. Returns ``(entries, total_matched)``; 200 entries
+    at the most."""
+    letter = str(letter or "").strip()
+    if letter == "#":
+        return zxart_prefix_search("0", progress_cb=progress_cb,
+                                   keep=lambda title: title[:1].isdigit())
+    return zxart_prefix_search(letter, progress_cb=progress_cb)
 
 
 def zxart_client_search(query: str, progress_cb=None) -> tuple:
@@ -1680,6 +1720,22 @@ def zxart_parse_picture_list(response: dict) -> tuple:
         })
 
     return entries, total
+
+
+def zxart_repair_favorite(entry):
+    """Put right, IN PLACE, a favourite saved with a kind nothing knows,
+    and return it.
+
+    Up to 9.7.84 the zxArt tab's Random pictures were stamped "zxart_pic",
+    where every consumer asks for "zxart_picture" (the tile's fetcher, the
+    detail view, the downloads). A picture starred from that view was saved
+    with that kind and would still read as a production with no picture:
+    a "FILE" tile in the Favourites tab, the wrong detail and no download.
+    Called on each favourite as the configuration loads; any other entry,
+    and anything that is not an entry, comes back untouched."""
+    if isinstance(entry, dict) and entry.get("_kind") == "zxart_pic":
+        entry["_kind"] = "zxart_picture"
+    return entry
 
 
 # House idiom (zxnu_config / zxnu_workers do the same): export EVERYTHING,

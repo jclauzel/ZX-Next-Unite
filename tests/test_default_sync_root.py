@@ -11,19 +11,28 @@ recursively: a folder that would make that a disaster (the home folder itself,
 a drive root, a system folder, an unwritable one) is never proposed, and the
 app's data folder stands in for it.
 
+Since the sync root FOLLOWS the Remote Explorer's local pane (the "Set current
+folder as new sync root folder" button is gone), the fill is SILENT and also
+covers a saved root that is no longer on disk. Julien: "I don't want to annoy
+the user with that sync root folder the first time he uses the app since he
+likely doesn't know what that is (and the button is now gone)."
+
 Covered here, headlessly (CI runs this): the chooser and its guard on real
-temporary folders, and source tripwires on the restore pipeline (filled only
-when EMPTY, before the restore, and on the first-run path the restore never
-reaches).
+temporary folders; the fill itself, run for real out of its source on a
+scratch configuration (empty, gone, gone with a parent, a chosen root) with
+nothing to say a word through; and source tripwires on the restore pipeline
+(before the restore, on the first-run path the restore never reaches) and on
+every guard that used to refuse without a sync root.
 
 Run with: python tests/test_default_sync_root.py
 """
 import ast
+import logging
 import os
-import re
 import stat
 import sys
 import tempfile
+import textwrap
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -218,14 +227,83 @@ def fn(name):
 
 
 fill = fn("_fill_default_nextsync_root")
-check("only an EMPTY setting is ever filled (a chosen root is never replaced)",
-      "(configuration_dictionary.get(SETTING_NEXTSYNC_EXPLORERPATH)" in fill
-      and fill.index(".strip():") < fill.index("default_nextsync_sync_root()"))
 check("the default is written into the shared sync-root setting",
       "configuration_dictionary[SETTING_NEXTSYNC_EXPLORERPATH] = root" in fill)
-check("the user is told, with the button named as it reads on screen",
-      re.search(r'button=ui_tr_now\(\s*"Set current folder as new sync root folder"\)',
-                fill) is not None)
+check("the fill says NOTHING on screen: no console line, no toast, no dialog, "
+      "no deferred speech",
+      "add_nextsync_log_window" not in fill and "_show_toast" not in fill
+      and "QMessageBox" not in fill and "QTimer" not in fill
+      and "ui_tr_now" not in fill)
+check("...and no longer names the button that is gone",
+      "Set current folder as new sync root folder" not in fill)
+
+
+def run_fill(cfg, start_dir, data_dir):
+    """Run _fill_default_nextsync_root FOR REAL, out of its own source, on a
+    scratch configuration. The namespace holds only what a silent fill may
+    use: anything else (a log window, a toast, a timer) is a NameError."""
+    node = next(n for n in ast.walk(tree)
+                if isinstance(n, ast.FunctionDef)
+                and n.name == "_fill_default_nextsync_root")
+    code = textwrap.dedent(" " * node.col_offset + fill)
+    ns = {
+        "os": os, "logging": logging,
+        "configuration_dictionary": cfg,
+        "SETTING_NEXTSYNC_EXPLORERPATH": zc.SETTING_NEXTSYNC_EXPLORERPATH,
+        "SETTING_NEXTSYNC_RE_LOCAL_DIR": zc.SETTING_NEXTSYNC_RE_LOCAL_DIR,
+        "normalize_history_folder": zc.normalize_history_folder,
+        "nextsync_root_unsuitable":
+            lambda p: zc.nextsync_root_unsuitable(p, home=home, env=ENV),
+        "default_nextsync_sync_root":
+            lambda: zc.default_nextsync_sync_root(
+                start_dir=start_dir, fallback=data_dir, home=home, env=ENV),
+        "ZXNU_START_DIR": start_dir, "ZXNU_DATA_ROOT": data_dir,
+    }
+    exec(code, ns)                                    # noqa: S102
+    return ns["_fill_default_nextsync_root"]()
+
+
+KEY, LAST = zc.SETTING_NEXTSYNC_EXPLORERPATH, zc.SETTING_NEXTSYNC_RE_LOCAL_DIR
+gone = os.path.join(base, "no such parent", "gone")       # parent gone too
+orphan = os.path.join(start, "deleted since")             # parent is there
+chosen = os.path.join(base, "chosen")
+last_dir = os.path.join(base, "last browsed")
+for d in (chosen, last_dir):
+    os.makedirs(d)
+
+cfg = {KEY: "", LAST: ""}
+check("an EMPTY configuration is filled, with nothing asked",
+      run_fill(cfg, start, data) is True and cfg[KEY] == norm(start), cfg[KEY])
+cfg = {}
+check("...and so is one that does not hold the keys at all (a first run)",
+      run_fill(cfg, start, data) is True and cfg[KEY] == norm(start), str(cfg))
+cfg = {KEY: "", LAST: ""}
+check("...the data folder standing in for an unsuitable start folder",
+      run_fill(cfg, home, data) is True and cfg[KEY] == norm(data), cfg[KEY])
+cfg = {KEY: "", LAST: last_dir}
+check("with none saved, the folder the local pane was last in is taken first "
+      "(the pane opens on it, and the sync root follows the pane)",
+      run_fill(cfg, start, data) is True and cfg[KEY] == norm(last_dir), cfg[KEY])
+cfg = {KEY: gone, LAST: ""}
+check("a saved root that is GONE (its parent too) is replaced by the default",
+      run_fill(cfg, start, data) is True and cfg[KEY] == norm(start), cfg[KEY])
+cfg = {KEY: gone, LAST: last_dir}
+check("...or by the folder the local pane was last in, when that is still there",
+      run_fill(cfg, start, data) is True and cfg[KEY] == norm(last_dir), cfg[KEY])
+cfg = {KEY: gone, LAST: os.path.join(base, "also gone")}
+check("...a last folder that is gone as well falls through to the default",
+      run_fill(cfg, start, data) is True and cfg[KEY] == norm(start), cfg[KEY])
+cfg = {KEY: orphan, LAST: last_dir}
+check("a saved root that is gone but whose PARENT is there is left to the "
+      "restore, which has always moved up to the parent",
+      run_fill(cfg, start, data) is False and cfg[KEY] == orphan, cfg[KEY])
+cfg = {KEY: chosen, LAST: last_dir}
+check("a root the user chose, and that is there, is NEVER replaced",
+      run_fill(cfg, start, data) is False and cfg[KEY] == chosen, cfg[KEY])
+cfg = {KEY: "", LAST: ""}
+check("no usable folder at all: nothing is filled, and still nothing is said",
+      run_fill(cfg, home, home) is False and cfg[KEY] == "", cfg[KEY])
+
 load = fn("load_configuration_file")
 check("the default is filled BEFORE the restore pushes it into the UI",
       "_fill_default_nextsync_root()\n            _restore_nextsync_root_ui()" in
@@ -237,9 +315,6 @@ check("a first run (no hdfg.cfg) gets the default too",
       "_fill_default_nextsync_root()" in first and "_restore_nextsync_root_ui()" in first)
 check("...and honours -start-remote-explorer-listener, which it ignored before",
       "_zxnu_start_re_listener() and" in first and "_start_re_view_and_listener()" in first)
-check("the console line is said once the UI language is applied (deferred)",
-      "QTimer.singleShot(0, _say)" in fill
-      and fill.index("def _say(") < fill.index("QTimer.singleShot(0, _say)"))
 sd_src = open(os.path.join(REPO, "zxnu_sdcard_ops.py"), encoding="utf-8").read()
 _ls = sd_src[sd_src.index("def _local_start_re_server"):]
 _ls = _ls[:_ls.index("\n    def ")]
@@ -247,18 +322,110 @@ check("the SD Card pane opens the Remote Explorer view BEFORE testing the root",
       _ls.index("tabs.setCurrentIndex(TRANSFER_SUBTAB_REMOTE)")
       < _ls.index('if not getattr(host, "_re_sync_root", ""):'))
 
-# The console line is catalogued in every language, placeholders kept.
-import zxnu_i18n  # noqa: E402
+# ---- nobody refuses for want of a sync root before trying to adopt one ---------------
+# Every guard that used to send the user to find a sync root ("Set a sync root
+# folder first…", "Please select a sync root first…", "Define a sync root
+# folder first…", MCP's "no sync root is set") asks the pane's
+# _re_adopt_sync_root first: the folder the local pane shows, the saved root
+# while the pane is not built, or the default. What is left to refuse is the
+# real error - no folder at all can be used.
+pane_src = open(os.path.join(REPO, "zxnu_nextsync_pane.py"), encoding="utf-8").read()
+check("the pane exposes the silent adoption to the other modules",
+      "host._re_adopt_sync_root = _re_adopt_sync_root" in pane_src)
+_adopt = pane_src[pane_src.index("def _re_adopt_sync_root"):]
+_adopt = _adopt[:_adopt.index("host._re_adopt_sync_root = _re_adopt_sync_root")]
+check("the adoption is silent: no console line, no toast, no dialog",
+      "add_nextsync_log_window" not in _adopt and "_show_toast" not in _adopt
+      and "QMessageBox" not in _adopt)
+check("...and falls back to the default sync root, after the pane and the saved one",
+      _adopt.index("widget.sync_root()") < _adopt.index("default_nextsync_sync_root()")
+      and _adopt.index("SETTING_NEXTSYNC_EXPLORERPATH")
+      < _adopt.index("default_nextsync_sync_root()"))
+_start = pane_src[pane_src.index("def _nextsync_start_listen_server"):]
+_start = _start[:_start.index("\n    def ")]
+check("the listener's start guard adopts before it refuses",
+      "if not _re_adopt_sync_root():" in _start
+      and 'if not getattr(host, "_re_sync_root", ""):' not in _start)
+check("...and its refusal no longer names the button that is gone",
+      "Set current folder as new sync root folder" not in _start)
+_sync = pane_src[pane_src.index("def _re_on_sync_root_changed"):]
+_sync = _sync[:_sync.index("def _re_adopt_sync_root")]
+check("a sync root that follows the pane is saved unless it is the value already "
+      "on record (a build rewrites nothing), and never spoken of on screen",
+      "!= host._re_sync_root:" in _sync and "_re_save_soon()" in _sync
+      and "add_nextsync_log_window" not in _sync and "_show_toast" not in _sync)
 
-KEY = ("NextSync sync root set to {path}: none had been chosen yet. "
-       "To use another folder, browse to it and press '{button}'.")
-# (ast folds the implicit concatenation into one constant: the exact key.)
-check("the console line in the code is the catalogued template",
-      any(isinstance(n, ast.Constant) and n.value == KEY for n in ast.walk(tree)))
-for code in ("es", "pt", "pl", "ru", "cs", "fr"):
-    out = zxnu_i18n.ui_tr(KEY, code)
-    check(f"[{code}] translated, placeholders kept",
-          out != KEY and "{path}" in out and "{button}" in out, out)
+
+def _handler(name):
+    body = pane_src[pane_src.index(f"    def {name}("):]
+    return body[:body.index("\n    def ", 10)]
+
+
+check("...by the ONE save a navigation step makes: the folder browsed, the sync root "
+      "and the remembered list set their key and share _re_save_soon, none saves "
+      "by itself (tests/test_ui_offscreen.py phase 11 counts the writes)",
+      all("_re_save_soon()" in _handler(name)
+          and "save_configuration_file()" not in _handler(name)
+          for name in ("_re_on_local_dir_changed", "_re_on_sync_root_changed",
+                       "_re_on_local_history_changed")))
+check("a root that is no longer a folder is no root: the adoption checks the one in "
+      "hand before it returns it, and the pane's own before it takes it",
+      "os.path.isdir(host._re_sync_root)" in _adopt
+      and _adopt.index("os.path.isdir(host._re_sync_root)")
+      < _adopt.index("return host._re_sync_root")
+      and "if shown and os.path.isdir(shown):" in _adopt)
+_build = pane_src[pane_src.index("def _nextsync_build_remote_explorer"):]
+_build = _build[:_build.index("widget = RemoteExplorerWidget(")]
+check("the Remote Explorer is never built on nothing: the default stands in when "
+      "neither saved folder is there",
+      "default_nextsync_sync_root()" in _build)
+check("the SD Card pane's start adopts before it refuses",
+      _ls.index('getattr(host, "_re_adopt_sync_root", None)')
+      < _ls.index('if not getattr(host, "_re_sync_root", ""):'))
+_auto = fn("_start_re_view_and_listener")
+check("the startup autostart adopts before it refuses",
+      '"_re_adopt_sync_root"' in _auto
+      and _auto.index('"_re_adopt_sync_root"') < _auto.index("host._show_toast("))
+set_src = open(os.path.join(REPO, "zxnu_settings_pane.py"), encoding="utf-8").read()
+_tick = set_src[set_src.index("def _settings_re_autostart_changed"):]
+_tick = _tick[:_tick.index("host.settings_re_autostart_checkbox = QCheckBox(")]
+check("the Settings autostart tick adopts before it refuses",
+      '"_re_adopt_sync_root"' in _tick
+      and _tick.index('"_re_adopt_sync_root"') < _tick.index("host._show_toast("))
+mcp_src = open(os.path.join(REPO, "zxnu_mcp_ops.py"), encoding="utf-8").read()
+_ml = mcp_src[mcp_src.index("def listener_start"):]
+_ml = _ml[:_ml.index("def listener_stop")]
+check("MCP's nextsync_listener_start adopts before it refuses",
+      '"_re_adopt_sync_root"' in _ml
+      and _ml.index('"_re_adopt_sync_root"') < _ml.index("return False, ("))
+_ms = mcp_src[mcp_src.index("def set_sync_root"):]
+_ms = _ms[:_ms.index("def listener_start")]
+check("MCP's nextsync_set_sync_root moves the pane (the sync root follows it)",
+      "widget.set_local_dir(norm)" in _ms and "_commit_sync_root" not in mcp_src)
+check("...after refusing, with the reason, a folder that must not be a sync root (a "
+      "drive root, the home folder...): the pane would go there and keep the old "
+      "root, and the tool would have answered \"set\"",
+      "nextsync_root_unsuitable(norm)" in _ms
+      and _ms.index("nextsync_root_unsuitable(norm)") < _ms.index("widget.set_local_dir(norm)")
+      and "cannot be the sync root" in _ms)
+
+# ---- the texts no longer send the user to SET a sync root (the button is gone) --------
+i18n_src = open(os.path.join(REPO, "zxnu_i18n.py"), encoding="utf-8").read()
+_GONE = ("Please set a sync root folder on the left local file explorer",
+         "Next: Select a sync root folder",
+         "Set a sync root folder first: navigate to the folder in the left local file explorer.",
+         "Define a sync root folder first, on the NextSync tab's Remote Explorer view.",
+         "Please select a sync root first on the NextSync Remote Explorer tab and retry.")
+_everything = pane_src + sd_src + set_src + i18n_src + open(
+    os.path.join(REPO, "zxnu_config_io.py"), encoding="utf-8").read()
+check("no text tells the user to set, select or define a sync root any more",
+      not any(text in _everything for text in _GONE),
+      str([text for text in _GONE if text in _everything]))
+check("...they say what is true now: browse to a folder, it becomes the sync root",
+      'Browse to a folder on the left: it becomes the sync root"' in pane_src
+      and '"Next: Browse to a folder on the left"' in pane_src
+      and pane_src.count("it becomes the sync root") >= 2
+      and "it becomes the sync root" in set_src and "it becomes the sync root" in sd_src)
 
 print()
 if FAIL:

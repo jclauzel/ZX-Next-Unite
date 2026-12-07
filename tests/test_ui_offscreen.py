@@ -2765,8 +2765,13 @@ def inspect_phase6():
           and _it.foreground().color().name() == "#ff0000",
           f"{_it.text()!r} {_it.foreground().color().name()}")
     check("RE-autostart default off", not ac.isChecked())
-    # Ticking it WITHOUT a sync root must refuse: the box reverts to off
-    # (with a toast advising to set one) and nothing lands in the cfg.
+    # Ticking it WITHOUT a sync root used to refuse (the box reverted, with
+    # a toast advising to set one). A sync root is never asked for any
+    # more - it follows the Remote Explorer's local pane, and Julien: "I
+    # don't want to annoy the user with that sync root folder the first
+    # time he uses the app" - so the tick ADOPTS one without a word
+    # (host._re_adopt_sync_root) and sticks. Only when no folder at all can
+    # be used is it still refused, visibly: the real error stays honest.
     # Since 9.7.52 a run with none saved gets the start folder as its
     # default sync root, so "none" is this check's own premise, set up here
     # (both places the toggle reads) and put back afterwards.
@@ -2779,19 +2784,53 @@ def inspect_phase6():
           repr(_cfgd.get(_zc.SETTING_NEXTSYNC_EXPLORERPATH)))
     _saved_root_cfg = _cfgd.get(_zc.SETTING_NEXTSYNC_EXPLORERPATH, "")
     _saved_root_re = getattr(win, "_re_sync_root", "")
-    _cfgd[_zc.SETTING_NEXTSYNC_EXPLORERPATH] = ""
-    win._re_sync_root = ""
+    _tick_toasts = []
+    _real_toast = win._show_toast
+    _real_adopt = win._re_adopt_sync_root
+    win._show_toast = lambda title, message="", **kw: _tick_toasts.append(
+        (title, message))
     try:
+        # The real error first: no folder at all can be a sync root.
+        _cfgd[_zc.SETTING_NEXTSYNC_EXPLORERPATH] = ""
+        win._re_sync_root = ""
+        win._re_adopt_sync_root = lambda: ""
         ac.setChecked(True)
         QCoreApplication.processEvents()
-        check("RE-autostart tick without a sync root reverts to off",
+        check("RE-autostart tick with NO usable folder reverts to off",
               not ac.isChecked())
-        check("...and is not persisted",
+        check("...is not persisted",
               not any(l.startswith("nextsync_re_autostart=true")
                       for l in cfg_lines()),
               str([l for l in cfg_lines()
                    if l.startswith("nextsync_re_autostart")]))
+        check("...and says why, visibly", len(_tick_toasts) == 1,
+              repr(_tick_toasts))
+        # Then the first-run case: none on record, one is adopted silently.
+        win._re_adopt_sync_root = _real_adopt
+        _tick_toasts.clear()
+        _cfgd[_zc.SETTING_NEXTSYNC_EXPLORERPATH] = ""
+        win._re_sync_root = ""
+        ac.setChecked(True)
+        QCoreApplication.processEvents()
+        check("RE-autostart tick without a sync root adopts one and sticks",
+              ac.isChecked())
+        check("...a real folder, on record for the listener and in the cfg",
+              os.path.isdir(win._re_sync_root or "")
+              and os.path.isdir(
+                  _cfgd.get(_zc.SETTING_NEXTSYNC_EXPLORERPATH) or ""),
+              f"{win._re_sync_root!r} "
+              f"{_cfgd.get(_zc.SETTING_NEXTSYNC_EXPLORERPATH)!r}")
+        check("...without a word to the user", _tick_toasts == [],
+              repr(_tick_toasts))
+        check("...and persists",
+              "nextsync_re_autostart=true" in cfg_lines(),
+              str([l for l in cfg_lines()
+                   if l.startswith("nextsync_re_autostart")]))
+        ac.setChecked(False)
+        QCoreApplication.processEvents()
     finally:
+        win._show_toast = _real_toast
+        win._re_adopt_sync_root = _real_adopt
         _cfgd[_zc.SETTING_NEXTSYNC_EXPLORERPATH] = _saved_root_cfg
         win._re_sync_root = _saved_root_re
     # With a sync root on record the tick sticks and persists.
@@ -3483,7 +3522,7 @@ def inspect_phase9():
     # raw English: every language showed "Start/Stop Remote Explorer ...".
     _re_btn_src = ("⏹ Stop Remote Explorer NextSync server",
                    "▶ Start Remote Explorer NextSync server",
-                   "Please set a sync root folder on the left local file explorer")
+                   "Browse to a folder on the left: it becomes the sync root")
     check("Remote Explorer server button in the UI language",
           win.nextsync_re_start_button.text()
           in [CATALOGS["es"][s] for s in _re_btn_src],
@@ -4066,29 +4105,293 @@ def inspect_phase11():
     # 9.7.62: browsing the LOCAL pane persists the folder it shows, so the
     # next build reopens on it (reported: the app closed with the pane on
     # one folder and reopened on the sync root). Drive the real widget and
-    # read the real cfg; the sync root must not move, since browsing
-    # never commits (9.7.22). Last in the phase on purpose: the offer
-    # button this raises widens the local pane's floor, which the split
-    # checks above measure.
+    # read the real cfg. THE SYNC ROOT FOLLOWS: there is no 'Set current
+    # folder as new sync root folder' button any more (Julien: "we set
+    # automatically for the user the sync root folder to the root folder
+    # he is in"), so the same move is on record as the sync root too -
+    # in the host, in the cfg, with nothing asked and nothing said.
     _ldir = os.path.join(SCRATCH, "re_local_dir_11")
     os.makedirs(_ldir, exist_ok=True)
+    _fwd_ldir = _ldir.replace("\\", "/")
     _root_before = [ln for ln in cfg_lines()
                     if ln.startswith("nextsync_explorerpath=")]
-    re_widget._set_local_dir(_ldir, commit=False)
-    QCoreApplication.processEvents()
-    _want_ldir = "nextsync_re_local_dir=" + _ldir.replace("\\", "/")
-    check("browsing the local pane persists the folder to hdfg.cfg",
-          wait_until(lambda: _want_ldir in cfg_lines(), 5,
-                     "the browsed local folder to reach the cfg"),
-          _want_ldir + " | " + str([ln for ln in cfg_lines()
-                                   if ln.startswith("nextsync_re_local")]))
-    check("...and leaves the sync root alone",
-          [ln for ln in cfg_lines()
-           if ln.startswith("nextsync_explorerpath=")] == _root_before,
-          str(_root_before))
-    check("...with the offer button up, since the two now differ",
-          re_widget.local_set_syncroot_button.isVisibleTo(re_widget))
+    _log_before = win.nextsync_log.count()
+    _nav_toasts = []
+    _real_toast = win._show_toast
+    win._show_toast = lambda title, message="", **kw: _nav_toasts.append(
+        (title, message))
+    try:
+        re_widget._set_local_dir(_ldir)
+        QCoreApplication.processEvents()
+        _want_ldir = "nextsync_re_local_dir=" + _fwd_ldir
+        check("browsing the local pane persists the folder to hdfg.cfg",
+              wait_until(lambda: _want_ldir in cfg_lines(), 5,
+                         "the browsed local folder to reach the cfg"),
+              _want_ldir + " | " + str([ln for ln in cfg_lines()
+                                       if ln.startswith("nextsync_re_local")]))
+        _want_root = "nextsync_explorerpath=" + _fwd_ldir
+        check("...and the sync root follows it into hdfg.cfg",
+              wait_until(lambda: _want_root in cfg_lines(), 5,
+                         "the followed sync root to reach the cfg")
+              and [_want_root] != _root_before,
+              _want_root + " | " + str([ln for ln in cfg_lines()
+                                       if ln.startswith("nextsync_explorerpath=")]))
+        check("...the host's sync root is the folder the pane shows",
+              win._re_sync_root == _fwd_ldir
+              and re_widget.sync_root() == _fwd_ldir,
+              f"{win._re_sync_root!r} {re_widget.sync_root()!r}")
+        check("...with no 'Set current folder as new sync root folder' button",
+              not hasattr(re_widget, "local_set_syncroot_button")
+              and not any("sync root" in b.text().lower()
+                          for b in re_widget.findChildren(_QPushButton)))
+        check("...no toast, and not one line on the NextSync console",
+              _nav_toasts == [] and win.nextsync_log.count() == _log_before,
+              f"{_nav_toasts} {win.nextsync_log.count() - _log_before}")
+        check("...and the Start button still ready",
+              win.nextsync_re_start_button.isEnabled())
+        _phase11_sync_root_review(win, re_widget, _ldir, _nav_toasts)
+    finally:
+        win._show_toast = _real_toast
     app.quit()
+
+
+def _phase11_sync_root_review(win, re_widget, ldir, toasts):
+    """The sync root FOLLOWS the local pane - but not anywhere (9.7.85, review).
+
+    Driven through the real widget, the real host handlers and the real
+    hdfg.cfg of this phase. `ldir` is the folder the pane is on, and so the
+    sync root on record; `toasts` collects whatever the app says.
+
+      A. a drive root or the home folder never becomes the saved sync root
+         by being walked to (a Classic sync sends everything under its
+         root): the pane shows it, the root stays, nothing is said, and the
+         path box's tooltip names the real root. The Legacy tab's drive box
+         moves this pane too: it must not rewrite the root either.
+      B. a relative path typed in the box ('..') is read against the folder
+         shown and saved ABSOLUTE.
+      C. one navigation step writes hdfg.cfg ONCE (it used to be written by
+         each of the three handlers the step reaches).
+      D. a root that was deleted since is not handed back by the adoption.
+    """
+    import builtins
+    fwd = ldir.replace("\\", "/")
+    root_line = "nextsync_explorerpath=" + fwd
+
+    def settle():
+        for _ in range(4):               # the single-shot save, the box restore
+            QCoreApplication.processEvents()
+            time.sleep(0.02)
+
+    def same(a, b):
+        def n(p):
+            return os.path.normcase((p or "").replace("\\", "/").rstrip("/"))
+        return bool(a) and bool(b) and n(a) == n(b)
+
+    def local_line():
+        return next((ln.split("=", 1)[1] for ln in cfg_lines()
+                     if ln.startswith("nextsync_re_local_dir=")), "")
+
+    def quiet():
+        """Let what else writes hdfg.cfg or the console by itself run dry,
+        none of it this pane's doing: the Legacy tab's debounced "ready to
+        sync" preview (the phase visited that tab: its timer prints six
+        console lines and saves a moment later), and Wizzy's own start,
+        2.2 s after launch, which records that its intro was shown."""
+        timer = getattr(win, "_nextsync_prepare_timer", None)
+        wait_until(lambda: timer is None or not timer.isActive(), 15,
+                   "the Legacy tab's sync preview to settle")
+        wizard = getattr(win, "_wizard", None)
+        # (_started exists only once that step has run.)
+        wait_until(lambda: wizard is None or getattr(wizard, "_started", False), 15,
+                   "Wizzy's start-up step")
+        settle()
+    quiet()
+    log_before = win.nextsync_log.count()
+    del toasts[:]
+
+    # ---- A: the drive root, the home folder, the Legacy tab's drive box ----
+    drive = os.path.splitdrive(os.path.abspath(ldir))[0]
+    drive_root = (drive + "/") if drive else "/"
+    for name, folder in (("a drive root", drive_root),
+                         ("the home folder", os.path.expanduser("~"))):
+        re_widget.set_local_dir(folder)
+        settle()
+        check(f"{name}: the pane goes there", same(re_widget._browse_dir(), folder)
+              or re_widget._browse_dir() == drive_root, repr(re_widget._browse_dir()))
+        check(f"{name}: the sync root does NOT follow - the widget's, the host's",
+              re_widget.sync_root() == fwd and win._re_sync_root == fwd,
+              f"{re_widget.sync_root()!r} {win._re_sync_root!r}")
+        check(f"{name}: the saved sync root is unchanged in hdfg.cfg",
+              root_line in cfg_lines(),
+              str([ln for ln in cfg_lines() if ln.startswith("nextsync_explorerpath=")]))
+        check(f"{name}: ...while the folder the pane is on IS remembered, for the next start",
+              wait_until(lambda f=folder: same(local_line(), f), 5,
+                         "the browsed folder to reach the cfg"), repr(local_line()))
+        tip = re_widget.local_path_edit.toolTip()
+        check(f"{name}: the path box's tooltip shows the real sync root, and says it stays",
+              fwd in tip and "The sync root stays" in tip
+              and "it is the NextSync sync root" not in tip, repr(tip))
+        check(f"{name}: Start stays ready (there is a sync root), and nothing is said",
+              win.nextsync_re_start_button.isEnabled() and toasts == []
+              and win.nextsync_log.count() == log_before,
+              f"{toasts} {win.nextsync_log.count() - log_before}")
+    re_widget.set_local_dir(ldir)
+    settle()
+    check("back on a folder that may be one: the tooltip is the usual one again",
+          "it is the NextSync sync root" in re_widget.local_path_edit.toolTip()
+          and "stays" not in re_widget.local_path_edit.toolTip())
+    box = win.nextsync_diskdrive
+    pick = next((k for k in range(box.count())
+                 if same(box.itemText(k).rstrip("\\/"), drive)), -1)
+    if drive and pick >= 0:
+        box.setCurrentIndex(pick)
+        win.nextsync_update_root_drive()     # what the box's `activated` calls
+        settle()
+        check("the Legacy tab's drive box moves this pane to the drive's root...",
+              re_widget._browse_dir() == drive_root, repr(re_widget._browse_dir()))
+        check("...and does not rewrite the saved sync root",
+              root_line in cfg_lines() and win._re_sync_root == fwd,
+              str([ln for ln in cfg_lines() if ln.startswith("nextsync_explorerpath=")]))
+        re_widget.set_local_dir(ldir)
+        settle()
+    else:
+        print("SKIP the Legacy drive box (no drive letter here)")
+
+    # ---- B: a relative path typed in the box ----
+    sub = os.path.join(ldir, "typed sub")
+    os.makedirs(sub, exist_ok=True)
+    fwd_sub = sub.replace("\\", "/")
+    re_widget.set_local_dir(sub)
+    settle()
+    check("premise: the pane and the sync root are on the sub-folder",
+          re_widget._browse_dir() == fwd_sub and win._re_sync_root == fwd_sub,
+          f"{re_widget._browse_dir()!r} {win._re_sync_root!r}")
+    re_widget.local_path_edit.setText("..")
+    re_widget._on_path_edit()                # what pressing Enter in the box does
+    settle()
+    check("'..' typed in the box is read against the folder shown: its parent",
+          re_widget._browse_dir() == fwd, repr(re_widget._browse_dir()))
+    check("...and what is saved is ABSOLUTE: the sync root and the folder browsed",
+          wait_until(lambda: root_line in cfg_lines(), 5, "the absolute root in the cfg")
+          and local_line() == fwd and win._re_sync_root == fwd,
+          str([ln for ln in cfg_lines() if ln.startswith("nextsync_")][:6]))
+    check("...no relative path in the configuration, the remembered list included",
+          not any(ln.startswith("nextsync_") and (".." in ln.split("=", 1)[1])
+                  for ln in cfg_lines()),
+          str([ln for ln in cfg_lines() if ".." in ln]))
+    re_widget.local_path_edit.setText(".")
+    re_widget._on_path_edit()
+    settle()
+    check("'.' is the folder shown: nothing moves, nothing relative is saved",
+          re_widget._browse_dir() == fwd and root_line in cfg_lines()
+          and local_line() == fwd, repr(re_widget._browse_dir()))
+
+    # ---- C: one navigation step, one write of hdfg.cfg ----
+    real_open, writes = builtins.open, []
+    cfg_key = os.path.normcase(os.path.abspath(CFG))
+
+    def counting_open(file, mode="r", *a, **kw):
+        try:
+            if "w" in str(mode) and os.path.normcase(os.path.abspath(
+                    os.fspath(file))) == cfg_key:
+                # Who asked for the write: the caller of the cfg writer.
+                import traceback
+                writes.append(" < ".join(
+                    f"{fr.name}:{fr.lineno}"
+                    for fr in reversed(traceback.extract_stack(limit=6)[:-1])))
+        except Exception:               # noqa: BLE001 - not a path: not the cfg
+            pass
+        return real_open(file, mode, *a, **kw)
+    step = os.path.join(ldir, "one step")
+    os.makedirs(step, exist_ok=True)
+    fwd_step = step.replace("\\", "/")
+    quiet()
+    builtins.open = counting_open
+    try:
+        # The fullest step there is: a path typed in the box reports the
+        # folder, the sync root that followed AND the remembered list.
+        re_widget.local_path_edit.setText(step)
+        re_widget._on_path_edit()
+        check("a navigation step writes nothing before the event loop turns "
+              "(the three handlers set their keys)", writes == [], str(writes))
+        settle()
+        check("...then hdfg.cfg is written ONCE for the whole step",
+              len(writes) == 1, str(writes))
+        settle()
+        check("...and not again afterwards", len(writes) == 1, str(writes))
+    finally:
+        builtins.open = real_open
+    lines = cfg_lines()
+    check("that one write holds all three: the folder, the sync root, the remembered list",
+          "nextsync_explorerpath=" + fwd_step in lines
+          and "nextsync_re_local_dir=" + fwd_step in lines
+          and any(ln.startswith("nextsync_explorerpath_history=") and fwd_step in ln
+                  for ln in lines),
+          str([ln for ln in lines if ln.startswith("nextsync_")][:8]))
+
+    # ---- MCP's nextsync_set_sync_root says what really happened ----
+    adapter = getattr(win, "_mcp_host_adapter", None)
+    if adapter is None:
+        print("SKIP MCP's set_sync_root (no MCP adapter in this run)")
+    else:
+        good = os.path.join(ldir, "mcp root")
+        os.makedirs(good, exist_ok=True)
+        fwd_good = good.replace("\\", "/")
+        done, msg = adapter.set_sync_root(good)
+        settle()
+        check("MCP set_sync_root, a folder that may be one: set - the pane goes there, the "
+              "sync root follows, the cfg has it",
+              done is True and win._re_sync_root == fwd_good
+              and re_widget._browse_dir() == fwd_good
+              and wait_until(lambda: "nextsync_explorerpath=" + fwd_good in cfg_lines(), 5,
+                             "MCP's sync root in the cfg"), f"{done} {msg}")
+        for name, folder in (("a drive root", drive_root),
+                             ("the home folder", os.path.expanduser("~"))):
+            done, msg = adapter.set_sync_root(folder)
+            settle()
+            check(f"MCP set_sync_root, {name}: REFUSED with the reason - it used to answer "
+                  "\"set\" - and nothing moved: the pane, the sync root, the cfg",
+                  done is False and "cannot be the sync root" in msg and fwd_good in msg
+                  and win._re_sync_root == fwd_good and re_widget._browse_dir() == fwd_good
+                  and "nextsync_explorerpath=" + fwd_good in cfg_lines(), f"{done} {msg}")
+        done, msg = adapter.set_sync_root(os.path.join(ldir, "no such folder"))
+        check("MCP set_sync_root, a folder that is not there: refused as ever",
+              done is False and "not a folder" in msg, f"{done} {msg}")
+
+    # ---- D: a sync root deleted since is not handed back ----
+    doomed = os.path.join(ldir, "deleted since")
+    os.makedirs(doomed, exist_ok=True)
+    re_widget.set_local_dir(doomed)
+    settle()
+    # The pane walks on to a folder the root does not follow to, so the root
+    # on record is still the one about to go - and nothing holds it open.
+    re_widget.set_local_dir(drive_root)
+    settle()
+    check("premise: the sync root is the folder about to go",
+          same(win._re_sync_root, doomed) and same(re_widget.sync_root(), doomed),
+          repr(win._re_sync_root))
+
+    def removed():
+        try:
+            os.rmdir(doomed)
+        except OSError:
+            pass
+        return not os.path.isdir(doomed)
+    check("premise: it is gone", wait_until(removed, 10, "the folder to be removed"))
+    quiet()
+    log_before = win.nextsync_log.count()
+    del toasts[:]
+    got = win._re_adopt_sync_root()
+    settle()
+    check("the adoption never returns a root that is no longer a folder",
+          bool(got) and os.path.isdir(got) and not same(got, doomed), repr(got))
+    check("...the host and the pane are on the folder it gave instead",
+          same(win._re_sync_root, got) and same(re_widget._browse_dir(), got)
+          and os.path.isdir(re_widget.sync_root() or ""),
+          f"{win._re_sync_root!r} {re_widget._browse_dir()!r} {re_widget.sync_root()!r}")
+    check("...silently: no toast, not one line on the NextSync console",
+          toasts == [] and win.nextsync_log.count() == log_before,
+          f"{toasts} {win.nextsync_log.count() - log_before}")
 
 
 def _phase12_cspect_in_background(win, toasts):
@@ -5221,6 +5524,423 @@ def _phase12_mcp_catalog_adapter(win):
             pass
 
 
+def _phase12_zxart_tiles_have_their_pictures(win):
+    """The ZXArt.ee tab's gallery tiles show their PICTURE, not "FILE".
+
+    Julien, with a screenshot of the tab in gallery view (9.7.84), every tile
+    the grey "FILE" placeholder with the entry's title under it: "pictures
+    are not rendering anymore and simply show 'File' instead".
+
+    Two causes, both pinned here on the REAL tab with canned zxArt answers
+    (no network: the pane's two fetchers are swapped for the phase):
+
+    * Random in the Pictures view stamped its entries "zxart_pic", a kind
+      nothing else in the app knows - every consumer asks for
+      "zxart_picture". So the tile's fetcher took each picture for a
+      production, found no imagesUrls on it and drew the typed placeholder,
+      "FILE"; the table's detail and the downloads went the production's
+      way too. Latest and Search were right all along (the parser's own
+      kind), which is why it looked like something that used to work.
+    * a picture address with a SPACE in it (zxArt's .webp file names have
+      them: 'filename:312rv .webp') was handed to http.client as it was,
+      which refuses it ("URL can't contain control characters"): that
+      picture never came.
+
+    The fetcher is driven directly (the gallery builds its cells only while
+    it is on screen): what it hands a tile is what the tile shows."""
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    from PySide6.QtGui import QImage
+
+    pane = sys.modules.get("zxnu_zxart_pane")
+    view = getattr(win, "zxart_gallery_view", None)
+    check("zxArt tiles: the pane and its gallery are there",
+          pane is not None and view is not None)
+    if pane is None or view is None:
+        return
+
+    def png():
+        img = QImage(16, 12, QImage.Format_RGB32)
+        img.fill(0xFF3366CC)
+        held = QByteArray()
+        buf = QBuffer(held)
+        buf.open(QIODevice.WriteOnly)
+        img.save(buf, "PNG")
+        return bytes(held.data())
+
+    picture_file = png()
+    pictures = [{"id": str(700 + k), "title": title, "year": "1994",
+                 "rating": "4.20", "type": "standard", "tags": [],
+                 "imageUrl": "https://zxart.test/zximages/id=%d;border=0;"
+                             "pal=srgb;type=standard;zoom=1" % (700 + k),
+                 "originalUrl": "https://zxart.test/file/id:%d/filename:"
+                                "p%d.scr" % (700 + k, k)}
+                for k, title in enumerate(("Combat Lynx", "ZX Format V",
+                                           "A third picture"))]
+    prods = [{"id": "800", "title": "A production", "year": "2026",
+              "votes": 3.9, "votesAmount": 2, "imagesUrls": [
+                  "https://zxart.test/image/type:prodImage/id:801/"
+                  "filename:312rv .webp"]},          # a space, as zxArt has
+             {"id": "810", "title": "Another", "year": "2025", "imagesUrls": [
+                 "https://zxart.test/image/type:prodImage/id:811/"
+                 "filename:plain.webp"]}]
+    asked, fetched = [], []
+
+    def fetch_json(path, *_a, **_k):
+        asked.append(path)
+        if "/export:zxPicture/" in path:
+            return {"totalAmount": len(pictures),
+                    "responseData": {"zxPicture": [dict(p) for p in pictures]}}
+        if "/export:zxProd/" in path:
+            return {"totalAmount": len(prods),
+                    "responseData": {"zxProd": [dict(p) for p in prods]}}
+        return {"responseData": {}}            # releases, names: nothing
+
+    def fetch_bytes(url, *_a, **_k):
+        fetched.append(url)
+        if any(ch <= " " for ch in url):
+            # What http.client does with such an address.
+            raise ValueError("URL can't contain control characters. "
+                             f"{url!r} (found at least ' ')")
+        return picture_file
+
+    def tile(entry):
+        """Run the tab's own thumbnail fetcher for one entry, as a gallery
+        cell does, and return (the addresses it listed, the address of the
+        picture it set or None)."""
+        shots, shown = [], []
+        view._thumb_fetch_cb(
+            entry,
+            lambda pm, url="": shown.append(url) if (
+                pm is not None and not pm.isNull()) else None,
+            lambda urls: shots.extend(urls or []),
+            lambda _tags: None)
+        # A long wait on purpose: the fetch shares the app's worker threads
+        # with its own start-up lists, which are LIVE on a PC with a network
+        # and can hold them for tens of seconds (seen once: 20 s was short).
+        wait_until(lambda: bool(shown), 60, f"the picture of {entry.get('id')}")
+        return shots, (shown[0] if shown else None)
+
+    names = ("zxart_fetch_json", "_http_fetch_bytes_with_retry",
+             "_zxart_prefetch_names_for_entries")
+    saved = {n: getattr(pane, n) for n in names}
+    combo = win.zxart_mode_combo
+    mode_before = combo.currentIndex()
+    # A tile's picture is fetched behind the gate every gallery shares (16
+    # at a time), and this app's own start-up lists - live ones, on a
+    # machine with a network - can hold all of it for a while: the phase's
+    # fetches get a gate of their own.
+    import threading as _th
+    main = sys.modules.get(type(win).__module__)
+    gate_before = getattr(main, "_THUMB_FETCH_SEM", None)
+    # By letter walks zxArt's title order through zxnu_api's own fetcher
+    # (zxart_letter_search), not the pane's: that one is canned too, so
+    # that nothing of this phase reaches the network.
+    api = sys.modules["zxnu_api"]
+    api_fetch_before = api.zxart_fetch_json
+    try:
+        if gate_before is not None:
+            main._THUMB_FETCH_SEM = _th.Semaphore(8)
+        api.zxart_fetch_json = fetch_json
+        pane.zxart_fetch_json = fetch_json
+        pane._http_fetch_bytes_with_retry = fetch_bytes
+        pane._zxart_prefetch_names_for_entries = lambda _entries: None
+
+        def listed(view_key, action, what):
+            combo.setCurrentIndex(combo.findData(view_key))
+            QCoreApplication.processEvents()
+            win._zxart_last_entries = []
+            done = []
+            action(lambda: done.append(True))
+            wait_until(lambda: bool(done), 15, what)
+            return list(win._zxart_last_entries)
+
+        for action_name, action in (("Random", win.zxart_on_random),
+                                    ("Latest", win.zxart_on_latest)):
+            entries = listed("pictures", action,
+                             f"zxArt Pictures, {action_name}")
+            check(f"Pictures, {action_name}: the canned pictures are listed",
+                  sorted(e.get("id") for e in entries) == ["700", "701", "702"],
+                  str([e.get("id") for e in entries]))
+            check(f"Pictures, {action_name}: every entry is of the kind the "
+                  "whole app knows a picture by",
+                  bool(entries) and all(e.get("_kind") == "zxart_picture"
+                                        for e in entries),
+                  str(sorted({e.get("_kind") for e in entries})))
+            check(f"Pictures, {action_name}: the gallery counts each as an "
+                  "entry with a picture",
+                  bool(entries) and all(view._image_predicate(e)
+                                        for e in entries))
+            for e in entries:
+                shots, shown = tile(e)
+                want = (e.get("_source") or {}).get("imageUrl")
+                check(f"Pictures, {action_name}: the tile of "
+                      f"'{e.get('title')}' shows its picture, not the "
+                      "\"FILE\" placeholder",
+                      shots == [want] and shown == want
+                      and not any(str(u).startswith("placeholder://")
+                                  for u in shots), f"{shots} / {shown}")
+        check("Pictures: no release was looked up for a picture (it is not "
+              "a production)",
+              not any("zxRelease" in p and p.endswith(("=700", "=701", "=702"))
+                      for p in asked),
+              str([p for p in asked if "zxRelease" in p][-6:]))
+
+        # (By letter has its own test, on a zxArt that answers by title:
+        # _phase12_zxart_letter_and_picture_search.)
+        for view_key, action_name, action in (
+                ("prods", "Random", win.zxart_on_random),
+                ("prods", "Latest", win.zxart_on_latest)):
+            entries = listed(view_key, action,
+                             f"zxArt {view_key}, {action_name}")
+            check(f"{view_key}, {action_name}: productions, as productions",
+                  sorted(e.get("id") for e in entries) == ["800", "810"]
+                  and all(e.get("_kind") == "zxart_prod" for e in entries),
+                  str([(e.get("id"), e.get("_kind")) for e in entries]))
+        del fetched[:]
+        by_id = {e.get("id"): e for e in entries}
+        shots, shown = tile(by_id["810"])
+        check("a production's tile shows its first picture",
+              shown == prods[1]["imagesUrls"][0] and shots == [shown],
+              f"{shots} / {shown}")
+        shots, shown = tile(by_id["800"])
+        check("a picture address with a space in it is fetched all the "
+              "same (the space escaped), and shown",
+              shown == prods[0]["imagesUrls"][0]
+              and any(u.endswith("filename:312rv%20.webp") for u in fetched),
+              f"{shown} / {fetched}")
+    finally:
+        api.zxart_fetch_json = api_fetch_before
+        for n, v in saved.items():
+            setattr(pane, n, v)
+        if gate_before is not None:
+            main._THUMB_FETCH_SEM = gate_before
+        try:
+            combo.setCurrentIndex(mode_before)
+            QCoreApplication.processEvents()
+        except RuntimeError:
+            pass
+
+
+def _phase12_zxart_letter_and_picture_search(win):
+    """The ZXArt.ee tab's "By letter" view and its picture search list what
+    was asked for (9.7.85).
+
+    Both asked zxArt for 'filter:title~<text>', which zxArt IGNORES today:
+    whatever the letter and whatever the word, it answered the whole list,
+    its totalAmount unchanged - so every letter showed the same productions
+    and a picture search the newest pictures. Both now walk zxArt's title
+    order (zxnu_api.zxart_letter_search / zxart_prefix_search), the list a
+    Next is given for /u/list's k=1 and k=2.
+
+    Driven on the REAL tab with a canned zxArt that behaves as the real one
+    does - it ignores 'filter:title~' too, and answers 'order:title,asc' by
+    title - so the old requests would fail here as they do out there. No
+    network: zxnu_api's fetcher and the pane's are swapped for the phase.
+    The walk is some dozen small requests: the test also holds that they
+    are made off the UI thread, the tab busy but alive meanwhile."""
+    import re as _re
+    import threading as _th
+
+    pane = sys.modules.get("zxnu_zxart_pane")
+    api = sys.modules.get("zxnu_api")
+    check("zxArt lists: the pane and the API module are there",
+          pane is not None and api is not None)
+    if pane is None or api is None:
+        return
+    prods = [{"id": str(900 + k), "title": title, "year": str(2026 - k)}
+             for k, title in enumerate((
+                 "Zebra", "Banana boat", "Amber", "Santa run", "3D Tanks", "Alpha",
+                 "apple pie", "Beta", "Sand castle", "Aardvark", "Bz", "1942",
+                 "Cobra", "Yeti", "Mole", "Night shift", "Quest", "Dizzy"))]
+    pics = [{"id": str(950 + k), "title": title, "year": "1994", "type": "standard",
+             "imageUrl": "https://zxart.test/zximages/id=%d" % (950 + k)}
+            for k, title in enumerate(("Combat Lynx", "ZX Format V", "Cat nap",
+                                       "Catalogue", "Dog", "castle", "Cathedral"))]
+    asked, ui_thread, gate = [], _th.current_thread(), _th.Event()
+    gate.set()
+
+    def fetch_json(path, *_a, **_k):
+        asked.append((path, _th.current_thread() is ui_thread))
+        gate.wait(20)
+        export = "zxPicture" if "/export:zxPicture/" in path else (
+            "zxProd" if "/export:zxProd/" in path else "")
+        if not export:
+            return {"responseData": {}}
+        rows = list(pics if export == "zxPicture" else prods)
+        if "order:title,asc" in path:
+            rows.sort(key=lambda r: r["title"].lower())
+        # 'filter:title~...' is IGNORED, as zxArt ignores it: the whole list.
+        start = int((_re.search(r"/start:(\d+)", path) or [0, 0])[1])
+        limit = int((_re.search(r"/limit:(\d+)", path) or [0, len(rows)])[1])
+        return {"totalAmount": len(rows),
+                "responseData": {export: [dict(r) for r in rows[start:start + limit]]}}
+
+    def titles():
+        return [e.get("title") for e in win._zxart_last_entries]
+
+    def settled(what):
+        wait_until(lambda: not win._zxart_search_loading, 20, what)
+        QCoreApplication.processEvents()
+
+    def no_bytes(url, *_a, **_k):
+        raise OSError("no picture is fetched in this test: " + str(url))
+
+    not_yet = [{"title": "(not listed yet)"}]
+    mode, letters = win.zxart_mode_combo, win.zxart_letter_combo
+    before = (mode.currentIndex(), letters.currentIndex())
+    saved = (api.zxart_fetch_json, pane.zxart_fetch_json,
+             pane._zxart_prefetch_names_for_entries, pane._http_fetch_bytes_with_retry)
+    try:
+        api.zxart_fetch_json = pane.zxart_fetch_json = fetch_json
+        pane._zxart_prefetch_names_for_entries = lambda _entries: None
+        pane._http_fetch_bytes_with_retry = no_bytes
+        settled("an earlier zxArt search")
+
+        # ---- By letter ----
+        mode.setCurrentIndex(mode.findData("byletter"))
+        QCoreApplication.processEvents()
+        settled("the view change")
+        want = {"b": ["Banana boat", "Beta", "Bz"],
+                "a": ["Aardvark", "Alpha", "Amber", "apple pie"],
+                "s": ["Sand castle", "Santa run"], "x": []}
+        for letter, expected in want.items():
+            ix = letters.findData(letter)
+            check(f"By letter: '{letter}' is in the list of letters", ix >= 0)
+            if ix < 0:
+                continue
+            del asked[:]
+            win._zxart_last_entries = list(not_yet)
+            if letters.currentIndex() == ix:
+                win.zxart_run_search("", 1)
+            else:
+                letters.setCurrentIndex(ix)          # the pick itself searches
+            settled(f"By letter, {letter}")
+            check(f"By letter '{letter}': the productions whose title STARTS WITH it, in the "
+                  "order of their titles - and only those",
+                  titles() == expected, str(titles()))
+            check(f"By letter '{letter}': every one a production",
+                  all(e.get("_kind") == "zxart_prod" for e in win._zxart_last_entries))
+            check(f"By letter '{letter}': found by the walk over the title order, never by "
+                  "'filter:title~', which zxArt ignores",
+                  asked and not any("filter:title~" in p for p, _ui in asked)
+                  and any("order:title,asc" in p for p, _ui in asked),
+                  str([p for p, _ui in asked][-3:]))
+            check(f"By letter '{letter}': every request was made off the UI thread",
+                  not any(ui for _p, ui in asked), str([p for p, ui in asked if ui]))
+        ix = letters.findData("#")
+        if ix >= 0:
+            letters.setCurrentIndex(ix)
+            settled("By letter, #")
+            check("By letter '#': the titles that start with a digit",
+                  titles() == ["1942", "3D Tanks"], str(titles()))
+        check("By letter: the status line counts what the letter has",
+              "2 production(s)" in win.zxart_status_label.text(),
+              win.zxart_status_label.text())
+
+        # ---- the tab stays alive while the walk runs ----
+        gate.clear()
+        del asked[:]
+        letters.setCurrentIndex(letters.findData("b"))
+        check("the pick returns at once: the walk is under way on its own thread, the tab "
+              "busy (its buttons held) and nothing listed yet",
+              win._zxart_search_loading and not win.zxart_search_button.isEnabled())
+        beats = []
+        QTimer.singleShot(0, lambda: beats.append(1))
+        wait_until(lambda: bool(asked), 10, "the walk's first request")
+        for _ in range(5):
+            QCoreApplication.processEvents()
+            time.sleep(0.02)
+        check("...while its first request is still out, the UI thread turns its event loop "
+              "(a timer fires) and the walk says what it is doing",
+              beats == [1] and win._zxart_search_loading
+              and "starting with 'b'" in win.zxart_status_label.text(),
+              f"{beats} {win.zxart_status_label.text()!r}")
+        gate.set()
+        settled("By letter, b, released")
+        check("...and its list arrives when zxArt has answered",
+              titles() == want["b"] and win.zxart_search_button.isEnabled(), str(titles()))
+
+        # ---- the picture search ----
+        mode.setCurrentIndex(mode.findData("pictures"))
+        QCoreApplication.processEvents()
+        settled("the Pictures view")
+        for text, expected in (("cat", ["Cat nap", "Catalogue", "Cathedral"]),
+                               ("combat", ["Combat Lynx"]), ("nothing", [])):
+            del asked[:]
+            win._zxart_last_entries = list(not_yet)
+            win.zxart_run_search(text, 1)
+            settled(f"Pictures, search {text}")
+            check(f"Pictures, search '{text}': the pictures whose title starts with it, by title",
+                  titles() == expected, str(titles()))
+            check(f"Pictures, search '{text}': pictures, of the kind the app knows one by",
+                  all(e.get("_kind") == "zxart_picture" for e in win._zxart_last_entries))
+            check(f"Pictures, search '{text}': by the walk too, off the UI thread",
+                  not any("filter:title~" in p for p, _ui in asked)
+                  and any("export:zxPicture" in p and "order:title,asc" in p for p, _ui in asked)
+                  and not any(ui for _p, ui in asked), str([p for p, _ui in asked][-3:]))
+        del asked[:]
+        win.zxart_run_search("", 1)
+        settled("Pictures, no text")
+        check("Pictures, no text: the newest, as ever (one request, by date)",
+              titles() == [p["title"] for p in pics]
+              and [p for p, _ui in asked if "export:zxPicture" in p]
+              and all("order:date,desc" in p for p, _ui in asked if "export:zxPicture" in p),
+              str(titles()))
+    finally:
+        gate.set()
+        settled("the last zxArt search")
+        api.zxart_fetch_json, pane.zxart_fetch_json = saved[0], saved[1]
+        pane._zxart_prefetch_names_for_entries = saved[2]
+        pane._http_fetch_bytes_with_retry = saved[3]
+        try:
+            # Signals held: a letter put back must not start a (live) search.
+            letters.blockSignals(True)
+            letters.setCurrentIndex(before[1])
+            letters.blockSignals(False)
+            mode.setCurrentIndex(before[0])      # a view change searches nothing
+            QCoreApplication.processEvents()
+        except RuntimeError:
+            pass
+
+
+def _phase12_favourite_of_an_old_random_picture(win):
+    """A zxArt picture starred from Random pictures on 9.7.84 or earlier was
+    saved with the kind "zxart_pic", one nothing knows: its Favourites tile
+    drew "FILE" and its detail took a production's road. The configuration
+    load reads it as what it is, "zxart_picture" (zxnu_api
+    .zxart_repair_favorite, called on each favourite as it is loaded)."""
+    api = sys.modules.get("zxnu_api")
+    cfg_io = sys.modules.get("zxnu_config_io")
+    check("favourites: the modules are there", api is not None and cfg_io is not None)
+    if api is None or cfg_io is None:
+        return
+    old = {"source": "zxart", "_fav_source": "zxart", "id": "700", "title": "Combat Lynx",
+           "_kind": "zxart_pic", "_source": {"imageUrl": "https://zxart.test/i/700"}}
+    fixed = api.zxart_repair_favorite(dict(old))
+    check("a favourite saved as 'zxart_pic' is read as a 'zxart_picture', nothing else touched",
+          fixed == dict(old, _kind="zxart_picture"), str(fixed))
+    untouched = [{"source": "zxart", "id": "1", "_kind": "zxart_picture"},
+                 {"source": "zxart", "id": "2", "_kind": "zxart_prod"},
+                 {"source": "zxdb", "id": "3", "_kind": "game"},
+                 {"source": "getit", "id": "4"}]
+    check("every other favourite comes back as it was",
+          [api.zxart_repair_favorite(dict(e)) for e in untouched] == untouched
+          and api.zxart_repair_favorite(None) is None and api.zxart_repair_favorite("x") == "x")
+    with open(cfg_io.__file__, encoding="utf-8") as f:
+        src = f.read()
+    load = src[src.index("# Favorites\n"):]
+    load = load[:load.index("config_loaded_with_success = True")]
+    check("the configuration load repairs each favourite before it keeps it",
+          "zxart_repair_favorite(_it)" in load
+          and load.index("zxart_repair_favorite(_it)") < load.index("host._favorites.append(_it)"))
+    view = getattr(win, "zxart_gallery_view", None)
+    if view is not None:
+        check("...and the gallery then counts it as an entry with a picture (it drew "
+              "\"FILE\" for the old kind)",
+              view._image_predicate(fixed) and not view._image_predicate(old),
+              f"{view._image_predicate(fixed)} {view._image_predicate(old)}")
+
+
 def inspect_phase12():
     # The resting state (no image loaded, or a failed load) must not hold
     # the SD Card lock: it would leave the hover re-check dead (review).
@@ -5632,6 +6352,9 @@ def inspect_phase12():
         _phase12_cspect_in_background(win, toasts)
         _phase12_mcp_catalog_adapter(win)
         _phase12_mcp_image_download_guard(win)
+        _phase12_zxart_tiles_have_their_pictures(win)
+        _phase12_zxart_letter_and_picture_search(win)
+        _phase12_favourite_of_an_old_random_picture(win)
     finally:
         win._show_toast = real_toast
     app.quit()
@@ -6141,11 +6864,18 @@ def inspect_phase17():
     check("the Classic sync-root box shows it",
           win.nextsync_file_explorer_path.text() == got,
           repr(win.nextsync_file_explorer_path.text()))
+    # THE EMPTY-CONFIGURATION START ASKS NOTHING AND SAYS NOTHING. Julien:
+    # "I don't want to annoy the user with that sync root folder the first
+    # time he uses the app since he likely doesn't know what that is (and
+    # the button is now gone)". The console used to announce the default
+    # and name the 'Set current folder as new sync root folder' button.
+    _boxes = []
+    _box_sweep = _arm_msgbox_autoclose(_boxes)
     _log = [win.nextsync_log.item(i).text()
             for i in range(win.nextsync_log.count())]
-    check("the NextSync console says what was chosen and how to change it",
-          any(got in ln and "Set current folder as new sync root folder" in ln
-              for ln in _log), repr(_log[:5]))
+    check("the NextSync console does not speak of the sync root on a first run",
+          not any("sync root" in ln.lower() for ln in _log),
+          repr([ln for ln in _log if "sync root" in ln.lower()]))
     # The SD Card pane's "Start NextSync Remote Explorer" from a session
     # that has not opened the Remote Explorer view yet - the first-run
     # state. It used to test host._re_sync_root BEFORE opening the view,
@@ -6177,6 +6907,26 @@ def inspect_phase17():
     check("the Remote Explorer takes it as its sync root",
           rew is not None and _same(rew.sync_root(), START17),
           repr(rew.sync_root() if rew is not None else None))
+    # No sync root in the configuration -> after the pane is built the sync
+    # root IS the folder the pane shows, and nobody was asked anything.
+    QCoreApplication.processEvents()
+    check("...which is the folder its local pane opened on",
+          rew is not None and _same(rew._browse_dir(), rew.sync_root())
+          and _same(win._re_sync_root, rew._browse_dir()),
+          repr((rew._browse_dir() if rew is not None else None,
+                getattr(win, "_re_sync_root", None))))
+    check("...with no 'Set current folder as new sync root folder' button",
+          rew is not None and not hasattr(rew, "local_set_syncroot_button"))
+    _box_sweep.stop()
+    check("...no dialog asked for anything", _boxes == [], repr(_boxes))
+    check("...no toast spoke of a sync root",
+          not any("sync root" in (str(t[0]) + str(t[1])).lower()
+                  for t in toasts), repr(toasts))
+    _log = [win.nextsync_log.item(i).text()
+            for i in range(win.nextsync_log.count())]
+    check("...and the console still has not a line about it",
+          not any("sync root" in ln.lower() for ln in _log),
+          repr([ln for ln in _log if "sync root" in ln.lower()]))
     check("its Start button is enabled straight away (the point of 9.7.52)",
           win.nextsync_re_start_button.isEnabled(),
           repr(win.nextsync_re_start_button.text()))

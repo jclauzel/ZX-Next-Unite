@@ -20,8 +20,11 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+# actions: read is for the test job's question below (9.7.85): were these
+# same files already tested by test.yml?
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -56,7 +59,33 @@ jobs:
             echo "::error::Tag ${GITHUB_REF_NAME} does not match version=${pyver} in pyproject.toml — the PyPI publish uses that."
             exit 1
           fi
+      # THE SAME FILES ARE TESTED ONCE (9.7.85, test.yml's note): a tag is
+      # put on a commit of main whose files the pull request's run has
+      # already taken through the lint and the suite, on this very Python.
+      # test.yml leaves an artifact named after the TREE it tested; found,
+      # the suite is not run a third time here. The tag check above always
+      # runs. Anything that goes wrong while asking runs the suite.
+      - name: Were these same files already tested?
+        id: seen
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tree=$(git rev-parse 'HEAD^{tree}')
+          n=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=tested-$tree-py${{ matrix.python-version }}&per_page=5" \
+                --jq '[.artifacts[] | select(.expired | not)] | length' 2>/dev/null || echo 0)
+          case "$n" in
+            (''|*[!0-9]*) n=0 ;;
+          esac
+          if [ "$n" -gt 0 ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::these same files already passed the suite on Python ${{ matrix.python-version }} (artifact tested-$tree-py${{ matrix.python-version }}): not run again"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "no test run of tree $tree on Python ${{ matrix.python-version }} found: running the suite"
+          fi
       - name: Install Qt runtime libraries and Xvfb (headless test display)
+        if: steps.seen.outputs.skip != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -65,8 +94,10 @@ jobs:
             libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 \
             libxkbcommon-x11-0 libxcb-cursor0
       - name: Install dependencies
+        if: steps.seen.outputs.skip != 'true'
         run: python -m pip install -r REQUIREMENTS.txt
       - name: Run the test suite
+        if: steps.seen.outputs.skip != 'true'
         # Under Xvfb, NOT QT_QPA_PLATFORM=offscreen: the suite manages Qt
         # platforms itself (test_ui_offscreen.py opts into offscreen), and
         # test_retro_log_widget.py NEEDS the real platform — pygame crashes
