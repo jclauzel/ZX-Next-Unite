@@ -923,7 +923,15 @@ it always ends with a NUL. The text is folded to what the Next's ROM font
 draws: accents are dropped (`é` becomes `e`), typographic quotes and dashes
 become `'`, `"` and `-`, the copyright sign becomes character 127 (where that
 font has it), any other character outside 32..126 becomes `?`, and runs of
-white space become one space. The download flag follows what the app's own
+white space become one space. **Cyrillic is written in Latin letters**
+(9.7.88; it was question marks, and much of zxArt's catalogue is Russian):
+`Экстренная посадка` becomes `Ekstrennaya posadka`, a word in capitals stays
+in capitals (`НАЖМИ` becomes `NAZHMI`), the hard and soft signs are dropped,
+and the letters Ukrainian, Belarusian, Serbian and Macedonian add are
+written too. So are the Latin letters that have no accent to drop: `ß` is
+`ss`, `æ` `ae`, `œ` `oe`, `ø` `o`, `ł` `l`, `đ` `d`, `þ` `th`, `ð` `d`. A
+field's length counts the letters written, so a Cyrillic title is cut
+sooner than it used to be. The download flag follows what the app's own
 tabs offer; for an itch.io entry, see `/u/files`. An itch.io entry's
 picture is its cover. zxArt's list carries no author name, so that field is
 empty for zxArt entries for now.
@@ -1644,9 +1652,11 @@ file answers the header alone.
   Next writes each file at its games folder + the path, and makes the
   folders on the way.
 * **Every part is folded to what FAT and the ROM font take**: the
-  characters 32 to 126 (accents dropped, the copyright sign as `(c)`),
-  none of `\ / : * ? " < > |` (each becomes `_`, and so does a character
-  the font does not have), no dot and no space at either end, never empty.
+  characters 32 to 126 (accents dropped, the copyright sign as `(c)`,
+  Cyrillic in Latin letters since 9.7.88: a file that was `____.tap` on the
+  card is `Igra.tap`), none of `\ / : * ? " < > |` (each becomes `_`, and
+  so does a character the font does not have), no dot and no space at
+  either end, never empty.
   `.` and `..` are never sent as a part.
 * **Two paths that are the same after folding are made distinct**, with
   `~2`, `~3` before the extension. FAT takes `A` and `a` for one name, so

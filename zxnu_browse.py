@@ -222,16 +222,74 @@ for _to, _points in (
         _FOLD[chr(_point)] = _to
 COPYRIGHT = chr(0x00A9)       # the ZX ROM font draws it as character 127
 
+# LETTERS THE FONT LACKS, IN LATIN LETTERS (9.7.88). zxArt's catalogue is
+# largely Russian, and a description sent as it was reached the Next as a
+# row of question marks (Julien, of Lost Orbit, zxart.ee/prod/607075: "I
+# think that's because of Cyrillic characters, can we easily fix?"). A
+# second font on the Next would be some 530 bytes on pages that are full;
+# the same words in Latin letters cost the Next nothing.
+#
+# The lower-case letter's code point and what is written for it. Cyrillic:
+# Russian first, in the plain romanization a reader guesses back (zh, kh,
+# ts, ch, sh, shch, yu, ya; the hard and soft signs are dropped), then the
+# letters Ukrainian, Belarusian, Serbian and Macedonian add. The language
+# is not known, so a letter read differently in two of them (the Ukrainian
+# g/h, the Bulgarian hard sign) is written the Russian way. Then the Latin
+# letters that have no decomposition: sharp s, the ligatures, the slashed
+# and barred letters, thorn and eth, the dotless i.
+_LATIN = {}
+for _point, _to in zip(
+        range(0x430, 0x450),
+        ("a", "b", "v", "g", "d", "e", "zh", "z", "i", "y", "k", "l", "m",
+         "n", "o", "p", "r", "s", "t", "u", "f", "kh", "ts", "ch", "sh",
+         "shch", "", "y", "", "e", "yu", "ya")):
+    _LATIN[chr(_point)] = _to
+for _point, _to in (
+        (0x451, "yo"), (0x452, "dj"), (0x453, "g"), (0x454, "ye"),
+        (0x455, "dz"), (0x456, "i"), (0x457, "yi"), (0x458, "j"),
+        (0x459, "lj"), (0x45A, "nj"), (0x45B, "c"), (0x45C, "k"),
+        (0x45E, "u"), (0x45F, "dz"), (0x491, "g"),
+        (0x00DF, "ss"), (0x00E6, "ae"), (0x0153, "oe"), (0x00F8, "o"),
+        (0x0142, "l"), (0x0111, "d"), (0x00FE, "th"), (0x00F0, "d"),
+        (0x0131, "i")):
+    _LATIN[chr(_point)] = _to
+
+
+def _latin(text):
+    """`text` with the letters of _LATIN written in Latin letters, the others
+    as they are. Done on composed characters, before fold_text decomposes
+    them: the short i and the yo are a letter and a mark to NFKD, and would
+    come out as "i" and "e". A capital is the capital of what its small
+    letter gives - "Zh", or "ZH" inside a word in capitals (the letter
+    before or after it is a capital too)."""
+    text = unicodedata.normalize("NFC", text)
+    out = []
+    for k, ch in enumerate(text):
+        low = ch.lower()
+        to = _LATIN.get(low) if len(low) == 1 else None
+        if to is None:
+            out.append(ch)
+        elif ch == low:
+            out.append(to)
+        elif text[k + 1:k + 2].isupper() or (k and text[k - 1].isupper()):
+            out.append(to.upper())
+        else:
+            out.append(to.capitalize())
+    return "".join(out)
+
 
 def fold_text(text, capacity=None):
     """`text` in the characters the Next's ROM font has (32..126, and 127 for
-    the copyright sign): compatibility-decomposed, combining marks dropped,
-    typographic quotes and dashes as their ASCII twins, every other character
-    as '?', runs of white space as one space, no space at either end. Cut to
-    `capacity` characters when given - no ellipsis, no space left at the cut.
+    the copyright sign): Cyrillic and the Latin letters without an ASCII
+    base written in Latin letters (_latin), then compatibility-decomposed,
+    combining marks dropped, typographic quotes and dashes as their ASCII
+    twins, every other character as '?', runs of white space as one space,
+    no space at either end. Cut to `capacity` characters when given - no
+    ellipsis, no space left at the cut.
     """
     out = []
-    for ch in unicodedata.normalize("NFKD", "" if text is None else str(text)):
+    for ch in unicodedata.normalize(
+            "NFKD", _latin("" if text is None else str(text))):
         if unicodedata.combining(ch):
             continue
         if ch == COPYRIGHT:

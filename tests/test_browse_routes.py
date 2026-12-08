@@ -343,7 +343,8 @@ zxnu_browse._fetch_once = no_network
 # ---- the known catalogue: 13 GetIt + 8 ZXDB + 6 zxArt = 27 entries ----------
 E_ACUTE, E_DIAERESIS = chr(0xE9), chr(0xEB)
 ACCENTS = (f"  Caf{E_ACUTE}  {chr(0x201C)}No{E_DIAERESIS}l{chr(0x201D)} {chr(0x2013)} "
-           f"{chr(0xA9)} 2026\t{chr(0x2026)} {chr(0x416)}x ")
+           f"{chr(0xA9)} 2026\t{chr(0x2026)} {chr(0x4E2D)}x ")   # a CJK character:
+                                         # the unknown (a Cyrillic letter until 9.7.88)
 ACCENTS_FOLDED = b'Cafe "Noel" - \x7f 2026 ... ?x'
 SIXTY = "0123456789" * 6
 
@@ -433,7 +434,45 @@ def phase_folding():
     check("every dash and quote",
           fold_text("".join(chr(c) for c in (0x2010, 0x2014, 0x2212, 0x2018, 0x2019, 0xAB, 0xBB)))
           == "---''\"\"")
-    check("Cyrillic is question marks", fold_text(chr(0x416) + chr(0x43A)) == "??")
+    # Cyrillic in Latin letters (9.7.88): it was question marks. The strings
+    # are code points, so this file stays ASCII.
+    def cyr(*points):
+        return "".join(chr(p) for p in points)
+    lost_orbit = " ".join((
+        cyr(0x42D, 0x43A, 0x441, 0x442, 0x440, 0x435, 0x43D, 0x43D, 0x430, 0x44F),
+        cyr(0x43F, 0x43E, 0x441, 0x430, 0x434, 0x43A, 0x430), cyr(0x441),
+        cyr(0x43D, 0x435, 0x43E, 0x436, 0x438, 0x434, 0x430, 0x43D, 0x43D, 0x44B, 0x43C, 0x438),
+        cyr(0x43F, 0x43E, 0x441, 0x43B, 0x435, 0x434, 0x441, 0x442, 0x432, 0x438, 0x44F, 0x43C, 0x438)))
+    check("a Russian sentence in Latin letters (zxArt's line for Lost Orbit)",
+          fold_text(lost_orbit) == "Ekstrennaya posadka s neozhidannymi posledstviyami",
+          repr(fold_text(lost_orbit)))
+    check("it wraps at its own spaces",
+          zxnu_browse.wrap_text(lost_orbit)[0]
+          == ["Ekstrennaya posadka s neozhidannymi", "posledstviyami"],
+          repr(zxnu_browse.wrap_text(lost_orbit)))
+    check("a word in capitals stays in capitals: ZH, YU, SH",
+          fold_text(" ".join((cyr(0x41D, 0x410, 0x416, 0x41C, 0x418),
+                              cyr(0x41B, 0x42E, 0x411, 0x423, 0x42E),
+                              cyr(0x41A, 0x41B, 0x410, 0x412, 0x418, 0x428, 0x423))))
+          == "NAZHMI LYUBUYU KLAVISHU")
+    check("a capital before small letters: Shch, Yo; the short i is y, the signs go",
+          fold_text(" ".join((cyr(0x429, 0x443, 0x43A, 0x430), cyr(0x401, 0x436),
+                              cyr(0x439, 0x43E, 0x434), cyr(0x43E, 0x431, 0x44A, 0x451, 0x43C),
+                              cyr(0x434, 0x435, 0x43D, 0x44C))))
+          == "Shchuka Yozh yod obyom den")
+    check("a short i written as a letter and a mark is the same letter",
+          fold_text(cyr(0x438, 0x306, 0x43E, 0x434)) == "yod")
+    check("Ukrainian and Serbian letters",
+          fold_text(cyr(0x457, 0x436, 0x430, 0x20, 0x491, 0x430, 0x43D, 0x43E, 0x43A, 0x20,
+                        0x409, 0x443, 0x431, 0x430, 0x432)) == "yizha ganok Ljubav")
+    check("Latin letters with no ASCII base: sharp s, ligatures, slashed l and o",
+          fold_text(f"Stra{chr(0xDF)}e {chr(0xC6)}ther {chr(0x141)}{chr(0xF3)}d{chr(0x17A)} "
+                    f"S{chr(0xF8)}ren c{chr(0x153)}ur") == "Strasse Aether Lodz Soren coeur")
+    check("the cut counts the Latin letters", fold_text(cyr(0x416, 0x443, 0x43A), 3) == "Zhu")
+    check("a character of no alphabet here is still a question mark",
+          fold_text(chr(0x4E2D) + chr(0x3B1)) == "??")
+    check("a file's name on the card is in Latin letters too",
+          zxnu_browse.fold_name(cyr(0x418, 0x433, 0x440, 0x430) + ".tap") == "Igra.tap")
     check("the tilde stays, ASCII is untouched", fold_text("~ A-z {0} |") == "~ A-z {0} |")
     check("None and numbers", fold_text(None) == "" and fold_text(42) == "42")
     check("cut with no ellipsis", fold_text("abcdefgh", 5) == "abcde")
@@ -1390,7 +1429,7 @@ def phase_wrapping():
     check("new lines and runs of spaces are one space",
           wrap("one\n\ntwo \t three") == (["one two three"], False))
     check("the text is folded to the ROM font before it is measured",
-          wrap(f"caf{E_ACUTE} {chr(0x2014)} {chr(0xA9)} {chr(0x416)}") == (["cafe - \x7f ?"], False))
+          wrap(f"caf{E_ACUTE} {chr(0x2014)} {chr(0xA9)} {chr(0x4E2D)}") == (["cafe - \x7f ?"], False))
     ten = " ".join(["m" * 44] * 10)
     check("ten lines are whole: not cut", wrap(ten) == (["m" * 44] * 10, False))
     check("an eleventh is left out, and said to be", wrap(ten + " z") == (["m" * 44] * 10, True))
@@ -1868,8 +1907,8 @@ SANTA_MANIFEST = [
     (f"{TOP}/empty.dat", "empty.dat"),
     (f"{TOP}/levels/deep/{'L' * 83}.txt", f"levels/deep/{LONG_NAME}"),
     (f"{TOP}/santa.nex", "santa.nex"),
-    (f"{TOP}/____.tap", CYRILLIC),
-]
+    (f"{TOP}/Igra.tap", CYRILLIC),         # in Latin letters since 9.7.88: it
+]                                          # was ____.tap
 
 
 def file_records(body):
@@ -1931,8 +1970,8 @@ def phase_paths():
     name, paths = zxnu_browse.fold_name, zxnu_browse.manifest_paths
     check("a plain name is untouched", name("Read Me (v1.2).txt") == "Read Me (v1.2).txt")
     check("accents are dropped, the copyright sign is (c), what the font has not is _",
-          name(f"Caf{E_ACUTE} {chr(0xA9)} {chr(0x416)}.tap") == "Cafe (c) _.tap",
-          name(f"Caf{E_ACUTE} {chr(0xA9)} {chr(0x416)}.tap"))
+          name(f"Caf{E_ACUTE} {chr(0xA9)} {chr(0x4E2D)}.tap") == "Cafe (c) _.tap",
+          name(f"Caf{E_ACUTE} {chr(0xA9)} {chr(0x4E2D)}.tap"))
     check("none of \\ / : * ? \" < > | comes through",
           name('a\\b/c:d*e?f"g<h>i|j') == "a_b_c_d_e_f_g_h_i_j", name('a\\b/c:d*e?f"g<h>i|j'))
     check("no dot and no space at either end", name("  .hidden.  ") == "hidden" and name("name. .") == "name")
@@ -2045,7 +2084,7 @@ def phase_files():
               and hd.get("Content-Length") == str(len(body)), len(body))
         recs = file_records(body)
         check("the paths: the entry's folder first, accents folded, the two alike made distinct, the "
-              "long one cut to 123 with its extension, what the font has not as _",
+              "long one cut to 123 with its extension, the Cyrillic name in Latin letters",
               [r[2] for r in recs] == [p for p, _z in SANTA_MANIFEST], [r[2] for r in recs])
         check("the longest path is 123 characters and its field still ends with a NUL",
               max(len(r[2]) for r in recs) == 123
@@ -2085,7 +2124,7 @@ def phase_files():
                     "bytes": total, "from": 6, "reason": "", "records": [
                         {"f": 6, "path": f"{TOP}/santa.nex", "length": 3000,
                          "crc": crc_of(files["santa.nex"])},
-                        {"f": 7, "path": f"{TOP}/____.tap", "length": 15,
+                        {"f": 7, "path": f"{TOP}/Igra.tap", "length": 15,
                          "crc": crc_of(files[CYRILLIC])}]}, j)
 
         # ---- from and n ----
