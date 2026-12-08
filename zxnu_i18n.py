@@ -1240,6 +1240,8 @@ CATALOGS = {
             "La compilación del otro sabor, {path}, ya se había reemplazado también en la tarjeta.",
         "Remote {name} update failed: the session ended while sending the other flavor's build {path} — it may be missing or cut short on the card. Nothing was swapped — run the update again.":
             "Actualización remota de {name} fallida: la sesión terminó mientras se enviaba la compilación del otro sabor, {path} — puede faltar o estar truncada en la tarjeta. No se ha sustituido nada — vuelve a ejecutar la actualización.",
+        "Remote {name} update was not started: the session with that Next ended first (an update already running on it ends the session when it completes). Nothing was sent - run the update again once the Next is back.":
+            "La actualización remota de {name} no se ha iniciado: la sesión con ese Next terminó antes (una actualización que ya se estaba ejecutando en él termina la sesión al completarse). No se ha enviado nada - vuelve a ejecutar la actualización cuando el Next vuelva a conectarse.",
         "Remote {name} update failed: the session ended after the other flavor's build {path} had been replaced on the card, before the build itself was staged. Nothing was swapped — run the update again.":
             "Actualización remota de {name} fallida: la sesión terminó después de reemplazar en la tarjeta la compilación del otro sabor, {path}, antes de preparar la compilación en sí. No se ha sustituido nada — vuelve a ejecutar la actualización.",
         "Remote {name} update refused: {path} is both a file sent alongside and the build being swapped — check the path on the Next; nothing was sent.":
@@ -2954,6 +2956,8 @@ CATALOGS = {
             "A compilação da outra variante, {path}, também já tinha sido substituída no cartão.",
         "Remote {name} update failed: the session ended while sending the other flavor's build {path} — it may be missing or cut short on the card. Nothing was swapped — run the update again.":
             "Atualização remota de {name} falhou: a sessão terminou enquanto se enviava a compilação da outra variante, {path} — pode estar em falta ou truncada no cartão. Nada foi substituído — execute a atualização de novo.",
+        "Remote {name} update was not started: the session with that Next ended first (an update already running on it ends the session when it completes). Nothing was sent - run the update again once the Next is back.":
+            "A atualização remota de {name} não foi iniciada: a sessão com esse Next terminou antes (uma atualização que já estava a decorrer nele termina a sessão quando conclui). Nada foi enviado - execute a atualização de novo quando o Next voltar.",
         "Remote {name} update failed: the session ended after the other flavor's build {path} had been replaced on the card, before the build itself was staged. Nothing was swapped — run the update again.":
             "Atualização remota de {name} falhou: a sessão terminou depois de a compilação da outra variante, {path}, ter sido substituída no cartão, antes de a própria compilação ser preparada. Nada foi substituído — execute a atualização de novo.",
         "Remote {name} update refused: {path} is both a file sent alongside and the build being swapped — check the path on the Next; nothing was sent.":
@@ -4664,6 +4668,8 @@ CATALOGS = {
             "Kompilacja drugiego wariantu, {path}, również została już zastąpiona na karcie.",
         "Remote {name} update failed: the session ended while sending the other flavor's build {path} — it may be missing or cut short on the card. Nothing was swapped — run the update again.":
             "Zdalna aktualizacja {name} nie powiodła się: sesja zakończyła się podczas wysyłania kompilacji drugiego wariantu, {path} — może jej brakować lub być ucięta na karcie. Niczego nie podmieniono — uruchom aktualizację ponownie.",
+        "Remote {name} update was not started: the session with that Next ended first (an update already running on it ends the session when it completes). Nothing was sent - run the update again once the Next is back.":
+            "Zdalna aktualizacja {name} nie została rozpoczęta: sesja z tym Nextem zakończyła się wcześniej (trwająca już na nim aktualizacja kończy sesję po zakończeniu). Nic nie wysłano - uruchom aktualizację ponownie, gdy Next wróci.",
         "Remote {name} update failed: the session ended after the other flavor's build {path} had been replaced on the card, before the build itself was staged. Nothing was swapped — run the update again.":
             "Zdalna aktualizacja {name} nie powiodła się: sesja zakończyła się po zastąpieniu na karcie kompilacji drugiego wariantu, {path}, zanim przygotowano samą kompilację. Niczego nie podmieniono — uruchom aktualizację ponownie.",
         "Remote {name} update refused: {path} is both a file sent alongside and the build being swapped — check the path on the Next; nothing was sent.":
@@ -6376,6 +6382,8 @@ CATALOGS = {
             "Сборка другого варианта {path} тоже уже была заменена на карте.",
         "Remote {name} update failed: the session ended while sending the other flavor's build {path} — it may be missing or cut short on the card. Nothing was swapped — run the update again.":
             "Удалённое обновление {name} не удалось: сеанс завершился во время отправки сборки другого варианта {path} — файл может отсутствовать или быть обрезан на карте. Ничего не заменено — запустите обновление снова.",
+        "Remote {name} update was not started: the session with that Next ended first (an update already running on it ends the session when it completes). Nothing was sent - run the update again once the Next is back.":
+            "Удалённое обновление {name} не начато: сеанс с этим Next завершился раньше (уже идущее на нём обновление по окончании завершает сеанс). Ничего не отправлено - запустите обновление снова, когда Next вернётся.",
         "Remote {name} update failed: the session ended after the other flavor's build {path} had been replaced on the card, before the build itself was staged. Nothing was swapped — run the update again.":
             "Удалённое обновление {name} не удалось: сеанс завершился после замены на карте сборки другого варианта {path}, до подготовки самой сборки. Ничего не заменено — запустите обновление снова.",
         "Remote {name} update refused: {path} is both a file sent alongside and the build being swapped — check the path on the Next; nothing was sent.":
@@ -8084,6 +8092,8 @@ CATALOGS = {
             "Sestavení druhé varianty, {path}, už bylo na kartě nahrazeno také.",
         "Remote {name} update failed: the session ended while sending the other flavor's build {path} — it may be missing or cut short on the card. Nothing was swapped — run the update again.":
             "Vzdálená aktualizace {name} selhala: relace skončila během odesílání sestavení druhé varianty, {path} — na kartě může chybět nebo být useknuté. Nic nebylo vyměněno — spusťte aktualizaci znovu.",
+        "Remote {name} update was not started: the session with that Next ended first (an update already running on it ends the session when it completes). Nothing was sent - run the update again once the Next is back.":
+            "Vzdálená aktualizace {name} nebyla spuštěna: relace s tímto Nextem skončila dříve (aktualizace, která na něm už běží, po dokončení relaci ukončí). Nic nebylo odesláno - spusťte aktualizaci znovu, až bude Next zpět.",
         "Remote {name} update failed: the session ended after the other flavor's build {path} had been replaced on the card, before the build itself was staged. Nothing was swapped — run the update again.":
             "Vzdálená aktualizace {name} selhala: relace skončila poté, co bylo na kartě nahrazeno sestavení druhé varianty, {path}, ještě před přípravou samotného sestavení. Nic nebylo vyměněno — spusťte aktualizaci znovu.",
         "Remote {name} update refused: {path} is both a file sent alongside and the build being swapped — check the path on the Next; nothing was sent.":
@@ -9801,6 +9811,8 @@ CATALOGS = {
             "La compilation de l'autre variante, {path}, avait elle aussi déjà été remplacée sur la carte.",
         "Remote {name} update failed: the session ended while sending the other flavor's build {path} — it may be missing or cut short on the card. Nothing was swapped — run the update again.":
             "La mise à jour distante de {name} a échoué : la session s'est terminée pendant l'envoi de la compilation de l'autre variante, {path} — elle peut manquer ou être tronquée sur la carte. Rien n'a été remplacé — relancez la mise à jour.",
+        "Remote {name} update was not started: the session with that Next ended first (an update already running on it ends the session when it completes). Nothing was sent - run the update again once the Next is back.":
+            "La mise à jour à distance de {name} n'a pas été lancée : la session avec ce Next s'est terminée avant (une mise à jour déjà en cours sur lui termine la session quand elle s'achève). Rien n'a été envoyé - relancez la mise à jour quand le Next sera de retour.",
         "Remote {name} update failed: the session ended after the other flavor's build {path} had been replaced on the card, before the build itself was staged. Nothing was swapped — run the update again.":
             "La mise à jour distante de {name} a échoué : la session s'est terminée après le remplacement sur la carte de la compilation de l'autre variante, {path}, avant le dépôt de la compilation elle-même. Rien n'a été remplacé — relancez la mise à jour.",
         "Remote {name} update refused: {path} is both a file sent alongside and the build being swapped — check the path on the Next; nothing was sent.":
