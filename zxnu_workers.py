@@ -1993,6 +1993,32 @@ def _re_queue_first_unskippable(q):
         return False, None
 
 
+def _re_take_baton_move(q):
+    """Take the first ("select_next", sid) off the SHARED queue IN PLACE and
+    return its sid, or None (9.7.87, concurrent updates). Only the widget's
+    reply-less reads (RE_DROP_SKIP_OPS without a sink) may stand in front of
+    it: they stay queued, in order, for the next baton holder - exactly as
+    a reap or Disconnect's drop leaves them, and the widget re-reads
+    everything on a baton move anyway. Anything else in front (a write, a
+    write chain's link, a bridge command) and the move waits its turn, as
+    it always did. Under the queue's own mutex, like _re_purge_quit_apps;
+    the caller holds plock (the order every shared-queue pop takes)."""
+    mutex = getattr(q, 'mutex', None)
+    items = getattr(q, 'queue', None)
+    if mutex is None or not isinstance(items, deque):
+        return None
+    with mutex:
+        for i, c in enumerate(items):
+            if (isinstance(c, tuple) and len(c) == 2
+                    and c[0] == "select_next"):
+                del items[i]
+                q.not_full.notify()      # as get() does for the item taken
+                return c[1]
+            if not _re_drop_skippable(c):
+                return None
+        return None
+
+
 def _re_writes_next(cmd):
     """A queued command the write guard holds for (9.7.47): one of
     RE_WRITE_OPS, a bridge command's sink or not, or a RE_WRITE_CHAIN_OPS
@@ -2507,6 +2533,25 @@ def _re_session(sid, conn, addr, my_q, sig, cmd_queue, stop_event, shared,
                 return cmd_queue.get_nowait()
             except queue.Empty:
                 return None
+
+    def _yield_baton_mid_update():
+        # 9.7.87: this seat holds the baton and runs an update macro. A
+        # ("select_next", sid) on the shared queue, behind nothing but the
+        # widget's reply-less reads, is honoured at once - the state change
+        # the Poll branch's select_next arm makes, without spending the
+        # Poll (the macro's next step answers it). The macro's own steps
+        # ride local_cmds, never the shared queue, so nothing of it moves.
+        with plock:
+            if _evicted() or state['active'] != sid:
+                return
+            target = _re_take_baton_move(cmd_queue)
+            if target is None:
+                return
+            if target in peers:
+                state['active'] = target
+        logging.info("Remote explorer: seat #%s hands the baton to #%s "
+                     "while its update runs", sid, target)
+        _emit_peers()
 
     # Remote .sync5 self-update jobs (the "update_dot" macro): id ->
     # {'data': staged bytes, 'dir': remote dot dir, 'ver': version, plus the
@@ -3553,6 +3598,17 @@ def _re_session(sid, conn, addr, my_q, sig, cmd_queue, stop_event, shared,
 
                 if data == b"Poll":
                     from_shared = False
+                    if local_cmds and upd_jobs:
+                        # An update macro is running on this seat (9.7.87):
+                        # its steps keep this Next busy until its swap ends
+                        # the session, and the shared queue - served only
+                        # once local_cmds is empty - would hold a "switch
+                        # to another Next" behind it the whole time. The
+                        # pane then stayed on THIS machine, and the second
+                        # update the user asked for landed on this seat's
+                        # own queue and died with it. Hand the baton over
+                        # now; the macro carries on here, benched.
+                        _yield_baton_mid_update()
                     if local_cmds:
                         cmd = local_cmds.popleft()
                     else:
@@ -4427,7 +4483,10 @@ def _re_session(sid, conn, addr, my_q, sig, cmd_queue, stop_event, shared,
                     elif op == "update_dot":
                         # Remote .sync5 self-update, step 0 (stage). The whole
                         # macro rides local_cmds like rmtree's walk, so no
-                        # baton move or bridge command can interleave:
+                        # other command can interleave on this link (a baton
+                        # move may happen meanwhile since 9.7.87 - see
+                        # _yield_baton_mid_update - and changes nothing
+                        # here: the macro carries on, benched):
                         #   put sync5.new -> verify (the Next's own CRC-32
                         #   via 'K' on a 5.9.2+/1.0.8+ listener, else the
                         #   get-back byte-compare) -> 'U' release ->
@@ -6033,6 +6092,22 @@ def _re_session(sid, conn, addr, my_q, sig, cmd_queue, stop_event, shared,
                 r.put({'ok': False, 'http': 410,
                        'error': f"session {sid} is gone - "
                                 "GET /sessions for the live list"})
+            elif (isinstance(c, tuple) and len(c) >= 4
+                    and c[0] == "update_dot"):
+                # 9.7.87: an update the widget queued for THIS seat that
+                # never ran - typically asked for while an earlier update
+                # of the same Next was running, whose swap then ended the
+                # session. dot_update owes every macro one verdict; this
+                # one used to vanish, and the user saw nothing happen.
+                _base = c[4] if len(c) > 4 and c[4] else "sync5"
+                sig.dot_update.emit(False, ui_tr_now(
+                    "Remote {name} update was not started: the session "
+                    "with that Next ended first (an update already running "
+                    "on it ends the session when it completes). Nothing "
+                    "was sent - run the update again once the Next is "
+                    "back.").format(
+                        name=".sync5" if _base == "sync5" else _base),
+                    c[5] if len(c) > 5 and c[5] else "NextSync")
         try:
             conn.close()
         except OSError:

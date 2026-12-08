@@ -83,6 +83,9 @@ SUITES = [
     ("test_nextsync_sessions.py", 120, None),
     ("test_listen_single_seat.py", 180, None),
     ("test_listen_busy.py",     120, None),   # the multi-Next roster (Sessions On)
+    # Several Nexts updated at once (9.7.87): the baton leaves a seat whose
+    # update runs, and an update that never ran gets its verdict.
+    ("test_concurrent_updates.py", 180, None),
     ("test_image_lock.py",      120, None),
     # The SD usage gauge's FAT reader (.hdf headers, MBR vs superfloppy,
     # FAT12/16/32) and the gauge's two empty states. Headless; its real
