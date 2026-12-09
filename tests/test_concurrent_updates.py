@@ -25,6 +25,18 @@ Pinned here, on the real worker with two mock Nexts:
   * an update queued for a seat that ends before running it gets ONE red
     dot_update verdict instead of vanishing.
 
+9.7.89, after the second field report (the N-Go seated while the first
+Next updated, and was never offered its own update: its version is asked
+on the shared queue, which a holder running an update does not serve):
+  * ("seat_version",) on a seat's OWN queue is answered through
+    seat_ident(sid, type, number) - never through `ident`, which names no
+    seat - with the baton where it was;
+  * control['updating'](sid) says whether an update runs on a seat or is
+    queued for it (the widget refuses a second one);
+  * a "switch to this Next" is honoured by whichever session polls first,
+    not only by the busy holder: a real Next polls once per step, and
+    across a long put and its CRC check that was a minute and a half.
+
 Run with: python tests/test_concurrent_updates.py
 """
 import os
@@ -85,6 +97,16 @@ class Rig:
             lambda p: self.events.append(("peers", p[0])), Qt.DirectConnection)
         self.sig.dot_update.connect(
             lambda o, m, b: self.events.append(("upd", o, m, b)),
+            Qt.DirectConnection)
+        self.sig.seat_ident.connect(
+            lambda s, t, n: self.events.append(("seat_ident", s, t, n)),
+            Qt.DirectConnection)
+        self.sig.ident.connect(
+            lambda t, n: self.events.append(("ident", t, n)),
+            Qt.DirectConnection)
+        self.at = {}                     # label -> time.monotonic()
+        self.sig.peers.connect(
+            lambda p: self.at.setdefault(("active", p[0]), time.monotonic()),
             Qt.DirectConnection)
         self.q = queue.Queue()
         self.stop = threading.Event()
@@ -260,8 +282,101 @@ def test_move_behind_a_write_waits():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_seat_version_and_updating():
+    tmp = tempfile.mkdtemp(prefix="concupd_v_")
+    rig = Rig()
+    rig.blob, upd_file = _blob(tmp)
+    seen = {}
+
+    def on_k_a():
+        # mid-update, from the mock's thread: what the widget would ask
+        seen.setdefault("running", rig.control["updating"](1))
+        seen.setdefault("other", rig.control["updating"](2))
+
+    try:
+        rig.next_("A", on_k=on_k_a)
+        check("version: Next A seated", wait_until(lambda: rig.active() == 1))
+        rig.next_("B")
+        check("version: Next B seated, benched",
+              wait_until(lambda: len([e for e in rig.events
+                                      if e[0] == "peers"]) >= 2)
+              and rig.active() == 1)
+        check("updating: nothing runs yet, an unknown seat is never updating",
+              rig.control["updating"](1) is False
+              and rig.control["updating"](2) is False
+              and rig.control["updating"](99) is False)
+        check("version: the benched seat takes the query on its own queue",
+              rig.control["enqueue_to"](2, ("seat_version",)))
+        check("version: its answer names ITS seat",
+              wait_until(lambda: ("seat_ident", 2, "sync", "9.9.9")
+                         in rig.events), rig.events)
+        check("version: ...and never rides the seat-less ident signal",
+              not [e for e in rig.events if e[0] == "ident"], rig.events)
+        check("version: the baton stayed where it was", rig.active() == 1)
+        check("version: the Next was asked 'Y' once",
+              rig.res["B"] == [("Y", "")], rig.res["B"])
+        # An update queued but not yet popped counts as updating too.
+        rig.control["enqueue_to"](1, ("update_dot", upd_file, "c:/dot",
+                                      "5.9.0"))
+        check("updating: a seat with an update queued or running says so",
+              rig.control["updating"](1) is True)
+        check("updating: the update completes",
+              wait_until(lambda: any(e[0] == "upd" and e[1]
+                                     for e in rig.events), timeout=30))
+        check("updating: True while its steps ran, False for the other seat",
+              seen.get("running") is True and seen.get("other") is False,
+              seen)
+        check("updating: a seat that ended is not updating",
+              wait_until(lambda: rig.control["updating"](1) is False))
+    finally:
+        rig.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_switch_does_not_wait_for_the_busy_holder():
+    """The holder is inside ONE long step (a CRC check the Next answers
+    2 s late - on hardware a 500 KB put and its check take 90 s): the
+    switch must not wait for the holder's next Poll."""
+    tmp = tempfile.mkdtemp(prefix="concupd_s_")
+    rig = Rig()
+    rig.blob, upd_file = _blob(tmp)
+    K_DELAY = 2.0
+
+    def on_k_a():
+        if "asked" in rig.at:
+            return
+        rig.at["asked"] = time.monotonic()
+        rig.q.put(("select_next", 2))
+
+    try:
+        rig.next_("A", on_k=on_k_a, k_delay=K_DELAY)
+        check("switch: Next A seated", wait_until(lambda: rig.active() == 1))
+        rig.next_("B")
+        wait_until(lambda: len([e for e in rig.events
+                                if e[0] == "peers"]) >= 2)
+        rig.control["enqueue_to"](1, ("update_dot", upd_file, "c:/dot",
+                                      "5.9.0"))
+        check("switch: the baton moves while the holder is still inside its "
+              "step", wait_until(lambda: rig.active() == 2, timeout=10),
+              rig.events)
+        took = rig.at.get(("active", 2), 1e9) - rig.at.get("asked", 0)
+        check("switch: ...within a benched seat's poll or two, not the "
+              "holder's step (%.2fs of a %.0fs step)" % (took, K_DELAY),
+              0 <= took < K_DELAY / 2, took)
+        check("switch: A's update still completes",
+              wait_until(lambda: any(e[0] == "upd" and e[1]
+                                     for e in rig.events), timeout=30))
+        check("switch: ...unchanged on the wire",
+              rig.res["A"] == DOT_UPDATE_OPS, rig.res["A"])
+    finally:
+        rig.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     test_take_baton_move()
+    test_seat_version_and_updating()
+    test_switch_does_not_wait_for_the_busy_holder()
     test_two_updates_at_once()
     test_move_behind_a_write_waits()
     print("\nRESULT: " + ("ALL PASS" if ok else "FAILURES"))
