@@ -3749,7 +3749,8 @@ class BrowseService:
         Returns {'t', 'i', 'f', 's', 'path', 'crc', 'length' (of what is
         given), 'of' (the whole file's), 'last' (the whole file, or its
         last slice) and 'chunks', an iterator of the bytes, read from the
-        disk as it is consumed}.
+        disk as it is consumed}. The result counts as used for as long as
+        that iterator is being consumed, however long the body takes.
 
         No path comes in: the file is the one the manifest holds under that
         number, and it is opened only if, every link followed, it is still
@@ -3801,10 +3802,17 @@ class BrowseService:
         return {"t": token, "i": i, "f": f, "s": s, "path": there,
                 "crc": crc, "length": size, "of": length,
                 "last": s is None or s == slices - 1,
-                "chunks": self._read(handle, start, size)}
+                "chunks": self._read(result, handle, start, size)}
 
-    @staticmethod
-    def _read(handle, start, size):
+    def _read(self, result, handle, start, size):
+        """The bytes, a piece at a time as they are consumed - and THE
+        RESULT IS IN USE WHILE THEY GO OUT (9.7.92): marked after each
+        piece, and when the last has gone. Until then a result was marked
+        only when a request for it began, so a file that took longer than
+        RESULT_TTL to reach the Next (ten minutes: 5.4 MB at the 9 KB a
+        second of a Next's wire) left its result forgotten by the time the
+        next file was asked, and the rest of the download answered 410.
+        A plain store: nothing reads it but _forget_old, under the lock."""
         try:
             handle.seek(start)
             while size > 0:
@@ -3813,5 +3821,7 @@ class BrowseService:
                     break
                 size -= len(piece)
                 yield piece
+                result.last_used = self._clock()
         finally:
             handle.close()
+            result.last_used = self._clock()
