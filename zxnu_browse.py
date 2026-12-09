@@ -547,6 +547,63 @@ def prop_lines(props):
     return lines
 
 
+# ---- where an entry comes from, and its page on the web (/u/item, x=1) ----
+MAX_WEB_LINES = 3             # "Source    ZXDB", then the address on two
+
+
+def entry_web(entry):
+    """The address of an entry's own page on the web, for somebody to open
+    on a PC, or '' when its catalogue has none: ZXDB's page on zxinfo.dk,
+    zxArt's production or picture, the itch.io page of a game of the
+    account's library. GetIt has no page for an entry - its /nx/<id>/ is
+    the file itself - so its address is the catalogue's."""
+    source = entry.get("source")
+    eid = str(entry.get("id") or "").strip()
+    if source == "getit":
+        return cfg.GETIT_BASE_URL
+    if source == "zxdb":
+        return api.zxdb_entry_website_url(eid)
+    if source == "zxart" and eid.isdigit():
+        kind = "picture" if entry.get("picture") else "prod"
+        return f"https://zxart.ee/{kind}/{eid}"
+    if source == "itchio":
+        return str(entry.get("url") or "")
+    return ""
+
+
+def web_lines(entry):
+    """The lines a Next of 1.26.1 prints under an entry's facts when it asks
+    for them (x=1): its catalogue's name - the detail view showed it only
+    for an entry that cannot be downloaded - and the address of its page,
+    without 'https://' so that it fits: twenty characters a line, two
+    lines, a longer one ending with '..'. In green, as an address."""
+    lines = [(INK_WHITE, PROP_LABEL_WIDTH, "Source".ljust(PROP_LABEL_WIDTH)
+              + _fold_ascii(SOURCE_LABELS.get(entry.get("source"), "")))]
+    url = _fold_ascii(entry_web(entry)).strip()
+    for scheme in ("https://", "http://"):
+        if url.startswith(scheme):
+            url = url[len(scheme):]
+    url = url.rstrip("/")
+    if len(url) > 2 * PROP_TEXT_LEN:
+        url = url[:2 * PROP_TEXT_LEN - 2] + ".."
+    while url:
+        lines.append((INK_GREEN, 0, url[:PROP_TEXT_LEN]))
+        url = url[PROP_TEXT_LEN:]
+    return lines[:MAX_WEB_LINES]
+
+
+def with_web_lines(lines, web):
+    """An entry's property lines with its source and address after them.
+    The Next prints lines 0 to 7 on its eight rows and any after them
+    UNDER the two rows of its own (the picture's number, the download), so
+    the three are kept together: right after the facts when the eight rows
+    hold them all, else after empty lines up to the eighth."""
+    lines = list(lines)[:MAX_PROPS]
+    if len(lines) + len(web) > MAX_PROPS:
+        lines += [(INK_WHITE, 0, "")] * (MAX_PROPS - len(lines))
+    return lines + list(web)
+
+
 def prop_bytes(line):
     """One property line as its PROP_LEN bytes: the ink, the label's
     length, the text NUL-padded to twenty, and a NUL."""
@@ -3146,7 +3203,7 @@ class BrowseService:
                 job.why, job.state = why, "ok"
             self._cond.notify_all()
 
-    def item(self, t, i, hold=None, props=False):
+    def item(self, t, i, hold=None, props=False, web=False):
         """What the detail view shows of entry `i` of the result `t` (its
         number in the result, from 0): the list's line, and what its source
         says more when asked for that entry alone (see fetch_detail).
@@ -3156,6 +3213,12 @@ class BrowseService:
         entry_props) and, in the body, the lines the Next prints (see
         prop_lines) after the description, counted in two bytes of the
         header. Without it the answer is what it always was, to the byte.
+
+        With `web` as well (the route's x=1, 9.7.91) up to three lines
+        more follow the property lines: the entry's source and the address
+        of its page on the web (see web_lines, with_web_lines), 'web' in
+        the answer. Only a Next that asks gets them: one before 1.26.1
+        refuses an answer with more than eight property lines.
 
         With `props` the entry's feedback is asked too (9.7.86: see
         _feedback_for), at the same time as its detail: GetIt's gives the
@@ -3232,6 +3295,10 @@ class BrowseService:
                 out["props"] = [{k: p[k] for k in ("label", "value", "ink")}
                                 for p in found]
                 out["_prop_lines"] = prop_lines(found)[:MAX_PROPS]
+                if web and done:
+                    out["web"] = entry_web(entry)
+                    out["_prop_lines"] = with_web_lines(
+                        out["_prop_lines"], web_lines(entry))
                 # How many reviews or comments the entry has: the flag.
                 out["feedback"] = len(said.items) if done else 0
             out["body"] = self._item_bytes(out)

@@ -3665,6 +3665,46 @@ def phase_props():
                   prop(white, 8, b"Machine ZX-Spectru.."),
                   prop(white, 10, b"Language  English")], prop_records(body))
 
+        # ---- x=1: the source and the page's address after the lines (9.7.91) ----
+        green = zxnu_browse.INK_GREEN
+        st, body, hd = item("0046485", "&p=1&x=1")
+        got = prop_records(body)
+        check("x=1, ZXDB: its eight lines as they were, then the source and its page on zxinfo.dk "
+              "without 'https://', in green, twenty characters a line - eleven lines, counted",
+              st == 200 and body[14] == 11 == len(got) and body[15] == 23
+              and got[:8] == prop_records(item("0046485", "&p=1")[1])
+              and got[8:] == [prop(white, 10, b"Source    ZXDB"),
+                              prop(green, 0, b"zxinfo.dk/details/00"), prop(green, 0, b"46485")]
+              and hd.get("Content-Length") == str(len(body)), got)
+        j = json.loads(item("0046485", "&p=1&x=1&json=1")[1])
+        check("x=1, the JSON twin: the address whole, and props what they were",
+              j.get("web") == "https://zxinfo.dk/details/0046485"
+              and j["props"] == json.loads(item("0046485", "&p=1&json=1")[1])["props"], j.get("web"))
+        got = prop_records(item("606941", "&p=1&x=1")[1])
+        check("x=1, zxArt: four lines, so the source and the address come right after them",
+              got[4:] == [prop(white, 10, b"Source    zxArt"),
+                          prop(green, 0, b"zxart.ee/prod/606941")] and len(got) == 6, got)
+        got = prop_records(item("022dd3", "&p=1&x=1")[1])
+        check("x=1, GetIt: no page for an entry (its /nx/<id>/ is the file), so the catalogue's "
+              "address", got[8:] == [prop(white, 10, b"Source    GetIt"),
+                                     prop(green, 0, b"zxnext.uk")], got[8:])
+        check("x=1 without p=1 is the answer it always was; p=1 without x has no line more",
+              item("022dd3", "&x=1")[1] == plain
+              and len(prop_records(item("022dd3", "&p=1")[1])) == 8)
+        line, web = (white, 4, "Fact"), (green, 0, "w")
+        check("seven lines and three more: an empty line makes the eighth, so that the three stay "
+              "together under the Next's two own rows; five and three follow on",
+              zxnu_browse.with_web_lines([line] * 7, [web] * 3)
+              == [line] * 7 + [(white, 0, "")] + [web] * 3
+              and zxnu_browse.with_web_lines([line] * 5, [web] * 3) == [line] * 5 + [web] * 3)
+        long = zxnu_browse.web_lines({"source": "itchio", "id": "1",
+                                      "url": "https://somebody.itch.io/" + "a" * 40})
+        check("an address longer than two lines is cut, ending with '..'; an entry with no address "
+              "has its source alone",
+              len(long) == 3 and long[2][2].endswith("..") and all(len(t) <= 20 for _i, _n, t in long)
+              and zxnu_browse.web_lines({"source": "itchio", "id": "1"})
+              == [(white, 10, "Source    itch.io")], long)
+
         # ---- pending ----
         st, body, _ = item("g00003", "&p=1&w=0")
         check("p=1, pending: the header alone, no line counted yet",
