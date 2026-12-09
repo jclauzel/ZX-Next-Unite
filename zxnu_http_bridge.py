@@ -2017,8 +2017,14 @@ class NextSyncHttpBridge:
             # entry has feedback (`feedback`, a count, in the JSON form):
             # see /u/feedback.
             want_props = (request.args.get("p") or "").strip() == "1"
+            # x=1, with p=1 (9.7.91; a Next from 1.26.1 on): the entry's
+            # source and the address of its page on the web, up to three
+            # lines after the eight. Handed on only when asked, as p is.
+            want_web = (request.args.get("x") or "").strip() == "1"
             try:
-                if want_props:
+                if want_props and want_web:
+                    got = svc.item(t, i, hold=hold, props=True, web=True)
+                elif want_props:
                     got = svc.item(t, i, hold=hold, props=True)
                 else:
                     got = svc.item(t, i, hold=hold)
