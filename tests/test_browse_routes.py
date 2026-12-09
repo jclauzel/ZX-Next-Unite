@@ -2361,6 +2361,29 @@ def phase_files_failures():
     os.replace(here, here + ".moved")
     os.replace(here + ".moved", here)
     check("once the bytes are read the file is closed (it can be renamed)", os.path.isfile(here))
+    # A body that takes longer than RESULT_TTL to go out (9.7.92): the
+    # result is in use until its last piece has gone, so the next file of
+    # the download still finds it. Until then it was marked when the
+    # request began, and a file of 5.4 MB or more ended the download.
+    slow = service.file(t, 0, 0)["chunks"]
+    clock.t += 601
+    check("a file's bytes are still given 601 s after it was asked", b"".join(slow) == b"one small file")
+    clock.t += 599
+    try:
+        again = service.files(t, 0)["state"]
+    except BrowseError as ex:
+        again = ex.http_status
+    check("the result lives RESULT_TTL from the END of a file's body, not from its request",
+          again == "ready", again)
+    clock.t += 601
+    try:
+        service.files(t, 0)
+        check("and is forgotten ten minutes after that, as before", False)
+    except BrowseError as ex:
+        check("and is forgotten ten minutes after that, as before", ex.http_status == 410, ex)
+    t = service.query("latest")["t"]
+    service.files(t, 0)
+    here = service._results[t].downloads[0].files[0][0]
     for call, args, word in ((service.files, (t, 0, -1), "bad from"), (service.files, (t, 0, 0, 0), "bad n"),
                              (service.files, (t, 0, 0, 13), "bad n"), (service.files, (t, 27), "27 entries"),
                              (service.files, (t, 0, "x"), "whole"), (service.file, (t, 0, 1), "1 file(s)"),

@@ -834,7 +834,11 @@ makes a *result*; every answer carries its token `t`, a number from 1 to
 65535. Ask for the other pages, or ask again while the result is pending,
 with that `t`: the catalogues are not asked twice and the entries keep their
 numbers. The bridge holds the 8 most recently used results and forgets one
-600 seconds after its last use; a `t` it no longer knows answers
+600 seconds after its last use - and a result is in use for as long as a
+file of it is being sent (`/u/file`, 9.7.92: until then it was marked
+only when a request began, so a file that took the Next more than ten
+minutes, 5.4 MB at its 9 KB a second, ended the download at the next
+file); a `t` it no longer knows answers
 `410 ERR result expired`, and the caller starts again without `t`. Without
 `t`, a `latest` or a `search` for the same words (whatever their case) made
 less than 60 seconds ago is joined rather than asked again, unless one of
@@ -1668,8 +1672,8 @@ file answers the header alone.
   its path.
 * There is no record for a folder, and an empty folder is not made. A link
   found in a download is neither followed nor listed.
-* A file longer than 8 MB is listed like any other (the Next's browser
-  does not take it, and names it). A file of 4 GB or more is not listed:
+* A file longer than 32 MB is listed like any other (the Next's browser
+  does not take it, and names it; 8 MB before ZX Next Remote 1.26.2). A file of 4 GB or more is not listed:
   the record has no length for it.
 
 **The JSON form** (`&json=1`):
