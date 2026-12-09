@@ -1418,9 +1418,15 @@ def _zxart_detail(entry, timeout):
                 continue
             authors.append(names.get(key)
                            or api._zxart_resolve_author_name(key))
-    groups = api._zxart_resolve_group_names(prod.get("groupsIds") or [])
+    # A group zxArt gives no name for is left out. The tab's own helper
+    # (_zxart_resolve_group_names) puts the number in its place, and the
+    # Next then showed "Author 177955, Imagine, ..." (Renegade III, prod
+    # 107654: its publisher's id is among its groups and export:group has
+    # no row for it). A number is no author's name.
+    groups = [api._zxart_resolve_group_name(g)
+              for g in prod.get("groupsIds") or []]
     return {"title": prod.get("title"),
-            "author": ", ".join(n for n in [groups] + authors if n),
+            "author": ", ".join(n for n in groups + authors if n),
             "date": prod.get("year"),
             "description": prod.get("description"),
             "pictures": list(dict.fromkeys(pictures)),

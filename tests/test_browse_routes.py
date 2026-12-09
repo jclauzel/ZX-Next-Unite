@@ -3313,7 +3313,9 @@ def phase_real_sources():
                 "id": 606941, "title": "Go 9x9", "year": 2026, "description": "<p>A board game.</p>",
                 "votes": 3.91, "votesAmount": 7,
                 "imagesUrls": ["https://zxart.ee/a.webp", "https://zxart.ee/b.webp"],
-                "authorsInfo": [{"authorId": 5001}, {"authorId": 5002}], "groupsIds": [9001]}]}}
+                "authorsInfo": [{"authorId": 5001}, {"authorId": 5002}],
+                # 9002: a group zxArt has no name for (it answers no row)
+                "groupsIds": [9001, 9002]}]}}
         if path.startswith("/action:filter/export:zxRelease/"):
             return {"responseData": {"zxRelease": [
                 {"inlays": ["https://zxart.ee/inlay.jpg"], "ads": [],
@@ -3377,10 +3379,11 @@ def phase_real_sources():
                   "/export:zxProd/language:eng/filter:zxProdId=606941",
                   "/action:filter/export:zxRelease/filter:zxProdId=606941",
                   "/export:author/filter:zxProdId=606941/limit:200/",
-                  "/export:author/filter:authorId=5002/", "/export:group/filter:groupId=9001/"],
+                  "/export:author/filter:authorId=5002/", "/export:group/filter:groupId=9001/",
+                  "/export:group/filter:groupId=9002/"],
               [a[1] for a in asked])
-        check("zxArt: the description as written, groups then authors, the releases' pictures added "
-              "once each",
+        check("zxArt: the description as written, groups then authors - a group with no name left "
+              "out, never its number - the releases' pictures added once each",
               got == {"title": "Go 9x9", "author": "Some Group, First Coder, Second Coder",
                       "date": 2026, "description": "<p>A board game.</p>",
                       "pictures": ["https://zxart.ee/a.webp", "https://zxart.ee/b.webp",
