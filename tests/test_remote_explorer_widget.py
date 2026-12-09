@@ -3911,6 +3911,11 @@ def test_session_tab_menu():
     connect_widget(w, calls)
     check("a tab carries a right-click handler",
           all(t._on_menu is not None for t in w._session_tabs))
+    # 9.7.89: a seat that is not driven is asked who it is, on its own
+    # queue, the moment the roster shows it (test_benched_next_update_offer).
+    check("the benched seat was asked its version on its own queue",
+          sent == [(2, ("seat_version",))], str(sent))
+    sent.clear()
 
     # The BENCHED machine (sid 2): confirmed disconnect must ride the
     # targeted hook and leave the shared queue untouched.
@@ -3979,6 +3984,7 @@ def test_disconnect_marks_the_seat():
                            enqueue_to=enqueue_to, drop_silent=drop_silent)
     w.on_peers((1, [(1, "10.0.0.5"), (2, "10.0.0.7")]))
     connect_widget(w, calls)
+    sent.clear()        # the benched seat's ("seat_version",), 9.7.89
     # A QL ident on the driven seat, a dot on the benched one: the widget
     # must NOT route by it (the worker decides on the session's own ident).
     w._peer_idents[1] = ("qlnextremote", "1.1.4")
@@ -5794,6 +5800,167 @@ def test_update_prompt():
         pass
 
 
+def test_benched_next_update_offer():
+    """Every seated Next gets its own update offer (9.7.89). Reported: a
+    second Next seated while the first one's update ran was never offered
+    one - its version is asked on the shared queue, which only the baton
+    holder serves and a holder running an update does not serve at all - so
+    the only offer on screen was the FIRST Next's, and accepting it again
+    queued a second update for a seat already updating, which died with its
+    session. Now: a seat that is not driven is asked on its OWN queue
+    (("seat_version",), once), its answer (on_seat_ident) is filed under
+    that seat and earns an offer that NAMES the machine and updates that
+    seat; and an update for a seat that is already updating is refused
+    before any dialog, with a toast."""
+    three = _zxnr_pkg("bench", "1.6.1", flavors=("httpbridge", "n2n", "zxnt"))
+    prompts, busy = [], set()
+    w, calls = make_widget(
+        zxnr_update_source=lambda flavor: (
+            os.path.join(three, "zxnextremote-%s.nex" % flavor), "1.6.1", ""),
+        machine_name_for=lambda addr: {"10.0.0.7": "N-GO"}.get(addr, ""),
+        update_prompt_enabled=lambda: True,
+        on_update_prompt=lambda body, accept: prompts.append((body, accept)))
+    w._seat_updating = lambda sid: sid in busy
+    connect_widget(w, calls)
+    w.on_peers((1, [(1, "10.0.0.4")]))
+    check("benched: a lone driven Next is asked nothing on its own queue",
+          calls["q_to"] == [], str(calls["q_to"]))
+    w.on_ident("zxnt", "1.6.0")
+    check("benched: the driven Next earns the usual offer, unnamed",
+          len(prompts) == 1 and prompts[0][0].startswith("This version 1.6.0"),
+          str([p[0] for p in prompts]))
+    # The second Next seats while the first is driven (and updating).
+    w.on_peers((1, [(1, "10.0.0.4"), (2, "10.0.0.7")]))
+    check("benched: the seat that is not driven is asked who it is, on ITS queue",
+          calls["q_to"] == [(2, ("seat_version",))], str(calls["q_to"]))
+    check("...and nothing went on the shared queue for it",
+          not [c for c in calls["q"] if c[0] in ("version", "select_next")],
+          str(calls["q"]))
+    w.on_peers((1, [(1, "10.0.0.4"), (2, "10.0.0.7")]))
+    check("...once: an unchanged roster does not ask again",
+          calls["q_to"] == [(2, ("seat_version",))], str(calls["q_to"]))
+    w.on_seat_ident(2, "zxnt", "1.6.0")
+    check("benched: its answer is filed under ITS seat, the driven ident untouched",
+          w._peer_idents.get(2) == ("zxnt", "1.6.0")
+          and w._peer_idents.get(1) == ("zxnt", "1.6.0")
+          and w._next_ident == ("zxnt", "1.6.0") and w._peer_active == 1,
+          str((w._peer_idents, w._next_ident, w._peer_active)))
+    body = prompts[-1][0] if len(prompts) == 2 else ""
+    check("benched: it earns its own offer, naming the machine and both versions",
+          len(prompts) == 2 and body.startswith("10.0.0.7 #2 - N-GO: this version 1.6.0")
+          and "ZX Next Remote zxnt" in body and "1.6.1" in body, body)
+    w.on_seat_ident(2, "zxnt", "1.6.0")
+    check("...once per seat and version", len(prompts) == 2, str(len(prompts)))
+    # Accepting it updates seat 2 - the pane never switched.
+    FakeInput.queue = [("c:/home/zxnextremote-zxnt.nex", True)]
+    FakeInput.seen = []
+    calls["q_to"].clear(); calls["q"].clear()
+    if len(prompts) == 2:
+        prompts[-1][1]()
+    title = " ".join((FakeInput.seen[0][2] if FakeInput.seen else "").split())
+    check("benched: accepting opens the update dialog for THAT machine",
+          title.startswith("Update ZX Next Remote on 10.0.0.7 #2 - N-GO: v1.6.0"),
+          title[:90])
+    cmd = calls["q_to"][0] if calls["q_to"] else (None, ())
+    check("...and queues the update on seat 2's own queue, the baton unmoved",
+          cmd[0] == 2 and cmd[1][:1] == ("update_dot",)
+          and cmd[1][4] == "zxnextremote-zxnt.nex"
+          and not [c for c in calls["q"] if c[0] == "select_next"],
+          str((calls["q_to"], calls["q"])))
+    # A second update for a seat that is already updating: refused at once.
+    busy.add(1)
+    FakeInput.queue = [("c:/home/zxnextremote-zxnt.nex", True)]
+    FakeInput.seen = []
+    calls["q_to"].clear(); calls["log"].clear(); calls["toasts"].clear()
+    started = w._update_zxnr_on_session(1, "zxnt", "1.6.0")
+    check("updating: a second update for a seat mid-update is refused before "
+          "any dialog, nothing queued",
+          started is False and FakeInput.seen == [] and calls["q_to"] == [],
+          str((started, FakeInput.seen, calls["q_to"])))
+    check("...with a log line and a yellow toast naming the machine",
+          any("already running on 10.0.0.4 #1" in l for l in calls["log"])
+          and calls["toasts"] and calls["toasts"][-1][0] == "Update already running"
+          and calls["toasts"][-1][2] == "yellow"
+          and "10.0.0.4 #1" in calls["toasts"][-1][1],
+          str((calls["log"], calls["toasts"])))
+    w._sync5_update_source = lambda: ("C:/x/sync5", "9.9.9", "")
+    calls["log"].clear()
+    w._update_dot_on_session(1, "5.9.0")
+    check("...the dot's door refuses the same way (no resolve started)",
+          w._sync5_resolving is False
+          and any("already running" in l for l in calls["log"]),
+          str(calls["log"]))
+    busy.clear()
+    FakeInput.queue = [("c:/home/zxnextremote-zxnt.nex", True)]
+    check("updating: once it is over the same seat can be updated again",
+          w._update_zxnr_on_session(1, "zxnt", "1.6.0") is True)
+    # Edges: a seat that left, an up-to-date seat, a listener too old to say.
+    n = len(prompts)
+    w.on_seat_ident(9, "zxnt", "1.6.0")
+    check("edges: an answer for a seat that left is ignored",
+          9 not in w._peer_idents and len(prompts) == n)
+    w.on_peers((1, [(1, "10.0.0.4"), (2, "10.0.0.7"), (3, "10.0.0.9")]))
+    w.on_seat_ident(3, "zxnt", "1.6.1")
+    check("edges: an up-to-date seat is filed and left alone",
+          w._peer_idents.get(3) == ("zxnt", "1.6.1") and len(prompts) == n)
+    w.on_peers((1, [(1, "10.0.0.4"), (2, "10.0.0.7"), (3, "10.0.0.9"),
+                    (4, "10.0.0.11")]))
+    w.on_seat_ident(4, "", "")
+    check("edges: a listener too old for the query is filed as unknown, no offer",
+          w._peer_idents.get(4) == ("", "") and len(prompts) == n)
+    # The baton arriving on a seat already asked does not offer twice, and a
+    # seat whose ident is known is not asked again.
+    calls["q_to"].clear()
+    w.on_peers((2, [(1, "10.0.0.4"), (2, "10.0.0.7"), (3, "10.0.0.9"),
+                    (4, "10.0.0.11")]))
+    w.on_ident("zxnt", "1.6.0")
+    check("edges: the baton reaching a seat already offered does not offer again",
+          len(prompts) == n, str(len(prompts) - n))
+    check("edges: seats whose ident is known are not asked again",
+          calls["q_to"] == [], str(calls["q_to"]))
+    # A new connection starts over.
+    w.on_disconnected()
+    check("edges: a disconnect forgets who was asked",
+          w._ident_asked == set() and w._update_prompt_wait == set())
+    # A host with no targeted channel asks nobody; prompts off = no offer.
+    w2, calls2 = make_widget(enqueue_to=None)
+    connect_widget(w2, calls2)
+    w2.on_peers((1, [(1, "10.0.0.4"), (2, "10.0.0.7")]))
+    check("no targeted channel: nobody is asked", w2._ident_asked == set())
+    off = []
+    w3, calls3 = make_widget(
+        zxnr_update_source=lambda flavor: (
+            os.path.join(three, "zxnextremote-%s.nex" % flavor), "1.6.1", ""),
+        update_prompt_enabled=lambda: False,
+        on_update_prompt=lambda body, accept: off.append(body))
+    connect_widget(w3, calls3)
+    w3.on_peers((1, [(1, "10.0.0.4"), (2, "10.0.0.7")]))
+    w3.on_seat_ident(2, "zxnt", "1.6.0")
+    check("the Settings toggle off: no offer, but the seat's ident is known "
+          "(its tab's menu can offer the update)",
+          off == [] and w3._peer_idents.get(2) == ("zxnt", "1.6.0"))
+    # A modal dialog up when the answer lands defers the offer, like the
+    # driven one's (the first Next's own update dialog is exactly that).
+    dlg = QDialog(); dlg.setModal(True); dlg.show()
+    QApplication.processEvents()
+    w4, calls4 = make_widget(
+        zxnr_update_source=lambda flavor: (
+            os.path.join(three, "zxnextremote-%s.nex" % flavor), "1.6.1", ""),
+        update_prompt_enabled=lambda: True,
+        on_update_prompt=lambda body, accept: off.append(body))
+    connect_widget(w4, calls4)
+    w4.on_peers((1, [(1, "10.0.0.4"), (2, "10.0.0.7")]))
+    w4.on_seat_ident(2, "zxnt", "1.6.0")
+    check("modal: no offer for the benched seat while a dialog is up", off == [])
+    dlg.close()
+    end = time.monotonic() + 3.0
+    while not off and time.monotonic() < end:
+        QApplication.processEvents(); time.sleep(0.02)
+    check("...and it surfaces, still naming the machine, once the dialog is gone",
+          len(off) == 1 and off[0].startswith("10.0.0.7 #2"), str(off))
+    shutil.rmtree(os.path.dirname(three), ignore_errors=True)
+
+
 def main():
     logging.disable(logging.CRITICAL)
     app = QApplication(sys.argv)  # noqa: F841 — QWidget construction needs it
@@ -5865,6 +6032,7 @@ def main():
         test_zxnr_update_reports_whether_it_started()
         test_qlnr_update()
         test_qlnt_update()
+        test_benched_next_update_offer()
     finally:
         shutil.rmtree(TMP, ignore_errors=True)
     print("\nRESULT:", "ALL PASS" if ok else "FAILURES")

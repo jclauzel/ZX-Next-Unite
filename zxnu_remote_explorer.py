@@ -1333,7 +1333,7 @@ class RemoteExplorerWidget(QWidget):
                  local_history=None, on_local_history_changed=None,
                  drop_silent=None, image_write_blocker=None,
                  local_browse_dir=None, on_local_dir_changed=None,
-                 cancel_transfer=None):
+                 cancel_transfer=None, seat_updating=None):
         super().__init__(parent)
         # host closure: cancel_transfer() -> bool (9.7.73). Cancel calls it
         # after dropping what was queued: the worker's session then ends the
@@ -1395,6 +1395,20 @@ class RemoteExplorerWidget(QWidget):
         self._update_prompt_enabled = update_prompt_enabled
         self._update_prompted = set()   # (sid, kind, old): once per session+version
         self._update_prompt_retry = False   # a modal deferred the offer; one retry chain
+        # 9.7.89: WHICH offers that chain owes - None is the driven Next's,
+        # a sid a seated Next's that is not driven.
+        self._update_prompt_wait = set()
+        # 9.7.89: the seats asked for their own 'Y' answer on their own
+        # queue (on_peers -> ("seat_version",) -> on_seat_ident), so a Next
+        # that is seated but not driven is offered its update too - the
+        # driven one's query rides the shared queue, which a baton holder
+        # running an update does not serve.
+        self._ident_asked = set()
+        # host closure (sid) -> bool: an update is running on that seat, or
+        # queued for it (the worker's control['updating']). A second one
+        # could only wait behind the first and die with the session its
+        # swap ends, so it is refused before any dialog. Absent = never.
+        self._seat_updating = seat_updating
         # The writable-image picks its strip tabs offer on right-click, and
         # what to do with one. Hooks rather than a host reference, matching
         # every other channel into this widget; absent means the menu keeps
@@ -3071,6 +3085,8 @@ class RemoteExplorerWidget(QWidget):
         # roster below: a fresh worker deals fresh sids.
         self._peer_idents.clear()
         self._update_prompted.clear()      # a new connection may be offered again
+        self._update_prompt_wait.clear()
+        self._ident_asked.clear()          # a fresh worker deals fresh sids
         # A pending paste precheck can never complete now.
         self._precheck = None
         # Abandon any in-flight moves: their transfers can't complete, so their
@@ -3131,6 +3147,7 @@ class RemoteExplorerWidget(QWidget):
         # is no longer there to receive it.
         self._peer_idents = {s: v for s, v in self._peer_idents.items()
                              if any(s == _sid for _sid, _a in plist)}
+        self._ask_benched_idents()
         self._peer_guard = True
         try:
             self.next_machine_combo.clear()
@@ -3170,6 +3187,61 @@ class RemoteExplorerWidget(QWidget):
                 self._cut_jobs.clear()
             self._set_connected(False)     # drop the old card's listing
             self.on_connected()            # drives + listing of the new one
+
+    def _ask_benched_idents(self):
+        """Ask every seated Next that is NOT driven, once, who it is
+        (9.7.89): ("seat_version",) on that seat's OWN queue, answered
+        through on_seat_ident. The driven one is asked by on_connected, on
+        the shared queue - which only the baton holder serves, and a holder
+        running an update does not serve at all: a second Next seated
+        meanwhile was never asked, so it was never offered its update and
+        its tab's menu could only say "switch to this Next first". A seat
+        whose ident is known, or already asked, is left alone; a host with
+        no targeted channel asks nobody."""
+        on_line = {sid for sid, _addr in self._peer_map}
+        self._ident_asked &= on_line
+        if self._enqueue_to_raw is None:
+            return
+        for sid in sorted(on_line):
+            if (sid == self._peer_active or sid in self._peer_idents
+                    or sid in self._ident_asked):
+                continue
+            if self._enqueue_to(sid, ("seat_version",)):
+                self._ident_asked.add(sid)
+
+    def on_seat_ident(self, sid, rtype, number):
+        """One seat's own 'Y' answer (9.7.89, the worker's seat_ident): file
+        it under THAT seat - on_ident's reply names no seat and belongs to
+        the driven one - refresh the tab strip's knowledge of it, and offer
+        its update. A seat that left meanwhile is ignored."""
+        if not any(s == sid for s, _addr in self._peer_map):
+            return
+        self._peer_idents[sid] = (rtype or "", number or "")
+        self._maybe_prompt_update(sid)
+
+    def _refuse_if_updating(self, sid):
+        """True (and says so, log + toast) when an update is already running
+        on seat *sid* or queued for it (9.7.89). Every door into the update
+        macro asks first: a second update for a seat that is mid-update
+        could only wait behind the first one and be dropped when its swap
+        ends the session - the request that "did nothing"."""
+        if self._seat_updating is None:
+            return False
+        try:
+            busy = bool(self._seat_updating(sid))
+        except Exception:                       # noqa: BLE001
+            logging.exception("Remote explorer: seat_updating failed")
+            return False
+        if not busy:
+            return False
+        msg = ui_tr_now(
+            "An update is already running on {machine} - nothing new was "
+            "started. To update another Next, use its own update offer, or "
+            "right-click its tab.").format(
+                machine=self._machine_text_for(sid) or "?")
+        self._log(msg)
+        self._on_toast("Update already running", msg, "yellow")
+        return True
 
     def refresh_emulator_strip(self):
         """Rebuild the left-hand emulator tabs from the host's detection.
@@ -3722,6 +3794,8 @@ class RemoteExplorerWidget(QWidget):
         """
         if self._sync5_update_source is None:
             return
+        if self._refuse_if_updating(sid):
+            return
         if self._sync5_resolving:
             self._log(ui_tr_now(
                 "Still locating the .sync5 build to send — one moment."))
@@ -3901,6 +3975,8 @@ class RemoteExplorerWidget(QWidget):
         deliberately older pick filed there would have the app offer a
         downgrade as an upgrade until the next ident cleared it."""
         if self._zxnr_update_source is None and package is None:
+            return False
+        if self._refuse_if_updating(sid):
             return False
         if package:
             path, version, reason = zxnextremote_package_binary(package,
@@ -4144,6 +4220,8 @@ class RemoteExplorerWidget(QWidget):
         more gets the "no longer applies" line instead of a guess - a
         default would send qlnextremote_exe to a QL Next Transfer machine."""
         if self._qlnr_update_source is None:
+            return False
+        if self._refuse_if_updating(sid):
             return False
         _sid_ident = self._peer_idents.get(sid)
         flavor = (str(_sid_ident[0] or "").strip().lower()
@@ -4460,9 +4538,15 @@ class RemoteExplorerWidget(QWidget):
         self._update_next_path_label()
         self._maybe_prompt_update()
 
-    def _maybe_prompt_update(self):
-        """A fresh ident: if this PC can update the DRIVEN binary, say so
-        once - a 10-second offer the host shows as a toast (9.7.2).
+    def _maybe_prompt_update(self, sid=None):
+        """A fresh ident: if this PC can update that binary, say so once -
+        a 10-second offer the host shows as a toast (9.7.2).
+
+        ``sid=None`` is the DRIVEN Next (on_ident); a sid is ONE seated
+        Next's own answer (on_seat_ident, 9.7.89) - a machine that is on
+        the line but not driven is offered its update as well, with the
+        machine named in the offer, so several Nexts can be updated at the
+        same time without switching the pane.
 
         Once per session AND version: the query is re-asked on every baton
         move, and a Next the user chose not to update must not be nagged
@@ -4470,8 +4554,7 @@ class RemoteExplorerWidget(QWidget):
         a different build now answers) is a new offer, as is a new
         connection (on_disconnected clears the set). Honours the Settings
         toggle at this moment, so flipping it needs no restart. Accepting
-        rides the top-bar link's own path (gate re-check, confirm, enqueue)
-        for the driven session.
+        updates the session the offer was made for (_accept_update_offer).
         """
         if self._on_update_prompt is None:
             return
@@ -4481,6 +4564,7 @@ class RemoteExplorerWidget(QWidget):
                 return
         except Exception:                       # noqa: BLE001
             return
+        driven = sid is None or sid == self._peer_active
         if QApplication.activeModalWidget() is not None:
             # A dialog holds the UI (a transfer's progress box, a colour
             # picker, an earlier accept's target prompt): a toast under
@@ -4488,16 +4572,24 @@ class RemoteExplorerWidget(QWidget):
             # dropped - on a single Next no further ident would ever come
             # to offer it again (review). One retry chain at a time; each
             # retry re-reads every gate.
+            self._update_prompt_wait.add(None if driven else sid)
             if not self._update_prompt_retry:
                 self._update_prompt_retry = True
                 QTimer.singleShot(1000, self._retry_prompt_update)
             return
-        offer = self._sync5_update_offer()
+        if driven:
+            sid, ident, gate = self._peer_active, self._next_ident, None
+        else:
+            ident = self._peer_idents.get(sid)
+            if ident is None or not any(s == sid for s, _a in self._peer_map):
+                return
+            gate = ident
+        offer = self._sync5_update_offer(gate)
         if offer is not None:
             old, new = offer
             kind, href = ".sync5", "sync5-update"
         else:
-            offer = self._zxnr_update_offer()
+            offer = self._zxnr_update_offer(gate)
             if offer is not None:
                 flavor, old, new = offer
                 kind, href = f"ZX Next Remote {flavor}", "zxnr-update"
@@ -4507,21 +4599,28 @@ class RemoteExplorerWidget(QWidget):
                 # Next Transfer seat - its banner, qlnextremote_exe_banner
                 # by its job name - so the once-per-version key (sid,
                 # kind, old) never folds the two QL jobs together.
-                offer = self._qlnr_update_offer()
+                offer = self._qlnr_update_offer(gate)
                 if offer is None:
                     return
                 old, new = offer
                 kind = qlnextremote_exe_banner(QLNR_FLAVOR_JOBS.get(
-                    str(self._next_ident[0]).strip().lower(), ""))
+                    str(ident[0]).strip().lower(), ""))
                 href = "qlnr-update"
-        sid, ident = self._peer_active, self._next_ident
         key = (sid, kind, old)
         if key in self._update_prompted:
             return
         self._update_prompted.add(key)
-        body = ui_tr_now(
-            "This version {old} of {flavor} is obsolete, would you like to "
-            "update now to version {new}?").format(old=old, flavor=kind, new=new)
+        if driven:
+            body = ui_tr_now(
+                "This version {old} of {flavor} is obsolete, would you like to "
+                "update now to version {new}?").format(old=old, flavor=kind, new=new)
+        else:
+            # Not the machine the pane shows: the offer has to say which.
+            body = ui_tr_now(
+                "{machine}: this version {old} of {flavor} is obsolete, would "
+                "you like to update now to version {new}?").format(
+                    machine=self._machine_text_for(sid), old=old,
+                    flavor=kind, new=new)
         try:
             self._on_update_prompt(
                 body, lambda s=sid, i=ident, h=href:
@@ -4554,8 +4653,12 @@ class RemoteExplorerWidget(QWidget):
         """The deferred offer (a modal was up at ident time): try again,
         every gate re-read - the Next may be gone, or updated meanwhile."""
         self._update_prompt_retry = False
-        if self._connected:
-            self._maybe_prompt_update()
+        waiting, self._update_prompt_wait = (self._update_prompt_wait
+                                             or {None}), set()
+        if not self._connected:
+            return
+        for sid in sorted(waiting, key=lambda s: (s is not None, s or 0)):
+            self._maybe_prompt_update(sid)
 
     def on_drives(self, current, letters):
         """getdrives result: ``current`` is the dot's default drive letter and
@@ -4644,7 +4747,7 @@ class RemoteExplorerWidget(QWidget):
             return "#dd9c07"       # yellow/amber: getting tight
         return "#e03131"           # red: nearly full
 
-    def _sync5_update_offer(self):
+    def _sync5_update_offer(self, ident=None):
         """``(old, new)`` when this PC can update the DRIVEN dot - the
         confident case only (it reported an older, v5.9+ version, so the
         'U'-based swap will actually work), exactly the session-tab menu's
@@ -4653,14 +4756,17 @@ class RemoteExplorerWidget(QWidget):
         there is one gate to keep right."""
         if self._sync5_update_source is None or self._peer_active is None:
             return None
-        if self._next_ident[0] != "sync":
+        # ident=None: the DRIVEN Next's (the top bar, its link, its offer);
+        # a tuple: ONE seat's own answer (9.7.89, a Next not driven).
+        ident = self._next_ident if ident is None else ident
+        if ident[0] != "sync":
             return None
-        remote_ver = _parse_dot_version(self._next_ident[1])
+        remote_ver = _parse_dot_version(ident[1])
         local_ver = _parse_dot_version(ZX_NEXT_UNITE_DOTN_VERSION)
         if (remote_ver is None or local_ver is None
                 or remote_ver < (5, 9) or remote_ver >= local_ver):
             return None
-        return (self._next_ident[1], ZX_NEXT_UNITE_DOTN_VERSION)
+        return (ident[1], ZX_NEXT_UNITE_DOTN_VERSION)
 
     def _sync5_update_link_html(self):
         """The "Update to x.y.z" link appended after the top bar's ident
@@ -4675,7 +4781,7 @@ class RemoteExplorerWidget(QWidget):
         return ("&nbsp;&nbsp;<a href=\"sync5-update\" style=\"color: "
                 f"#7fe3a8;\">{text}</a>")
 
-    def _zxnr_update_offer(self):
+    def _zxnr_update_offer(self, ident=None):
         """``(flavor, old, new)`` when this PC can update the DRIVEN ZX Next
         Remote listener: a ZXNR build (ZXNR_IDENT_TYPES) that reported
         1.0.3+ (the 'U' release-op floor) and the newest installed itch.io
@@ -4685,16 +4791,17 @@ class RemoteExplorerWidget(QWidget):
         render. The sync5 twin's note applies: one gate, three readers."""
         if self._zxnr_update_source is None or self._peer_active is None:
             return None
-        if self._next_ident[0] not in ZXNR_IDENT_TYPES:
+        ident = self._next_ident if ident is None else ident   # see the dot's
+        if ident[0] not in ZXNR_IDENT_TYPES:
             return None
-        remote_ver = _parse_dot_version(self._next_ident[1])
+        remote_ver = _parse_dot_version(ident[1])
         if remote_ver is None or remote_ver < ZXNR_SELF_UPDATE_FLOOR:
             return None
-        path, new_ver, _reason = self._zxnr_resolve(self._next_ident[0])
+        path, new_ver, _reason = self._zxnr_resolve(ident[0])
         new_parsed = _parse_dot_version(new_ver) if path else None
         if new_parsed is None or new_parsed <= remote_ver:
             return None
-        return (self._next_ident[0], self._next_ident[1], new_ver)
+        return (ident[0], ident[1], new_ver)
 
     def _zxnr_update_link_html(self):
         """The ZX Next Remote twin of _sync5_update_link_html."""
@@ -4705,7 +4812,7 @@ class RemoteExplorerWidget(QWidget):
         return ("&nbsp;&nbsp;<a href=\"zxnr-update\" style=\"color: "
                 f"#7fe3a8;\">{text}</a>")
 
-    def _qlnr_update_offer(self):
+    def _qlnr_update_offer(self, ident=None):
         """``(old, new)`` when this PC can update the DRIVEN QLNextRemote
         job: a QL ident (QLNR_IDENT_TYPES - 'qlnextremote', or 9.7.50's
         'qlnt' for QL Next Transfer) at or above QLNR_SELF_UPDATE_FLOOR
@@ -4718,17 +4825,18 @@ class RemoteExplorerWidget(QWidget):
         would have made it show the OLD one."""
         if self._qlnr_update_source is None or self._peer_active is None:
             return None
-        flavor = self._next_ident[0]
+        ident = self._next_ident if ident is None else ident   # see the dot's
+        flavor = ident[0]
         if flavor not in QLNR_IDENT_TYPES:
             return None
-        remote_ver = _parse_dot_version(self._next_ident[1])
+        remote_ver = _parse_dot_version(ident[1])
         if remote_ver is None or remote_ver < QLNR_SELF_UPDATE_FLOOR:
             return None
         path, new_ver, _reason = self._qlnr_resolve(flavor)
         new_parsed = _parse_dot_version(new_ver) if path else None
         if new_parsed is None or new_parsed <= remote_ver:
             return None
-        return (self._next_ident[1], new_ver)
+        return (ident[1], new_ver)
 
     def _qlnr_update_link_html(self):
         """The QLNextRemote twin of _sync5_update_link_html."""

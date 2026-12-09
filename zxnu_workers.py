@@ -1089,6 +1089,12 @@ class RemoteExplorerSignals(QObject):
     # command (ZXNR < 1.0.2 / dot < 5.8) - the pane then shows nothing,
     # exactly the pre-ident behaviour.
     ident        = Signal(str, str)
+    # (sid, type, number): ONE seat's 'Y' answer, asked on that seat's own
+    # queue with ("seat_version",) - 9.7.89. `ident` above carries no seat
+    # and is filed under the driven one; this is how a Next that is seated
+    # but not driven gets its own update offer. ("", "") = a listener too
+    # old for the query.
+    seat_ident   = Signal(int, str, str)
     # (drive, free_bytes): result of a ("free", drive) query ('Z', dot v5.2+).
     # free_bytes is an int, or None when the query failed on the Next ('F') or
     # the dot predates 'Z' -- the log line says which. Free space is the ONLY
@@ -1701,7 +1707,7 @@ RE_WRITE_CHAIN_OPS = frozenset(("get", "mark", "fsize"))
 #: a departure interrupted: its last item, the "free", may be among them).
 #: Not "fsize": RE_WRITE_CHAIN_OPS.
 RE_DROP_SKIP_OPS = frozenset(("ls", "drives", "free", "version",
-                              "select_next"))
+                              "select_next", "seat_version"))
 
 #: How many Nexts may sit on the listen server at once (option B). One
 #: past the cap gets the framed "Busy" turn-away -- the option-A reply,
@@ -2534,23 +2540,31 @@ def _re_session(sid, conn, addr, my_q, sig, cmd_queue, stop_event, shared,
             except queue.Empty:
                 return None
 
-    def _yield_baton_mid_update():
-        # 9.7.87: this seat holds the baton and runs an update macro. A
-        # ("select_next", sid) on the shared queue, behind nothing but the
-        # widget's reply-less reads, is honoured at once - the state change
-        # the Poll branch's select_next arm makes, without spending the
-        # Poll (the macro's next step answers it). The macro's own steps
-        # ride local_cmds, never the shared queue, so nothing of it moves.
+    def _baton_past_update():
+        # 9.7.87, widened in 9.7.89. The baton holder runs an update macro:
+        # its steps ride its own local_cmds and it serves the shared queue
+        # again only when the macro ends - with the session. A
+        # ("select_next", sid) queued meanwhile, behind nothing but the
+        # widget's reply-less reads, is honoured NOW, by whichever session
+        # polls first: the state change the Poll branch's select_next arm
+        # makes, without spending anybody's Poll. 9.7.87 let only the
+        # holder do it, at its own Poll - and a real Next polls once per
+        # step, so across a 500 KB put and its CRC check the switch waited
+        # a minute and a half with nothing on screen. A benched seat polls
+        # every few tenths of a second. The macro's steps never touch the
+        # shared queue, so nothing of it moves.
         with plock:
-            if _evicted() or state['active'] != sid:
+            holder = peers.get(state['active'])
+            if holder is None or not holder.get('upd') or _evicted():
                 return
             target = _re_take_baton_move(cmd_queue)
             if target is None:
                 return
+            was = state['active']
             if target in peers:
                 state['active'] = target
-        logging.info("Remote explorer: seat #%s hands the baton to #%s "
-                     "while its update runs", sid, target)
+        logging.info("Remote explorer: the baton goes from seat #%s to #%s "
+                     "while #%s runs an update", was, target, was)
         _emit_peers()
 
     # Remote .sync5 self-update jobs (the "update_dot" macro): id ->
@@ -2561,6 +2575,10 @@ def _re_session(sid, conn, addr, my_q, sig, cmd_queue, stop_event, shared,
     # the session dies mid-macro (Wi-Fi drop, a Bye during staging, stop).
     # Steps ride local_cmds like rmtree's walk, so nothing interleaves.
     upd_jobs = {}
+    # 9.7.89: the roster entry holds the SAME dict, so another session
+    # (_baton_past_update) and control['updating'] can tell that this seat
+    # runs an update - read for its truth value only, under plock.
+    seat['upd'] = upd_jobs
 
     def _upd_extra_total(job):
         # Puts in a job's deploypak.txt plan (0 without one). Pre-try, like
@@ -3598,17 +3616,11 @@ def _re_session(sid, conn, addr, my_q, sig, cmd_queue, stop_event, shared,
 
                 if data == b"Poll":
                     from_shared = False
-                    if local_cmds and upd_jobs:
-                        # An update macro is running on this seat (9.7.87):
-                        # its steps keep this Next busy until its swap ends
-                        # the session, and the shared queue - served only
-                        # once local_cmds is empty - would hold a "switch
-                        # to another Next" behind it the whole time. The
-                        # pane then stayed on THIS machine, and the second
-                        # update the user asked for landed on this seat's
-                        # own queue and died with it. Hand the baton over
-                        # now; the macro carries on here, benched.
-                        _yield_baton_mid_update()
+                    # A "switch to another Next" queued while the baton
+                    # holder runs an update (9.7.87/9.7.89): see
+                    # _baton_past_update. Every session's Poll looks, the
+                    # busy holder's own included.
+                    _baton_past_update()
                     if local_cmds:
                         cmd = local_cmds.popleft()
                     else:
@@ -4090,6 +4102,16 @@ def _re_session(sid, conn, addr, my_q, sig, cmd_queue, stop_event, shared,
                                                   'error': 'connection dropped'})
                             else:
                                 sig.error.emit(f"delete {path}: connection dropped")
+                    elif op == "seat_version":
+                        # 9.7.89: the widget asks a seat that is NOT driven
+                        # who it is, on that seat's own queue - "version"
+                        # reports through `ident`, which names no seat and
+                        # is filed under the driven one. Same 'Y' exchange,
+                        # same cache (sess_ident); the answer goes out with
+                        # this seat's id. ("", "") = too old for the query.
+                        sess_ident = _query_ident()
+                        sig.seat_ident.emit(sid, sess_ident[0],
+                                            sess_ident[1])
                     elif op == "version":
                         # version query (ZXNR 1.0.2+ / dot v5.8+): 'Y', no
                         # args. One status block back: 'O' + type + NUL +
@@ -4485,7 +4507,7 @@ def _re_session(sid, conn, addr, my_q, sig, cmd_queue, stop_event, shared,
                         # macro rides local_cmds like rmtree's walk, so no
                         # other command can interleave on this link (a baton
                         # move may happen meanwhile since 9.7.87 - see
-                        # _yield_baton_mid_update - and changes nothing
+                        # _baton_past_update - and changes nothing
                         # here: the macro carries on, benched):
                         #   put sync5.new -> verify (the Next's own CRC-32
                         #   via 'K' on a 5.9.2+/1.0.8+ listener, else the
@@ -6521,6 +6543,24 @@ def run_remote_listen_server(sig, cmd_queue, stop_event, port=2048,
             shared['abort_at'] = time.monotonic()
             return True
         control['cancel_xfer'] = _cancel_xfer
+
+        def _updating(sid):
+            # 9.7.89: is an update macro running on seat `sid`, or queued
+            # for it? The widget asks before it queues another one: a second
+            # update for a seat that is mid-update can only wait behind the
+            # first and die with the session its swap ends.
+            with plock:
+                p = peers.get(sid)
+                if p is None:
+                    return False
+                if p.get('upd'):
+                    return True
+                with p['q'].mutex:
+                    return any(isinstance(c, tuple) and c
+                               and c[0] == "update_dot"
+                               and not isinstance(c[-1], BridgeReply)
+                               for c in p['q'].queue)
+        control['updating'] = _updating
         control['max_peers'] = RE_MAX_PEERS if _sessions_on() else 1
 
         while not stop_event.is_set():

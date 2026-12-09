@@ -823,6 +823,15 @@ def build_nextsync_pane(
             return False
         return bool(fn(sid))
 
+    def _re_seat_updating(sid):
+        # 9.7.89: is an update running on seat `sid`, or queued for it? The
+        # widget asks before it queues another (the worker's
+        # control['updating']). False when the server is not running.
+        fn = host._re_control.get('updating')
+        if fn is None or not host._re_running:
+            return False
+        return bool(fn(sid))
+
     def _re_cancel_xfer():
         # 9.7.73: Cancel's second half - the worker's session ends the pane
         # put or get in flight (the queue has been drained by then). False
@@ -1740,6 +1749,7 @@ def build_nextsync_pane(
             # dropped instead of holding the seat until its silence limit.
             drop_silent=_re_drop_silent,
             cancel_transfer=_re_cancel_xfer,
+            seat_updating=_re_seat_updating,
             emulator_launchers=_re_emulator_launchers,
             # Right-click on a strip tab also offers the remembered disk
             # images that are writable right now (9.6.2) - the same list
@@ -2246,6 +2256,9 @@ def build_nextsync_pane(
         host._re_sig.drives.connect(widget.on_drives)
         host._re_sig.free_space.connect(widget.on_free_space)
         host._re_sig.ident.connect(widget.on_ident)
+        # 9.7.89: one seat's own answer, asked on its own queue - a Next
+        # that is seated but not driven is offered its update too.
+        host._re_sig.seat_ident.connect(widget.on_seat_ident)
         # Terminal verdict of the remote .sync5 self-update macro: the log
         # is the durable record, the toast reaches the user whatever tab
         # is in front. The message arrives already translated (emit-site
