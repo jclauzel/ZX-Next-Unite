@@ -2139,6 +2139,9 @@ class _Result:
         self.files = collections.OrderedDict()   # (number, k) -> file bytes
         self.files_bytes = 0
         self.downloads = {}        # entry number -> _Download
+        self.patience = 0.0        # seconds it outlives its last use, when
+        #                            that is more than RESULT_TTL: see
+        #                            BrowseService._forget_old
         self.feedback = {}         # entry number -> _Feedback
         # The program's own update (BrowseService.update): what its one
         # entry is the update of, and how its file is had.
@@ -2276,6 +2279,10 @@ class BrowseService:
 
     MAX_RESULTS = 8            # results held; the least recently used goes
     RESULT_TTL = 600.0         # seconds a result outlives its last use
+    WIRE_RATE = 9000.0         # bytes a second a Next takes at 115200
+    DOWNLOAD_PATIENCE = 3.0    # a result with a download outlives its last
+    #                            use by this many times the download's
+    #                            whole time on that wire: see _forget_old
     JOIN_WINDOW = 60.0         # a same question this young is not asked again
     HOLD_FIRST = 6.0           # query() waits this long for a first answer
     HOLD_AFTER = 2.0           # and this long once a source has answered
@@ -2337,8 +2344,24 @@ class BrowseService:
         raise BrowseError(503, "no result token is free")
 
     def _forget_old(self, now):
+        """Forget the results nobody used for RESULT_TTL seconds - or, for
+        a result with a download ready, for DOWNLOAD_PATIENCE times what
+        the whole download takes at WIRE_RATE, when that is longer (9.7.93).
+
+        The clock starts again at every use, and a file being sent is a
+        use (_read). That left the times nothing is asked: a Next walking
+        the CRC-32 of a 26 MB file off its card, a "Skip this file?" left
+        unanswered, a wait before a retry - and a Next served by a bridge
+        older than 9.7.92, for which a body was no use at all. Julien, with
+        the 178 files of Shovel Adventure and its 26 MB manual: "we need
+        probably as well to compute the time of the slide cache based on
+        the average time it takes to download the total size, we can use
+        9kb per second as a basis and then triple that time so we give
+        room for retries". Those 27.5 MB are 51 minutes of wire: their
+        result now lives two and a half hours past its last use, where a
+        list nobody downloads from still goes after ten minutes."""
         for token in [t for t, r in self._results.items()
-                      if now - r.last_used > self.RESULT_TTL]:
+                      if now - r.last_used > max(self.RESULT_TTL, r.patience)]:
             del self._results[token]
 
     def _taking_part(self, mode):
@@ -3577,11 +3600,11 @@ class BrowseService:
             job = result.downloads[i] = _Download(result.entries[i], now)
             if result.update is not None:
                 job.fetch = result.update_fetch
-            threading.Thread(target=self._download_work, args=(job,),
+            threading.Thread(target=self._download_work, args=(job, result),
                              daemon=True, name="zxnu-browse-download").start()
         return job
 
-    def _download_work(self, job):
+    def _download_work(self, job, result):
         root = self._downloads_root or default_downloads_root()
 
         def progress(done, total):
@@ -3628,6 +3651,9 @@ class BrowseService:
                     job.folder, job.files = folder, files
                     job.total = sum(f[2] for f in files)
                     job.state, job.percent, job.ended = "ready", 100, now
+                    result.patience = max(
+                        result.patience, self.DOWNLOAD_PATIENCE
+                        * job.total / self.WIRE_RATE)
             self._cond.notify_all()
 
     @staticmethod
@@ -3812,6 +3838,8 @@ class BrowseService:
         RESULT_TTL to reach the Next (ten minutes: 5.4 MB at the 9 KB a
         second of a Next's wire) left its result forgotten by the time the
         next file was asked, and the rest of the download answered 410.
+        (Since 9.7.93 such a result also lives longer past its last use:
+        _forget_old.)
         A plain store: nothing reads it but _forget_old, under the lock."""
         try:
             handle.seek(start)
