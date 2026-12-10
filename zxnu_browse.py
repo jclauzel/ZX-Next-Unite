@@ -104,6 +104,12 @@ MAX_QUERY_CHARS = 64
 #: k= numbers them (9.7.85) and as the JSON form names them. Only a result
 #: asked of zxArt alone has a kind other than 0.
 ZXART_KINDS = ("productions", "letter", "pictures")
+#: itch.io's three lists, those of the itch.io tab's Collection box, under
+#: the same k= (9.7.94): what the account bought, what is in its
+#: collections, what it made. Only a result asked of itch.io alone has one.
+ITCHIO_KINDS = ("purchases", "collections", "projects")
+#: The lists of the sources that have more than one, by the source's name.
+SOURCE_KINDS = {"zxart": ZXART_KINDS, "itchio": ITCHIO_KINDS}
 
 # ---- the compact list (see HTTP_BRIDGE.md) ---------------------------------
 LIST_MAGIC = b"UL"
@@ -1033,6 +1039,9 @@ class ItchioApp:
         owned.update(str(g["id"])
                      for g in list(state.get("_itchio_created") or ())
                      if isinstance(g, dict) and g.get("id"))
+        made = [{k: g.get(k) for k in self.KEYS}
+                for g in list(state.get("_itchio_created") or ())
+                if isinstance(g, dict) and g.get("id")]
         return {"key": key,
                 "games": None if games is None else [
                     {k: g.get(k) for k in self.KEYS}
@@ -1040,7 +1049,13 @@ class ItchioApp:
                 "collections": [
                     dict(c) for c in list(state.get("_itchio_collections")
                                           or ()) if isinstance(c, dict)],
-                "owned": owned}
+                "owned": owned,
+                # The three lists apart (9.7.94, ItchioSource.listing): the
+                # ids the account holds a download key for, and the games
+                # it made, as the tab's Collection box has them.
+                "purchased": {str(i) for i in
+                              list(state.get("_itchio_owned") or ())},
+                "created": made}
 
 
 def itchio_set_up_by_the_app(game):
@@ -1072,10 +1087,15 @@ class ItchioSource:
     itch.io out.
 
     ASKED ALONE (`src=itchio`, 9.7.82: the Next's U key walks the sources)
-    it answers all three: Latest is the whole library, what the account
-    owns or made first - "his list of purchased / owned software", Julien's
-    words for what the Next shows when it comes to itch.io - and Random is
-    that library shuffled. ready() says whether it can be asked alone.
+    it answers all three modes, over ONE OF THREE LISTS (9.7.94, the
+    route's k=, ITCHIO_KINDS): what the account bought (0, the list it
+    opens on), what is in its collections (1) and what it made (2) - the
+    itch.io tab's Collection box. Julien: "when the user is on the itch.io
+    tab I'd like that we can toggle between the purchases (by default), the
+    collections and the projects like in the ZX Next Unite tab". Latest is
+    the list, Random the list shuffled, Search the list's titles and
+    authors. Until 9.7.94 it had one list alone, the whole library.
+    ready() says whether it can be asked alone.
 
     `app` says what the app holds (ItchioApp, or anything with its key()
     and library()). While it is not connected the source takes no part in a
@@ -1104,25 +1124,85 @@ class ItchioSource:
         return bool(self.key())
 
     def latest(self):
-        """Asked alone: the whole library, the games the account owns or
-        made (those whose download is offered) before the ones that are
-        only in a collection, each group in the library's order."""
-        games = self.search("")
-        return ([g for g in games if g["download"]]
-                + [g for g in games if not g["download"]])
+        return self.listing(0, "latest", "")
 
     def random(self):
-        games = self.search("")
-        random.shuffle(games)
-        return games
+        return self.listing(0, "random", "")
 
-    def search(self, query):
-        """The games whose title or author holds `query`, whatever the
-        case: the tab's own rule, in the library's order."""
+    def alone(self, mode, query):
+        """Asked alone with no k=: the list it opens on, the purchases."""
+        return self.listing(0, mode, query)
+
+    def listing(self, kind, mode, query):
+        """The list of `kind` (ITCHIO_KINDS) for a question asked of
+        itch.io alone. Latest puts the games whose download is offered
+        before the others, each group in the list's order; Random shuffles
+        the list; Search keeps the games whose title or author holds the
+        text.
+
+        The purchases and the projects are read from what the app holds
+        (the library's games whose id is among the bought ones; the games
+        it made), and asked of itch.io when the app has not loaded them.
+        The collections are asked of itch.io each time, one request a
+        collection, as the tab does when one is picked in its box: a game
+        in two of them is listed once. An app that does not say what was
+        bought (no 'purchased' in its library()) gets the whole library
+        for the purchases, as before 9.7.94."""
+        if not 0 <= kind < len(ITCHIO_KINDS):
+            raise ValueError(f"itch.io has no list of kind {kind}")
         held = self._app.library()
         if not held:
             return []                   # disconnected since it was asked
-        games = held.get("games")
+        key = held["key"]
+        if kind == 1:
+            games, seen = [], set()
+            for c in held.get("collections") or []:
+                cid = c.get("id") if isinstance(c, dict) else c
+                if not cid:
+                    continue
+                for g in itch.collection_games(key, cid):
+                    if g["id"] not in seen:
+                        seen.add(g["id"])
+                        games.append(g)
+        elif kind == 2:
+            games = held.get("created")
+            if games is None:
+                games = itch.created_games(key)
+        else:
+            bought = held.get("purchased")
+            games = held.get("games")
+            if bought is None:
+                return self._entries(held, games, mode, query)
+            if games is None:
+                games = itch.owned_games(key)
+            else:
+                games = [g for g in games if isinstance(g, dict)
+                         and str(g.get("id") or "") in bought]
+        return self._entries(held, games, mode, query)
+
+    def _entries(self, held, games, mode, query):
+        """`games` (None: the whole library) as the entries a question of
+        `mode` lists: see listing()."""
+        out = self._matching(held, games, query if mode == "search" else "")
+        if mode == "random":
+            random.shuffle(out)
+        elif mode != "search":
+            out = ([g for g in out if g["download"]]
+                   + [g for g in out if not g["download"]])
+        return out
+
+    def search(self, query):
+        """The games of the whole library whose title or author holds
+        `query`, whatever the case: the tab's own rule, in the library's
+        order. This is what a Search of every source lists."""
+        held = self._app.library()
+        if not held:
+            return []                   # disconnected since it was asked
+        return self._matching(held, None, query)
+
+    def _matching(self, held, games, query):
+        if games is None:
+            games = held.get("games")
         if games is None:
             games = itch.library_games(held["key"],
                                        held.get("collections") or [])
@@ -2123,7 +2203,8 @@ class _Result:
         self.mode = mode
         self.query = query
         self.src = src             # "" = every source, else the one asked
-        self.kind = kind           # ZXART_KINDS: 0 unless zxArt alone asked
+        self.kind = kind           # SOURCE_KINDS: 0 unless zxArt or itch.io
+        #                            was asked alone
         self.key = (mode, query.lower()) + ((kind,) if kind else ())
         self.created = now
         self.last_used = now
@@ -2398,11 +2479,17 @@ class BrowseService:
         try:
             if result.kind:
                 # Another of the source's lists (zxArt's By letter, its
-                # Pictures): its listing(kind, mode, q) answers it.
+                # Pictures; itch.io's collections, its projects): its
+                # listing(kind, mode, q) answers it.
                 listing = getattr(source, "listing", None)
                 if listing is None:
                     raise RuntimeError("this source has one list only")
                 raw = listing(result.kind, mode, query)
+            elif result.src == name and hasattr(source, "alone"):
+                # Asked alone, it has a list of its own to open on
+                # (itch.io's purchases), which is not what it gives a
+                # question put to every source.
+                raw = source.alone(mode, query)
             elif hasattr(source, mode):
                 fn = getattr(source, mode)
                 raw = fn(query) if mode == "search" else fn()
@@ -2501,8 +2588,9 @@ class BrowseService:
             kind = -1
         if not 0 <= kind < len(ZXART_KINDS):
             raise BrowseError(400, "bad k (want 0, 1 or 2)")
-        if src != "zxart":
-            kind = 0                    # zxArt's alone: ignored elsewhere
+        if src not in SOURCE_KINDS:
+            kind = 0                    # zxArt's and itch.io's alone:
+            #                             ignored elsewhere
         if t is None or mode:
             if mode not in MODES:
                 raise BrowseError(400, f"bad mode '{mode}' (want latest, "
@@ -2780,9 +2868,10 @@ class BrowseService:
                 "picture": e["has_picture"],
                 "download": offers[k],
             } for k, e in enumerate(rows)]}
-        if out["src"] == "zxart":
-            # Which of zxArt's three lists this is, as a word (9.7.85).
-            out["kind"] = ZXART_KINDS[snap.get("kind") or 0]
+        if out["src"] in SOURCE_KINDS:
+            # Which of zxArt's three lists this is, as a word (9.7.85), or
+            # of itch.io's (9.7.94).
+            out["kind"] = SOURCE_KINDS[out["src"]][snap.get("kind") or 0]
         return out
 
     def page_bytes(self, snap, page=1, n=MAX_PAGE_ENTRIES):
@@ -2807,11 +2896,14 @@ class BrowseService:
         # Byte 15 (9.7.85): which of zxArt's lists the result is (k=: 0 its
         # productions, 1 By letter, 2 Pictures), on every page of it. It
         # was always 0: a Next that asked for a kind reads it back, and
-        # refuses the list of a bridge too old to know k=.
+        # refuses the list of a bridge too old to know k=. Since 9.7.94 it
+        # is itch.io's list too (0 the purchases, 1 the collections, 2 the
+        # projects), the same way.
         alone = snap.get("src") or ""
         out += bytes((bits("pending"), RECORD_LEN,
                       SOURCE_CODES[alone] + 1 if alone in SOURCE_CODES else 0,
-                      (snap.get("kind") or 0) if alone == "zxart" else 0))
+                      (snap.get("kind") or 0) if alone in SOURCE_KINDS
+                      else 0))
         for e, offered in zip(rows, self._offers(rows)):
             flags = ((FLAG_PICTURE if e["has_picture"] else 0)
                      | (FLAG_DOWNLOAD if offered else 0)

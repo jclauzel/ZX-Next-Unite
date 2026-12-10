@@ -42,6 +42,7 @@ from zxnu_nextpic import RESERVED, decode_sheet                    # noqa: E402
 P_MAIN, P_NOSVC, P_TOKEN, P_SLOW, P_LIMIT, P_VERBOSE, P_PAD, P_SRC = range(18200, 18208)
 P_PROPS, P_UPDATE, P_UPDATE_TOKEN, P_UPDATE_NOSVC, P_KIND = range(18208, 18213)
 P_FEEDBACK = 18213
+P_KINDS = 18214
 VERSION = zxnu_config.ZX_NEXT_UNITE_VERSION
 LEVEL = [round(v * 255 / 7) for v in range(8)]
 
@@ -2584,9 +2585,11 @@ class FakeItchApp:
     has not loaded yet, `owned` the ids the account has a download for.
     `asked` counts the times the library was read."""
 
-    def __init__(self, games, owned=(), on=True, collections=()):
+    def __init__(self, games, owned=(), on=True, collections=(), purchased=None, created=None):
         self.games, self.owned, self.on = games, set(owned), on
         self.collections, self.asked = list(collections), 0
+        # The three lists apart (9.7.94): None is an app that does not say.
+        self.purchased, self.created = purchased, created
 
     def key(self):
         return "the-key" if self.on else ""
@@ -2596,9 +2599,14 @@ class FakeItchApp:
         if not self.on:
             return None
         games = self.games
-        return {"key": "the-key", "owned": set(self.owned),
+        held = {"key": "the-key", "owned": set(self.owned),
                 "games": None if games is None else [dict(g) if isinstance(g, dict) else g for g in games],
                 "collections": [dict(c) for c in self.collections]}
+        if self.purchased is not None:
+            held["purchased"] = set(self.purchased)
+        if self.created is not None:
+            held["created"] = [dict(g) for g in self.created]
+        return held
 
 
 def itch_details(entry):
@@ -5296,6 +5304,85 @@ def phase_src():
         bridge.stop()
 
 
+def phase_itchio_kinds():
+    print("=== itch.io alone: its three lists (k=), the purchases first ===")
+    games = itchio_games()                  # 1001 .. 1005
+    # Bought: 1002 and 1005. Made: 1003. In collections: 1004 (in both) and 1005.
+    app = FakeItchApp(games, owned=("1002", "1003", "1005"), purchased=("1002", "1005"),
+                      created=[games[2]], collections=[{"id": "7"}, {"id": "8"}, {"title": "no id"}])
+    service, _src = itch_service(app)
+    asked = []
+
+    def collection_games(key, cid, **_kw):
+        asked.append((key, cid))
+        return [dict(games[3])] + ([dict(games[4])] if cid == "8" else [])
+
+    saved = (zxnu_itchio.collection_games, zxnu_itchio.owned_games, zxnu_itchio.created_games)
+    zxnu_itchio.collection_games = collection_games
+    bridge = start(P_KINDS, service)
+
+    def titles(path):
+        st, body, _ = http(P_KINDS, path)
+        return st, body, [r[4:52].rstrip(b"\0") for r in records_of(body)] if st == 200 else []
+    try:
+        st, body, got = titles("/u/list?mode=latest&src=itchio")
+        check("no k: the purchases alone (2 of the library's 5), byte 14 is 4 and byte 15 is 0",
+              st == 200 and got == [b"ZX Next Transfer", b"Night Drive"] and body[14] == 4 and body[15] == 0,
+              (st, got, body[:16].hex()))
+        st, body, got = titles("/u/list?mode=latest&src=itchio&k=1")
+        check("k=1: the collections' games, one of two collections listed once, byte 15 is 1",
+              st == 200 and got == [b"Night Drive", b"Wanted"] and body[15] == 1, (st, got, body[:16].hex()))
+        check("each collection with an id was asked of itch.io once, with the account's key",
+              asked == [("the-key", "7"), ("the-key", "8")], asked)
+        check("a game in a collection that the account bought offers its download, the other does not",
+              [r[0] & 0x02 for r in records_of(body)] == [2, 0], [r[0] for r in records_of(body)])
+        st, body, got = titles("/u/list?mode=latest&src=itchio&k=2")
+        check("k=2: the projects, byte 15 is 2", st == 200 and got == [b"ZX Next Remote"] and body[15] == 2,
+              (st, got, body[:16].hex()))
+        j = json.loads(http(P_KINDS, "/u/list?mode=latest&src=itchio&k=1&json=1")[1])
+        check("JSON: the kind as a word", j.get("kind") == "collections" and j["src"] == "itchio", j.get("kind"))
+        j = json.loads(http(P_KINDS, "/u/list?mode=latest&src=itchio&json=1")[1])
+        check("JSON: 'purchases' with no k", j.get("kind") == "purchases", j.get("kind"))
+        st, body, got = titles("/u/list?mode=search&q=transfer&src=itchio")
+        check("Search with no k looks in the purchases alone", st == 200 and got == [b"ZX Next Transfer"], got)
+        st, body, got = titles("/u/list?mode=search&q=transfer&src=itchio&k=1")
+        check("Search with k=1 looks in the collections (an author's name counts)",
+              st == 200 and got == [b"Wanted"] and body[15] == 1, got)
+        st, body, got = titles("/u/list?mode=random&src=itchio&k=1")
+        check("Random with k=1: the same two", st == 200 and sorted(got) == [b"Night Drive", b"Wanted"], got)
+        st, body, got = titles("/u/list?mode=search&q=transfer")
+        check("a Search of every source still looks in the whole library",
+              st == 200 and b"ZX Next Transfer" in got and b"Wanted" in got and body[15] == 0, got)
+        st, body, _ = http(P_KINDS, "/u/list?mode=latest&src=itchio&k=3")
+        check("k=3 -> 400", st == 400 and b"bad k" in body, (st, body[:40]))
+        st, body, _ = http(P_KINDS, "/u/list?mode=latest&src=getit&k=1")
+        check("k with a source that has one list is ignored: byte 15 is 0", st == 200 and body[15] == 0,
+              (st, body[:16].hex()))
+
+        # The app connected, its library not loaded yet: the two lists are asked of itch.io.
+        app.games, app.created = None, None
+        zxnu_itchio.owned_games = lambda key, **_kw: [dict(games[1])]
+        zxnu_itchio.created_games = lambda key, **_kw: [dict(games[2]), dict(games[0])]
+        clock_gap = service.JOIN_WINDOW
+        service.JOIN_WINDOW = 0.0           # the same questions again, as new ones
+        st, body, got = titles("/u/list?mode=latest&src=itchio")
+        check("no library held: the purchases are asked of itch.io", st == 200 and got == [b"ZX Next Transfer"], got)
+        st, body, got = titles("/u/list?mode=latest&src=itchio&k=2")
+        check("no projects held: they are asked of itch.io",
+              st == 200 and sorted(got) == [b"CSpect", b"ZX Next Remote"], got)
+        service.JOIN_WINDOW = clock_gap
+
+        def failing(key, cid, **_kw):
+            raise OSError("itch.io is away")
+        zxnu_itchio.collection_games = failing
+        st, body, _ = http(P_KINDS, "/u/list?mode=random&src=itchio&k=1")
+        check("a collection that cannot be read is the source failing, not an empty list",
+              st == 200 and body[4] == 0 and body[7] == 1 << 3, (st, body[:16].hex()))
+    finally:
+        (zxnu_itchio.collection_games, zxnu_itchio.owned_games, zxnu_itchio.created_games) = saved
+        bridge.stop()
+
+
 def main():
     phase_folding()
     phase_hello_and_no_service()
@@ -5320,6 +5407,7 @@ def main():
     phase_token_guard()
     phase_pad()
     phase_src()
+    phase_itchio_kinds()
     phase_props()
     phase_feedback()
     phase_update()
