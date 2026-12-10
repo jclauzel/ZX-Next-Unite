@@ -751,7 +751,7 @@ curl "http://localhost/u/list?mode=search&q=santa&page=2" --output page2.bin
 | `t` | a result token from an earlier answer: read THAT result again |
 | `w` | the longest the request may wait for the sources, 0 to 6 seconds; left out, the limits under **Pending** |
 | `src` | since 9.7.82: ONE source alone for a new question, `getit`, `zxdb`, `zxart` or `itchio`. Left out (or `all`, `unite`): every source, as before. Ignored when `t` is given: a result keeps the sources it was started with |
-| `k` | since 9.7.85, with `src=zxart` only: which of zxArt's three lists, `0` (or left out) its productions, `1` By letter, `2` Pictures. See **zxArt's three lists** below |
+| `k` | since 9.7.85, with `src=zxart`: which of zxArt's three lists, `0` (or left out) its productions, `1` By letter, `2` Pictures. Since 9.7.94 with `src=itchio` too: `0` the purchases, `1` the collections, `2` the projects. Ignored with any other source. See **itch.io's three lists** and **zxArt's three lists** below |
 
 **One source alone (`src`, 9.7.82).** The Next's browser walks the sources
 with its **U** key: Unite! (every source), GetIt, ZXDB, zxArt, itch.io.
@@ -773,6 +773,26 @@ curl "http://localhost/u/list?mode=latest&src=itchio&json=1"
   (below), and the JSON form has `"src"`. A bridge older than 9.7.82
   ignores the parameter, answers with every source and leaves that byte 0:
   that is how a Next tells.
+
+**itch.io's three lists (`k`, 9.7.94).** The itch.io tab's Collection box
+has what the account bought, its collections and what it made. Julien: "when
+the user is on the itch.io tab I'd like that we can toggle between the
+purchases (by default), the collections and the projects like in the ZX Next
+Unite tab." ZX Next Remote 1.26.4 has zxArt's key for it, **T**, while
+itch.io is its one source, and sends the same parameter with `src=itchio`:
+
+| `k` | The list is |
+|---|---|
+| `0`, or left out | **the purchases**: the games the account holds a download key for. Until 9.7.94 `src=itchio` listed the whole library here - bought, made and collected together |
+| `1` | **the collections**: the games of every collection of the account, a game in two of them once. Asked of itch.io at each new question, one request a collection |
+| `2` | **the projects**: the games the account made, drafts included (their title ends with `[draft]`) |
+
+`mode=latest` is the list, the games whose download is offered first;
+`mode=random` the list shuffled; `mode=search&q=` the games of the list whose
+title or author holds the text. Byte 15 of the compact header says the kind
+back as it does for zxArt, and the JSON form says `"kind": "purchases"`,
+`"collections"` or `"projects"`. A Search of every source (no `src`) still
+looks in the whole library.
 
 **zxArt's three lists (`k`, 9.7.85).** The ZXArt.ee tab has three views of
 zxArt: Productions, By letter and Pictures. Julien: "add support for being
