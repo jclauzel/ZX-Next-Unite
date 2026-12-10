@@ -838,7 +838,12 @@ numbers. The bridge holds the 8 most recently used results and forgets one
 file of it is being sent (`/u/file`, 9.7.92: until then it was marked
 only when a request began, so a file that took the Next more than ten
 minutes, 5.4 MB at its 9 KB a second, ended the download at the next
-file); a `t` it no longer knows answers
+file). A result one of whose entries has its files ready (`/u/files`) is
+kept longer (9.7.93): three times what all those files take at 9 KB a
+second, when that is more than the 600 seconds - two and a half hours for
+27.5 MB - counted, as ever, from its last use, so that a Next busy checking
+a large file, or waiting before a retry, still finds it. A `t` the bridge
+no longer knows answers
 `410 ERR result expired`, and the caller starts again without `t`. Without
 `t`, a `latest` or a `search` for the same words (whatever their case) made
 less than 60 seconds ago is joined rather than asked again, unless one of

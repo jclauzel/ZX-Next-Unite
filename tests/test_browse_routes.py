@@ -2381,6 +2381,29 @@ def phase_files_failures():
         check("and is forgotten ten minutes after that, as before", False)
     except BrowseError as ex:
         check("and is forgotten ten minutes after that, as before", ex.http_status == 410, ex)
+    # A result with a download lives three times the download's time on
+    # the wire past its last use, when that is more than RESULT_TTL
+    # (9.7.93): 27 MB are 3000 s at 9000 bytes a second, so 9000 s.
+    t = service.query("latest")["t"]
+    check("a small download leaves the ten minutes as they were",
+          service.files(t, 0)["state"] == "ready" and service._results[t].patience < 1,
+          service._results[t].patience)
+    clock.t += 61                      # past the join: the next one is new
+    service.DOWNLOAD_PATIENCE = 3.0 * 27_000_000 / 14     # this entry's 14 bytes count as 27 MB
+    big = service.query("latest")["t"]
+    check("a 27 MB download: 9000 s of patience",
+          big != t and service.files(big, 0)["state"] == "ready"
+          and round(service._results[big].patience) == 9000, service._results[big].patience)
+    clock.t += 8999
+    check("8999 s after its last use the result is still held",
+          service.files(big, 0, hold=0)["state"] == "ready")
+    clock.t += 9001
+    try:
+        service.files(big, 0)
+        check("and 9001 s after it is forgotten: 410", False)
+    except BrowseError as ex:
+        check("and 9001 s after it is forgotten: 410", ex.http_status == 410, ex)
+    del service.DOWNLOAD_PATIENCE
     t = service.query("latest")["t"]
     service.files(t, 0)
     here = service._results[t].downloads[0].files[0][0]
