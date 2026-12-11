@@ -44,6 +44,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 import zxnu_api
 import zxnu_itchio
 from zxnu_config import *                                   # noqa: F401,F403
+from zxnu_docker import DockerError, ZxnuDocker
 from zxnu_http_bridge import BridgeReply, flask_available
 from zxnu_i18n import ui_tr_now
 from zxnu_nextzxos_image import (NEXTZXOS_CACHE_DIRNAME, create_nextzxos_image_task,
@@ -178,6 +179,7 @@ def build_mcp_ops(host, *, configuration_dictionary, save_configuration_file,
             self._cmd_lock = threading.Lock()
             self._img_lock = threading.Lock()
             self._catalog_lock = threading.Lock()   # one catalogue query at a time
+            self._docker = ZxnuDocker()
 
         # ---- app ---------------------------------------------------
         def version(self):
@@ -745,22 +747,56 @@ def build_mcp_ops(host, *, configuration_dictionary, save_configuration_file,
             (zxArt's three lists: 0 productions, 1 By letter, 2 Pictures).
             On the caller's thread, as the bridge calls it on its own: the
             service asks no Qt."""
-            svc = getattr(host, "_browse_service", None)
-            if svc is None:
-                raise McpToolError(
-                    "the catalogue service is built when the HTTP bridge "
-                    "first starts: call nextsync_http_bridge_start")
-            try:
+            def ask(svc):
                 if source:
                     snap = svc.query(mode, query, t=t or None, src=source,
                                      kind=kind)
                 else:
                     snap = svc.query(mode, query, t=t or None)
                 return svc.page_json(snap, page, 12)
+            return self._ask_browse(ask)
+
+        @staticmethod
+        def _ask_browse(ask):
+            """What ask(the catalogue service) returns, or why it cannot."""
+            svc = getattr(host, "_browse_service", None)
+            if svc is None:
+                raise McpToolError(
+                    "the catalogue service is built when the HTTP bridge "
+                    "first starts: call nextsync_http_bridge_start")
+            try:
+                return ask(svc)
             except McpToolError:
                 raise
             except Exception as ex:                        # noqa: BLE001
                 raise McpToolError(str(ex) or type(ex).__name__) from ex
+
+        def browser_item(self, t, i):
+            """Entry `i` of the result `t` as a Next's detail view has it:
+            the route /u/item's answer with p=1, x=1 and &json=1."""
+            return self._ask_browse(lambda svc: svc.item_json(
+                svc.item(t, i, props=True, web=True)))
+
+        def browser_files(self, t, i, first):
+            """The manifest of that entry's download, which the first call
+            starts: the route /u/files's answer with &json=1."""
+            def ask(svc):
+                got = svc.files(t, i, first)
+                for line in got["news"]:       # once, as the bridge logs it
+                    _log(f"MCP: nextsync_browser_files: {line}")
+                return svc.files_json(got)
+            return self._ask_browse(ask)
+
+        def browser_update(self, flavor, version):
+            """Whether a newer build of that ZX Next Remote can be had: the
+            route /u/update's answer with &json=1, and why not."""
+            def ask(svc):
+                got = svc.update(flavor, version)
+                out = svc.update_json(got)
+                if not got["update"]:
+                    out["why"] = got.get("why") or "up to date"
+                return out
+            return self._ask_browse(ask)
 
         def browser_feedback(self, t, i):
             """What people wrote about entry `i` of the result `t` (GetIt's
@@ -768,20 +804,47 @@ def build_mcp_ops(host, *, configuration_dictionary, save_configuration_file,
             the one its /u/feedback route gives with &json=1, plus `text`,
             every line a Next prints. On the caller's thread, like
             browser_list."""
-            svc = getattr(host, "_browse_service", None)
-            if svc is None:
-                raise McpToolError(
-                    "the catalogue service is built when the HTTP bridge "
-                    "first starts: call nextsync_http_bridge_start")
-            try:
+            def ask(svc):
                 out = svc.feedback_json(svc.feedback(t, i))
                 # The wait for the source, if any, is behind: hold=0.
                 out["text"] = svc.feedback_text(t, i, hold=0)
                 return out
-            except McpToolError:
-                raise
-            except Exception as ex:                        # noqa: BLE001
-                raise McpToolError(str(ex) or type(ex).__name__) from ex
+            return self._ask_browse(ask)
+
+        # ---- the app in Docker (zxnu_docker): no Qt, the caller's thread
+        @staticmethod
+        def _ask_docker(ask, *args):
+            try:
+                return ask(*args)
+            except DockerError as ex:
+                raise McpToolError(str(ex)) from ex
+
+        def docker_status(self):
+            return self._docker.status()
+
+        def docker_build(self, wait):
+            _log("MCP: building the Docker image")
+            return self._ask_docker(self._docker.build, wait)
+
+        def docker_start(self, name, servers, bridge_port, nextsync_port,
+                         bearer_token, itchio, keep_running, auto_update):
+            key = self._itch_key() if itchio else ""
+            if itchio and not key:
+                raise McpToolError("no itch.io API key is saved in the app "
+                                   "(the itch.io tab)")
+            out = self._ask_docker(
+                self._docker.start, name, servers, bridge_port, nextsync_port,
+                bearer_token, key, keep_running, auto_update)
+            _log(f"MCP: the Docker container {name} is started")
+            return out
+
+        def docker_stop(self, name, remove):
+            out = self._ask_docker(self._docker.stop, name, remove)
+            _log(f"MCP: the Docker container {name} is stopped")
+            return out
+
+        def docker_logs(self, name, lines):
+            return self._ask_docker(self._docker.logs, name, lines)
 
         def set_sync_root(self, path):
             def on_ui():

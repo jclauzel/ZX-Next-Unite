@@ -1,0 +1,19 @@
+# The Docker build (docker/Dockerfile) sees ONLY what is listed here. An
+# allow-list on purpose: a checkout holds hdfg.cfg (which can carry an itch.io
+# API key), logs, downloads/ and a virtual environment, none of which may end
+# up in a public image.
+*
+!*.py
+!*.png
+!REQUIREMENTS.txt
+!LICENSE
+!THIRD-PARTY-NOTICES.md
+!docker
+!nextsync
+nextsync/*
+!nextsync/LICENSE
+!nextsync/sync
+nextsync/sync/*
+!nextsync/sync/server
+**/syncpoint.dat
+**/__pycache__

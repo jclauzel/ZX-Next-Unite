@@ -7,3 +7,7 @@ samples/sample-*.txt -text
 # The CSpect UARTRS232 plugin as built: tests/test_cspect_esp_plugin.py
 # compares it byte for byte with the copy the app carries.
 extra/UARTRS232/UARTRS232.dll binary
+# Run by Linux inside the Docker image: a CRLF checkout on Windows would break
+# them ("bad interpreter").
+docker/entrypoint.sh text eol=lf
+docker/bin/* text eol=lf

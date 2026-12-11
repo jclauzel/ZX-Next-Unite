@@ -19,6 +19,7 @@ getter hook). See CLAUDE.md and the memory ``strangler-extraction-pattern``.
 """
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import subprocess
@@ -248,6 +249,7 @@ def build_itchio_pane(
         _itchio_v.addWidget(host.itchio_status_label)
 
         def _itchio_set_status(msg):
+            logging.info("itch.io tab: %s", msg)
             try:
                 host.itchio_status_label.setText(str(msg))
             except Exception:

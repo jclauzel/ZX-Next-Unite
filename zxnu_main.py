@@ -2215,6 +2215,7 @@ class MainWindow(QMainWindow):
             get_int_value=get_int_value,
             _zxnu_set_crash_log_enabled=_zxnu_set_crash_log_enabled,
             _zxnu_start_re_listener=lambda: _ZXNU_START_RE_LISTENER,
+            _settings_by_switch=_ZXNU_SETTINGS_BY_SWITCH,
             _wid_inner=lambda: wid_inner,
             get_pyhdfmgooey_currenttab_config=lambda *a, **k: get_pyhdfmgooey_currenttab_config(*a, **k),
             add_main_log_window=lambda *a, **k: add_main_log_window(*a, **k),
@@ -5340,6 +5341,112 @@ def _zxnu_parse_start_re_listener_arg():
 _zxnu_parse_start_re_listener_arg()
 
 
+# ── optional -headless switch, and the settings given as switches ───────────
+# `python zx-next-unite.py -headless -allservers` runs the app with no window:
+# the same app, built as ever and never shown, for a machine with no screen
+# (the Docker image runs this). With a window or without:
+#   -nserver     start the Remote Explorer's NextSync listener
+#   -httpserver  start the NextSync HTTP bridge
+#   -mcpserver   start the MCP server
+#   -allservers  start all three
+#   -httpserverbearertoken <token>  the HTTP bridge requires this bearer
+#                token; without it, one that -httpserver starts requires none
+#   -itchioapikey <key>             connect to itch.io with this API key
+# They override hdfg.cfg for this run and are never saved in it. One server
+# switch decides for all three: the servers it does not name do not start,
+# whatever hdfg.cfg says.
+_ZXNU_HEADLESS = False
+_ZXNU_SETTINGS_BY_SWITCH = {}          # SETTING_* -> its value for this run
+
+
+def _zxnu_parse_headless_args():
+    global _ZXNU_HEADLESS, _ZXNU_START_RE_LISTENER
+    servers = {"-nserver": SETTING_NEXTSYNC_RE_AUTOSTART,
+               "-httpserver": SETTING_NEXTSYNC_HTTP_BRIDGE,
+               "-mcpserver": SETTING_MCP_SERVER}
+    values = {"-httpserverbearertoken": SETTING_NEXTSYNC_HTTP_TOKEN,
+              "-itchioapikey": SETTING_ITCHIO_API_KEY}
+    given = set()
+    # Strip our flags so QApplication doesn't try to interpret them.
+    rest, args = [sys.argv[0]], list(sys.argv[1:])
+    while args:
+        arg = args.pop(0)
+        name, equals, value = arg.partition("=")
+        name = name[1:] if name.startswith("--") else name
+        if name in values:
+            if not equals:
+                value = args.pop(0) if args and not args[0].startswith("-") else ""
+            # Given with nothing after it: not the open bridge (an unset
+            # variable, say) that leaving the switch out asks for.
+            if not value.strip():
+                sys.exit(f"{name} needs a value")
+            _ZXNU_SETTINGS_BY_SWITCH[values[name]] = value.strip()
+        elif arg == "-headless" or arg == "--headless":
+            _ZXNU_HEADLESS = True
+        elif name in servers and not equals:
+            given.add(name)
+        elif name == "-allservers" and not equals:
+            given.update(servers)
+        else:
+            rest.append(arg)
+    sys.argv[:] = rest
+    if given:
+        for name, setting in servers.items():
+            _ZXNU_SETTINGS_BY_SWITCH[setting] = "true" if name in given else "false"
+        _ZXNU_START_RE_LISTENER = _ZXNU_START_RE_LISTENER or "-nserver" in given
+    # A bridge started from the command line asks for a token when the command
+    # line gives one, and only then.
+    token = SETTING_NEXTSYNC_HTTP_TOKEN in _ZXNU_SETTINGS_BY_SWITCH
+    if token or "-httpserver" in given:
+        _ZXNU_SETTINGS_BY_SWITCH[SETTING_NEXTSYNC_HTTP_TOKEN_ENABLED] = (
+            "true" if token else "false")
+    if _ZXNU_HEADLESS:
+        # Needs no display, and nothing (a toast is a window of its own) can
+        # come up on a screen that has one.
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        os.environ["SDL_VIDEODRIVER"] = "dummy"
+        os.environ["SDL_AUDIODRIVER"] = "dummy"
+
+
+_zxnu_parse_headless_args()
+
+
+def _zxnu_go_headless(app, window):
+    """What an app nobody looks at needs, in place of window.show()."""
+    # A toast closing is not the last window closing.
+    app.setQuitOnLastWindowClosed(False)
+
+    # A question nobody sees would wait for ever. It is logged, and answered
+    # by what is not "yes": a box's clicked button is then none.
+    def answer(button, text_of):
+        def fn(*args, **_kwargs):
+            logging.warning("headless: answered No to: %s",
+                            " ".join(text_of(args).split()))
+            return button
+        return fn
+    QMessageBox.exec = answer(QMessageBox.StandardButton.No,
+                              lambda args: args[0].text())
+    for name in ("question", "warning", "critical", "information"):
+        setattr(QMessageBox, name, staticmethod(answer(
+            QMessageBox.StandardButton.No,
+            lambda args: str(args[2]) if len(args) > 2 else "")))
+
+    # The app's two consoles, on the terminal (and in the log file). Bounded:
+    # a server runs for months, and each request of the bridge is a line.
+    def mirror(console):
+        def on_rows(_parent, first, last):
+            for row in range(last, first - 1, -1):      # newest on top
+                logging.info("%s", console.item(row).text())
+            QTimer.singleShot(0, trim)
+
+        def trim():
+            while console.count() > 1000:
+                console.takeItem(console.count() - 1)
+        console.model().rowsInserted.connect(on_rows)
+    mirror(window.nextsync_log)
+    mirror(window.listWidgetLog)
+
+
 def _zxnu_claim_taskbar_identity():
     """Give a SOURCE run its own Windows taskbar button.
 
@@ -5487,7 +5594,9 @@ _QT_SUPPRESS_MSGS = ("Point size <= 0", "libpng warning:", "AtSpiAdaptor",
                      # "QBasicTimer::start: Timers cannot be started from another
                      # thread" (and the "QObject::startTimer:" variant) - noise
                      # from Qt objects whose timers are poked off the GUI thread.
-                     "Timers cannot be started from another thread")
+                     "Timers cannot be started from another thread",
+                     # -headless: a toast coming up with no screen.
+                     "This plugin does not support raise()")
 def _qt_message_handler(msg_type, context, message):
     if any(s in message for s in _QT_SUPPRESS_MSGS):
         return
@@ -5517,7 +5626,11 @@ app.setFont(_app_font)
 
 window = MainWindow()
 _zxnu_set_window_class_icon(window)
-window.show()
+if _ZXNU_HEADLESS:
+    _zxnu_go_headless(app, window)
+else:
+    window.show()
+window._start_what_the_switches_ask()
 
 # On exit — window "X", Ctrl-C, or any other app.quit() — wind both NextSync
 # servers down softly so no half-written file is left on the Next:
@@ -5614,6 +5727,9 @@ def _handle_sigint(*_args):
         pass
 
 signal.signal(signal.SIGINT, _handle_sigint)
+if _ZXNU_HEADLESS:
+    # How a service manager or "docker stop" ends what has no window.
+    signal.signal(signal.SIGTERM, _handle_sigint)
 
 _sigint_timer = QTimer()
 _sigint_timer.setInterval(200)   # check every 200 ms

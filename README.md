@@ -237,6 +237,16 @@ server) in its own isolated environment — one line, no repo checkout. Drop
 `[full]` to skip the optional extras (retro pygame views, itch.io tab,
 Recycle-Bin deletes, HTTP bridge).
 
+**Via Docker (any platform), for the NextSync HTTP bridge:**
+
+    docker run -d --name zxnu -p 80:80 -p 2048:2048 -v zxnu-data:/data jclauzel/zx-next-unite
+
+runs the app's servers with no window: the HTTP bridge (the proxy behind ZX
+Next Remote's *Unite!* browser and the `.http` command), the NextSync listener
+and the MCP server. Each time it starts it updates itself to the latest
+release (`-noautoupdate` at the end of the line opts out). The switches, a
+token, the app itself in your browser: [docker/](docker/README.md).
+
 **From source (any platform):**
 
     git clone https://github.com/jclauzel/ZX-Next-Unite
@@ -250,6 +260,15 @@ Use `python3` on Linux/macOS. Only **PySide6** is required; `pygame-ce`,
 `itch-dl` and `flask` are optional (`flask` powers the NextSync HTTP bridge —
 the web server that lets a Next drive another Next's SD card via the `.http`
 dot command; without it the Settings toggle is simply greyed out).
+
+**With no window (any install):**
+
+    python zx-next-unite.py -headless -allservers
+
+or any of `-httpserver`, `-nserver` (the NextSync listener) and `-mcpserver`
+in place of `-allservers`. `-httpserverbearertoken <token>` makes the HTTP
+bridge require a token, `-itchioapikey <key>` connects to itch.io. They
+override the saved settings for that run, and are not saved.
 
 ## Documentation
 

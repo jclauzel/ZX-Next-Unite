@@ -43,6 +43,7 @@ def build_config_io(
     get_int_value,
     _zxnu_set_crash_log_enabled,
     _zxnu_start_re_listener,
+    _settings_by_switch,
     _wid_inner,
     get_pyhdfmgooey_currenttab_config,
     add_main_log_window,
@@ -51,6 +52,34 @@ def build_config_io(
     _nextsync_update_set_syncroot_button,
 ):
     """Define load/save_configuration_file and expose them on the host."""
+    # What hdfg.cfg holds under the settings the command line overrides.
+    _saved_under_switch = {}
+
+    def _apply_settings_by_switch():
+        """The settings given on the command line win over hdfg.cfg, for
+        this run: save_configuration_file writes back what it held."""
+        for key, value in _settings_by_switch.items():
+            _saved_under_switch[key] = configuration_dictionary.get(key, "")
+            configuration_dictionary[key] = value
+
+    def _start_what_the_switches_ask():
+        """The starts load_configuration_file makes for the saved settings,
+        for those given on the command line: on a first run, with no
+        hdfg.cfg, it makes none. A server already running is left alone."""
+        def on(key):
+            return _settings_by_switch.get(key) == "true"
+        if on(SETTING_NEXTSYNC_HTTP_BRIDGE):
+            QTimer.singleShot(0, host._nextsync_http_bridge_start)
+        if on(SETTING_MCP_SERVER):
+            QTimer.singleShot(0, host._mcp_server_start)
+        connect = getattr(host, "_itchio_load_collections", None)
+        if SETTING_ITCHIO_API_KEY in _settings_by_switch and connect is not None:
+            host.itchio_key_input.setText(_settings_by_switch[SETTING_ITCHIO_API_KEY])
+            if not getattr(host, "_itchio_autoconnected", False):
+                host._itchio_autoconnected = True
+                QTimer.singleShot(0, connect)
+    host._start_what_the_switches_ask = _start_what_the_switches_ask
+
     def _restore_selected_tab():
         """Select the main tab the app was left on last session.
 
@@ -297,6 +326,7 @@ def build_config_io(
                     continue
                 config_setting_name, config_setting_value = line.strip().split('=', 1)
                 configuration_dictionary[config_setting_name] = config_setting_value
+            _apply_settings_by_switch()
 
 
             #  Now set the settings back to the application SETTING_SCREENSIZE and others
@@ -1475,6 +1505,8 @@ def build_config_io(
         # alone (_fill_default_nextsync_root only fills an empty setting).
         if not config_loaded_with_success:
             try:
+                if not _saved_under_switch:
+                    _apply_settings_by_switch()
                 if _fill_default_nextsync_root():
                     _restore_nextsync_root_ui()
                 # A first run has no saved choice, which means the Legacy
@@ -1516,7 +1548,10 @@ def build_config_io(
             # cfg, losing the favorites and every setting after them.
             with open(ZX_NEXT_UNITE_CONFIG_FILE_NAME, "w", encoding="utf-8") as config_file:
                 for cs in CONFIG_FILE_SETTINGS:
-                    config_array.append(cs + "=" + str(configuration_dictionary[cs]) + '\n')
+                    value = configuration_dictionary[cs]
+                    if cs in _saved_under_switch and value == _settings_by_switch[cs]:
+                        value = _saved_under_switch[cs]
+                    config_array.append(cs + "=" + str(value) + '\n')
 
                 config_file.writelines(config_array)
 

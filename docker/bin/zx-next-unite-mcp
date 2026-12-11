@@ -1,0 +1,3 @@
+#!/bin/sh
+# The MCP stdio shim, for "docker exec -i <container> zx-next-unite-mcp".
+exec python "${ZXNU_APP:-/opt/zx-next-unite}/zxnu_mcp.py" "$@"
