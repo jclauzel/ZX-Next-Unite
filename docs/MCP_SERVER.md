@@ -73,7 +73,8 @@ with the tool names.
 | Emulators | `emulator_list`, `emulator_start` (MAME / CSpect on the loaded image, optionally starting a program file; CSpect optionally with its own MCP server), `emulator_processes`, `emulator_stop` |
 | RS232 ESP emulation | `esp_emulation_status`, `esp_emulation_start` (optionally on another port), `esp_emulation_stop` |
 | NextSync servers | `nextsync_status`, `nextsync_listener_start` / `_stop` (the Remote Explorer's `-listen` server), `nextsync_set_sync_root` (the Remote Explorer's left pane goes there and the sync root follows; since 9.7.85 a drive root, the home folder or a folder above it, a system folder or one that cannot be written to is refused with the reason), `nextsync_classic_start` / `_stop` (Jari Komppa's one-shot or continuous sync), `nextsync_http_bridge_start` / `_stop` |
-| The Unite! browser on a Next *(9.7.83)* | `nextsync_browser_info` (is this PC ready for it, what the Next must be set to, the routes, how the bearer token is asked for), `nextsync_browser_list` (the page of twelve a Next would be shown: Latest, Random or a search, every source or one; since 9.7.85 `kind` picks zxArt's productions, its By letter list or its pictures), and since 9.7.86 `nextsync_browser_feedback` (what people wrote about one entry of that page: GetIt's reviews, zxArt's comments, the newest first) |
+| The Unite! browser on a Next *(9.7.83)* | `nextsync_browser_info` (is this PC ready for it, what the Next must be set to, the routes, how the bearer token is asked for), `nextsync_browser_list` (the page of twelve a Next would be shown: Latest, Random or a search, every source or one; since 9.7.85 `kind` picks zxArt's productions, its By letter list or its pictures, or itch.io's purchases, collections or projects), `nextsync_browser_item` (one entry of that page in detail), `nextsync_browser_files` (download it to this PC and list its files), `nextsync_browser_update` (is there a newer ZX Next Remote?), and since 9.7.86 `nextsync_browser_feedback` (what people wrote about one entry of that page: GetIt's reviews, zxArt's comments, the newest first) |
+| The app in Docker | `docker_status` (is Docker here, the app's images and containers), `docker_build_image` (build the image from this PC's source checkout), `docker_start` (a container with the HTTP bridge, the NextSync listener and the MCP server, or some of them), `docker_stop`, `docker_logs` |
 | Online catalogues *(9.7.58)* | `catalog_sources`, `catalog_search`, `catalog_latest`, `catalog_random` (GetIt, ZXDB, zxArt, your itch.io library, or `unite` = the Unite! global search), `catalog_detail`, `catalog_download`, `catalog_send_to_image`, `catalog_send_to_next` (download, unpack, then the same verified put as `image_put` / `next_put`) |
 | The seated Nexts | `next_sessions`, `next_select`, `next_version`, `next_drives`, `next_free`, `next_ls`, `next_get`, `next_put` (verified by the CRC-32 the Next computes, or a read-back on an older listener), `next_mkdir`, `next_rmdir`, `next_rm`, `next_rmtree`, `next_rename`, `next_copy`, `next_size`, `next_crc`, `next_exit`, **`next_deploy`** |
 
@@ -98,8 +99,15 @@ routes answer, and under `token_ask` which machine is asking for the token
 right now and which were answered lately. Since 9.7.85 the route list of
 `nextsync_browser_info` also names `/u/item`'s `p=1` (an entry's property
 lines: Author, File, Downloads, Rating...) and `/u/update` (a ZX Next Remote
-asking this PC for a newer build of itself); neither is a tool, the Next
-asks them, and the question "update now?" is asked on the Next. Since 9.7.86
+asking this PC for a newer build of itself). `nextsync_browser_item`
+(`t`, `i`), `nextsync_browser_files` (`t`, `i`, `first`) and
+`nextsync_browser_update` (`flavor`, `version`) return what `/u/item` (with
+`&p=1&x=1`), `/u/files` and `/u/update` answer with `&json=1`: the files are
+downloaded to this PC, and the question "update now?" is still asked on the
+Next, of its user. Every route of the bridge is then within an agent's reach,
+but `/asktoken` (below), on purpose, and `/sum`, `/u/sheet`, `/u/pic` and
+`/u/file`: a checksum `next_crc` gives better, pictures made for the Next's
+screen, and the bytes of a file that is on this PC already. Since 9.7.86
 `nextsync_browser_feedback` (`t`, `i`: an entry of a
 `nextsync_browser_list` result) returns what the Next's Feedback screen
 shows of it - the answer of `GET /u/feedback` with `&json=1`, from the same
@@ -112,6 +120,19 @@ still being asked: ask again. The source is asked one read-only request,
 once for a result. The token is asked by a Next from
 its Settings → Token → **a** (1.20.0) and given by the **person at the PC**,
 on screen: no tool answers that question, and no tool returns the token.
+
+**The app in Docker.** `docker_build_image` builds the app's own image
+(`docker/README.md`: the app with no window, above all for its HTTP bridge as
+a proxy for a Next) and `docker_start` starts a container of it, with the same
+choices as the `docker run` line: which servers, which ports, the bridge's
+bearer token, your itch.io library (the key saved in the app is handed to the
+container; no tool shows it), and whether the app in it updates itself from
+GitHub each time it starts (`auto_update`, on unless it is false). Its answer says whether the bridge is reached
+from this PC. The image is built from source code, so this needs a git
+checkout of the app, and Docker. The tools stop and read only the containers
+made from that image, delete none of their data, and neither fetch nor publish
+an image. **The container's ports are open to your network, and its bridge
+asks for a token only when one is given.**
 
 A refused operation (no image loaded, no Next seated, hdfmonkey said no, the
 bytes on the Next differ) comes back as an `isError` result carrying the
@@ -186,7 +207,7 @@ the port in the command differs from the one in Settings — re-copy the command
 ### 3. Open a fresh Claude Code session in this folder
 
 Claude Code discovers a server's tools when a session **starts** (in a session
-that is already open, `/mcp` reconnects). The 60 tools appear as
+that is already open, `/mcp` reconnects). The 68 tools appear as
 `mcp__zx-next-unite__<name>`, and Claude picks them from plain requests — you
 never type a tool name unless you want to.
 

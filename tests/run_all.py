@@ -143,6 +143,10 @@ SUITES = [
     ("test_image_filter_selection.py", 120, None),
     ("test_remote_explorer_widget.py", 180, None),
     ("test_http_bridge.py",     240, "flask"),
+    # The MCP server's docker_* tools, over a stand-in for docker.
+    ("test_docker.py",          120, None),
+    # `-headless` and the server switches: the real app, with no window.
+    ("test_headless.py",        240, "flask"),
     # The bridge's catalogue routes (/u/hello, /u/list, /u/sheet) and
     # zxnu_browse, the service behind them: fake sources, no network.
     ("test_browse_routes.py",   180, "flask"),

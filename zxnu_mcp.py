@@ -843,6 +843,11 @@ def stdio_main(argv=None, stdin=None, stdout=None, environ=None):
 #       question; kind (9.7.85) is the route's k= for source "zxart": 0 its
 #       productions, 1 By letter, 2 Pictures (0 with any other source);
 #       raises McpToolError (no service yet, a refused question)
+#   browser_item(t, i) -> dict, browser_files(t, i, first) -> dict,
+#   browser_update(flavor, version) -> dict
+#       what the bridge's /u/item (&p=1&x=1), /u/files and /u/update answer
+#       with &json=1, from the same catalogue service; browser_files starts
+#       the entry's download on this PC; browser_update adds "why" to a no
 #   browser_feedback(t, i) -> dict                                   (9.7.86)
 #       what the bridge's /u/feedback answers with &json=1 for entry i of
 #       the result t ({"state", "count", "feedback": [...]}), from the same
@@ -851,6 +856,12 @@ def stdio_main(argv=None, stdin=None, stdout=None, environ=None):
 #   next_sessions() -> (active, [(sid, addr, name)], max_peers) | None
 #   next_cmd(op, a1, a2, session, timeout) -> dict    the worker's reply dict
 #   next_select(sid) -> (ok, message)
+#   docker_status() -> dict, docker_build(wait) -> dict,
+#   docker_start(name, servers, bridge_port, nextsync_port, bearer_token,
+#                itchio, keep_running, auto_update) -> dict,
+#   docker_stop(name, remove) -> dict, docker_logs(name, lines) -> dict
+#       zxnu_docker.ZxnuDocker's answers; `itchio` = hand the container the
+#       itch.io API key saved in the app, which no tool ever shows
 #   catalog_sources() -> [dict{source, available, reason, search, latest,
 #                              random, download}]
 #   catalog_query(kind, source, query, timeout) -> (ok, message, [entry])
@@ -894,12 +905,16 @@ downloads an entry to its own SD card, by asking this PC's HTTP bridge \
 (nextsync_http_bridge_start; no listener and no seated Next needed). \
 nextsync_browser_info says whether this PC is ready for it and what the \
 Next must be set to; nextsync_browser_list shows the page of twelve a Next \
-would be shown, and nextsync_browser_feedback what people wrote about one \
-of its entries (GetIt's reviews, zxArt's comments). When the bridge asks for its bearer token, the Next gets \
+would be shown, nextsync_browser_item one of its entries in detail, \
+nextsync_browser_feedback what people wrote about it (GetIt's reviews, \
+zxArt's comments), nextsync_browser_files its download. When the bridge asks for its bearer token, the Next gets \
 it from its own Settings -> Token -> a (1.20.0): the PERSON at this PC is \
 asked on screen whether to send it - an agent is never asked and no tool \
 answers for them or returns the token; nextsync_status shows who is \
 asking.
+- Docker: the app's servers (the HTTP bridge above all, as a proxy for a \
+Next) in a container, with no window - docker_status, docker_build_image \
+once, docker_start, docker_logs, docker_stop.
 - app_status says what is loaded, running, connected and installed; \
 app_log_tail shows the consoles.
 Paths on the Next and inside an image use forward slashes: /games/a.nex, \
@@ -915,6 +930,9 @@ CATALOG_MIN_QUERY = 3          # the tabs' own SEARCH_MIN_CHARS
 # bridge route's k= (0, 1, 2) - zxnu_browse.ZXART_KINDS, the word the JSON
 # answer says back (tests/test_mcp_server.py holds the two together).
 BROWSER_LIST_KINDS = ("productions", "letter", "pictures")
+# ...and itch.io's three (9.7.94), zxnu_browse.ITCHIO_KINDS.
+BROWSER_ITCHIO_KINDS = ("purchases", "collections", "projects")
+BROWSER_FLAVORS = ("n2n", "httpbridge", "zxnt")     # zxnu_browse.UPDATE_FLAVORS
 CATALOG_TIMEOUT = 75.0         # Unite!'s own fan-out watchdog is 30 s
 # What an agent is shown of an entry. The app's entries also carry whole
 # server payloads (zxArt's "_source") and rendering hints; none of that helps
@@ -1689,11 +1707,13 @@ def build_mcp_tools(host):
             "routes": [
                 "GET /u/hello - OK unite-browser <protocol> <version>",
                 "GET /u/list?mode=latest|random|search&q=&page=&n=12&src= - a page of entries "
-                "(with src=zxart, &k=1 is its By letter list and &k=2 its Pictures)",
+                "(with src=zxart, &k=1 is its By letter list and &k=2 its Pictures; with "
+                "src=itchio, &k=1 is the account's collections and &k=2 its projects)",
                 "GET /u/sheet?t=&page= - that page's pictures, made for the Next's screen",
                 "GET /u/item?t=&i= - one entry, as the detail view shows it "
                 "(&p=1: with its property lines - Author, File, Downloads, Rating... - "
-                "and a flag that says it has feedback)",
+                "and a flag that says it has feedback; &x=1 too: its source and the "
+                "address of its page)",
                 "GET /u/feedback?t=&i=&from=&n= - that entry's feedback, GetIt's reviews or "
                 "zxArt's comments, the newest first, as lines ready to print",
                 "GET /u/update?f=<n2n|httpbridge|zxnt>&v=<version> - a newer build of the "
@@ -1725,17 +1745,20 @@ def build_mcp_tools(host):
            "source": param("string", "one source alone; absent or 'unite' = "
                            "every source, as the browser opens",
                            enum=list(CATALOG_SOURCES)),
-           "kind": param("string", "source 'zxart' alone (ignored with any "
-                         "other): which of its three lists, the bridge "
-                         "route's k= 0 / 1 / 2 - 'productions' (the "
+           "kind": param("string", "source 'zxart' or 'itchio' alone (a word "
+                         "that is not that source's is ignored): which of "
+                         "its three lists, the bridge route's k= 0 / 1 / 2. "
+                         "zxArt: 'productions' (the "
                          "default), 'letter' (By letter: mode search with a "
                          "query of one character or more lists the titles "
                          "that start with it, '#' those that start with a "
                          "digit; latest is the letter a, random a letter "
                          "drawn at random) or 'pictures' (zxArt's pictures: "
-                         "latest, random, or a search of their titles). The "
-                         "answer's `kind` says the word back",
-                         default="productions", enum=list(BROWSER_LIST_KINDS)),
+                         "latest, random, or a search of their titles). "
+                         "itch.io, the connected account's: 'purchases' (the "
+                         "default), 'collections' or 'projects' (what it "
+                         "made). The answer's `kind` says the word back",
+                         enum=list(BROWSER_LIST_KINDS + BROWSER_ITCHIO_KINDS)),
            "page": param("integer", "the page, from 1", minimum=1, default=1),
            "t": param("integer", "a result token from an earlier answer: read "
                       "THAT result again (its next page, or a pending one)",
@@ -1746,12 +1769,15 @@ def build_mcp_tools(host):
         source = str(args.get("source") or "").strip()
         if source == "unite":
             source = ""
-        name = str(args.get("kind") or "productions").strip().lower()
-        if name not in BROWSER_LIST_KINDS:
+        name = str(args.get("kind") or "").strip().lower()
+        known = BROWSER_LIST_KINDS + BROWSER_ITCHIO_KINDS
+        if name and name not in known:
             raise McpToolError("unknown kind '%s' (want %s)"
-                               % (name, ", ".join(BROWSER_LIST_KINDS)))
-        # zxArt's alone, as the route's k=: ignored with any other source.
-        kind = BROWSER_LIST_KINDS.index(name) if source == "zxart" else 0
+                               % (name, ", ".join(known)))
+        # As the route's k=: ignored with a source that has no such list.
+        kinds = {"zxart": BROWSER_LIST_KINDS,
+                 "itchio": BROWSER_ITCHIO_KINDS}.get(source, ())
+        kind = kinds.index(name) if name in kinds else 0
         # By letter takes one character: a letter is its question.
         least = 1 if kind == 1 else CATALOG_MIN_QUERY
         if mode == "search" and len(query) < least and not args.get("t"):
@@ -1759,6 +1785,20 @@ def build_mcp_tools(host):
                                % (least, "s" * (least > 1)))
         return host.browser_list(mode, query, source, int(args.get("page") or 1),
                                  int(args.get("t") or 0), kind)
+
+    browser_entry_params = {
+        "t": param("integer", "the result token `t` of nextsync_browser_list",
+                   minimum=1, maximum=65535),
+        "i": param("integer", "the entry's number in that result (its `i`), "
+                   "from 0", minimum=0, maximum=65535)}
+
+    def _browser_entry(args):
+        t, i = int(args.get("t")), int(args.get("i"))
+        if not 1 <= t <= 65535 or not 0 <= i <= 65535:
+            raise McpToolError("t is a result token of nextsync_browser_list "
+                               "(1..65535) and i an entry's number in that "
+                               "result (0..65535)")
+        return t, i
 
     @tool("nextsync_browser_feedback",
           "What people wrote about one entry of a nextsync_browser_list "
@@ -1772,18 +1812,155 @@ def build_mcp_tools(host):
           "means its source is still being asked: ask again. The entry's "
           "source is asked ONE read-only request, once for a result. "
           "Nothing is shown in the app's tabs and nothing is downloaded.",
-          {"t": param("integer", "the result token `t` of nextsync_browser_list",
-                      minimum=1, maximum=65535),
-           "i": param("integer", "the entry's number in that result (its `i`), "
-                      "from 0", minimum=0, maximum=65535)},
-          required=("t", "i"))
+          browser_entry_params, required=("t", "i"))
     def nextsync_browser_feedback(args):
-        t, i = int(args.get("t")), int(args.get("i"))
-        if not 1 <= t <= 65535 or not 0 <= i <= 65535:
-            raise McpToolError("t is a result token of nextsync_browser_list "
-                               "(1..65535) and i an entry's number in that "
-                               "result (0..65535)")
-        return host.browser_feedback(t, i)
+        return host.browser_feedback(*_browser_entry(args))
+
+    @tool("nextsync_browser_item",
+          "One entry of a nextsync_browser_list result as the detail view of "
+          "a Next's Unite! browser shows it: the answer of the bridge's own "
+          "GET /u/item (as with &json=1&p=1&x=1), from the same catalogue "
+          "service. Its fields, its description (`description` the source's "
+          "own text, `lines` as the Next prints it, 44 columns wide), "
+          "`props` (the property lines: Author, File, Downloads, Rating...), "
+          "`feedback` (how many reviews or comments nextsync_browser_feedback "
+          "would give), `download` (whether nextsync_browser_files may be "
+          "asked) and `web`, the address of its page. `state: pending` means "
+          "its source is still being asked: ask again. Nothing is downloaded.",
+          browser_entry_params, required=("t", "i"))
+    def nextsync_browser_item(args):
+        return host.browser_item(*_browser_entry(args))
+
+    @tool("nextsync_browser_files",
+          "Download one entry of a nextsync_browser_list result TO THIS PC, "
+          "as a Next's Unite! browser asks for it, and list its files: the "
+          "answer of the bridge's own GET /u/files (as with &json=1). The "
+          "first call starts the download, into the app's downloads folder; "
+          "`state` is then 'preparing' (ask again; `percent` says how far, "
+          "255 unknown), 'ready' or 'failed' (`reason`). Ready, `records` "
+          "are the files from number `first` on, twelve at the most: `path` "
+          "where the Next would write it, `length` and `crc`, its CRC-32; "
+          "`files` and `bytes` count them all. An entry the app offers no "
+          "download for is refused. To put an entry on a seated Next use "
+          "catalog_send_to_next.",
+          {**browser_entry_params,
+           "first": param("integer", "list the files from this number on",
+                          minimum=0, maximum=65535, default=0)},
+          required=("t", "i"))
+    def nextsync_browser_files(args):
+        t, i = _browser_entry(args)
+        return host.browser_files(t, i, int(args.get("first") or 0))
+
+    @tool("nextsync_browser_update",
+          "Whether this PC has, or itch.io lists, a newer build of the ZX "
+          "Next Remote that a Next runs: the answer of the bridge's own GET "
+          "/u/update (as with &json=1). `update` false comes with `why`; "
+          "true with the newer `version` and `t`, a result whose one entry "
+          "(i = 0) is the update, for nextsync_browser_item and "
+          "nextsync_browser_files. Nothing is downloaded and no Next is "
+          "updated: a Next asks this itself, and its user is asked on the "
+          "Next.",
+          {"flavor": param("string", "the program: n2n or httpbridge (ZX Next "
+                           "Remote), zxnt (ZX Next Transfer)",
+                           enum=list(BROWSER_FLAVORS)),
+           "version": param("string", "the version the Next runs, such as "
+                            "1.21.0 (next_version says it)")},
+          required=("flavor", "version"))
+    def nextsync_browser_update(args):
+        return host.browser_update(str(args.get("flavor") or "").strip().lower(),
+                                   str(args.get("version") or "").strip())
+
+    # ---- the app in a Docker container -----------------------------------
+    container_param = param("string", "the container's name", default="zxnu")
+
+    def _container(args):
+        return str(args.get("name") or "zxnu").strip()
+
+    @tool("docker_status",
+          "ZX Next Unite in Docker on this PC: whether Docker is installed "
+          "and its engine answers (`engine`, else `why_not`), the app's "
+          "images here, its containers (name, state, ports), whether an "
+          "image can be built (`can_build`: the app runs from its source "
+          "code) and how the last docker_build_image is doing. Read-only.")
+    def docker_status(args):
+        return host.docker_status()
+
+    @tool("docker_build_image",
+          "Build the app's Docker image, jclauzel/zx-next-unite, from this "
+          "PC's source checkout: the app with no window, for its HTTP "
+          "bridge, NextSync listener and MCP server (docker/README.md). "
+          "Several minutes the first time. Answers after `wait` seconds at "
+          "the most with `state`: 'building' (ask docker_status), 'done' or "
+          "'failed' (`log`). Needs Docker. Nothing is published.",
+          {"wait": param("integer", "seconds to wait for the end", minimum=0,
+                         maximum=600, default=50)})
+    def docker_build_image(args):
+        wait = args.get("wait")
+        return host.docker_build(50 if wait is None else int(wait))
+
+    @tool("docker_start",
+          "Start a container of the app's Docker image, with the servers "
+          "asked for. The HTTP bridge is a proxy for a Next: to the online "
+          "catalogues, and to the SD card of a Next connected to the "
+          "container's NextSync listener. Its ports are open to the whole "
+          "network: without `bearer_token` anyone there can read, write and "
+          "delete files on a connected Next. This app's own servers must "
+          "not hold the same ports. Needs docker_build_image first. The "
+          "answer says whether the bridge is reached from this PC, and how "
+          "to connect an MCP client to the container's own MCP server.",
+          {"name": container_param,
+           "servers": param("string", "which servers, with commas between: "
+                            "http (the HTTP bridge), nextsync (the listener), "
+                            "mcp", default="http,nextsync,mcp"),
+           "bridge_port": param("integer", "this PC's port for the HTTP bridge "
+                                "(0 = not open)", minimum=0, maximum=65535, default=80),
+           "nextsync_port": param("integer", "this PC's port for the NextSync "
+                                  "listener (0 = not open): Nexts dial "
+                                  "2048", minimum=0, maximum=65535, default=2048),
+           "bearer_token": param("string", "the HTTP bridge requires this "
+                                 "token; absent, it requires none"),
+           "itchio": param("boolean", "connect to itch.io with the API key "
+                           "saved in this app", default=False),
+           "keep_running": param("boolean", "start again by itself with "
+                                 "Docker, until docker_stop", default=False),
+           "auto_update": param("boolean", "each time it starts, update the "
+                                "app in the container when GitHub has a newer "
+                                "release; false = run the image as it is",
+                                default=True)})
+    def docker_start(args):
+        def port(key, default):
+            return default if args.get(key) is None else int(args[key])
+        servers = [s.strip().lower() for s in str(
+            args.get("servers") or "http,nextsync,mcp").split(",") if s.strip()]
+        token = args.get("bearer_token")
+        # Given with nothing in it is a mistake, not the open bridge.
+        if token is not None and not str(token).strip():
+            raise McpToolError("bearer_token is empty: leave it out for a "
+                               "bridge that requires none")
+        return host.docker_start(
+            _container(args), servers, port("bridge_port", 80),
+            port("nextsync_port", 2048), str(token or "").strip(),
+            args.get("itchio") is True, args.get("keep_running") is True,
+            args.get("auto_update") is not False)
+
+    @tool("docker_stop",
+          "Stop a ZX Next Unite container (docker_status lists them); the "
+          "Nexts connected to it are told to leave first. `remove` deletes "
+          "the container too, so that docker_start can use its name again; "
+          "its settings and downloads are kept.",
+          {"name": container_param,
+           "remove": param("boolean", "delete the container too", default=False)})
+    def docker_stop(args):
+        return host.docker_stop(_container(args), args.get("remove") is True)
+
+    @tool("docker_logs",
+          "The newest lines a ZX Next Unite container printed: its servers' "
+          "start, the Nexts that connect, each request of its HTTP bridge. "
+          "Read-only.",
+          {"name": container_param,
+           "lines": param("integer", "how many", minimum=1, maximum=1000, default=50)})
+    def docker_logs(args):
+        return host.docker_logs(_container(args), int(args.get("lines") or 50))
 
     # ---- the Nexts seated on the listener ------------------------------------
     def _roster():

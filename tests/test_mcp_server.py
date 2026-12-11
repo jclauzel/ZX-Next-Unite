@@ -36,6 +36,8 @@ REPO = os.path.abspath(os.path.join(HERE, ".."))
 sys.path.insert(0, REPO)
 
 from zxnu_mcp import (  # noqa: E402
+    BROWSER_FLAVORS,
+    BROWSER_ITCHIO_KINDS,
     BROWSER_LIST_KINDS,
     INVALID_PARAMS, INVALID_REQUEST, MCP_DEFAULT_PORT, MCP_PATH, MCP_TOKEN_HEADER,
     METHOD_NOT_FOUND, NEXT_DEFAULT_DEPLOY_PATH, PARSE_ERROR, PROTOCOL_VERSIONS,
@@ -282,6 +284,40 @@ class FakeHost:
                 "page": page, "pages": 3, "total": 30, "sources": {"getit": "ok"},
                 "entries": [{"i": 0, "source": "getit", "id": "570b3c",
                              "title": "Knight Lore Next"}]}
+
+    def browser_item(self, t, i):
+        self.calls.append(("browser_item", t, i))
+        return {"ok": True, "t": t, "i": i, "state": "complete", "title": "Knight Lore Next",
+                "props": [{"label": "Author", "value": "WhizzBang", "ink": 255}], "web": "zxnext.uk"}
+
+    def browser_files(self, t, i, first):
+        self.calls.append(("browser_files", t, i, first))
+        return {"ok": True, "t": t, "i": i, "state": "ready", "files": 1, "from": first,
+                "records": [{"f": 0, "path": "KL/kl.nex", "length": 9, "crc": "0A0B0C0D"}]}
+
+    def browser_update(self, flavor, version):
+        self.calls.append(("browser_update", flavor, version))
+        return {"ok": True, "update": False, "why": "up to date"}
+
+    # ---- the app in Docker
+    def docker_status(self):
+        return {"engine": "29.0", "containers": []}
+
+    def docker_build(self, wait):
+        self.calls.append(("docker_build", wait))
+        return {"state": "building"}
+
+    def docker_start(self, *args):
+        self.calls.append(("docker_start", *args))
+        return {"name": args[0], "state": "running"}
+
+    def docker_stop(self, name, remove):
+        self.calls.append(("docker_stop", name, remove))
+        return {"name": name, "stopped": True, "removed": remove}
+
+    def docker_logs(self, name, lines):
+        self.calls.append(("docker_logs", name, lines))
+        return {"name": name, "lines": []}
 
     def browser_feedback(self, t, i):
         self.calls.append(("browser_feedback", t, i))
@@ -1066,6 +1102,55 @@ def test_tools():
         is_err, text, _ = result_of(call(srv, "nextsync_browser_list",
                                          {"source": "zxart", "kind": "music"}))
         check("nextsync_browser_list: an unknown kind is refused", is_err, text)
+        # ...and itch.io's three (9.7.94), under the same k=
+        check("nextsync_browser_list: itch.io's kinds, and the programs, are the service's own",
+              all("\n%s = %s\n" % (name, json.dumps(list(words)).replace("[", "(").replace("]", ")")) in browse_src
+                  for name, words in (("ITCHIO_KINDS", BROWSER_ITCHIO_KINDS), ("UPDATE_FLAVORS", BROWSER_FLAVORS))))
+        for source, kind, k in (("itchio", "purchases", 0), ("itchio", "collections", 1), ("itchio", "projects", 2),
+                                ("itchio", "pictures", 0), ("zxart", "projects", 0)):
+            is_err, text, _ = result_of(call(srv, "nextsync_browser_list", {"source": source, "kind": kind}))
+            check(f"nextsync_browser_list: {source}'s '{kind}' is k={k}",
+                  not is_err and host.calls[-1] == ("browser_list", "latest", "", source, 1, 0) + ((k,) if k else ()),
+                  (text[:80], host.calls[-1]))
+        # One entry, its files, the program's update: /u/item, /u/files, /u/update.
+        is_err, _, s = result_of(call(srv, "nextsync_browser_item", {"t": 4660, "i": 3}))
+        check("nextsync_browser_item: the entry, its property lines and its page",
+              not is_err and host.calls[-1] == ("browser_item", 4660, 3) and s["props"] and s["web"], s)
+        is_err, _, s = result_of(call(srv, "nextsync_browser_files", {"t": 4660, "i": 3, "first": 12}))
+        check("nextsync_browser_files: the manifest, from a file on",
+              not is_err and host.calls[-1] == ("browser_files", 4660, 3, 12) and s["records"][0]["crc"] == "0A0B0C0D", s)
+        result_of(call(srv, "nextsync_browser_files", {"t": 4660, "i": 3}))
+        check("...from the first by default", host.calls[-1] == ("browser_files", 4660, 3, 0))
+        for tool in ("nextsync_browser_item", "nextsync_browser_files"):
+            for bad in ({}, {"t": 4660}, {"t": 0, "i": 0}, {"t": 4660, "i": 65536}):
+                before = len(host.calls)
+                is_err, text, _ = result_of(call(srv, tool, bad))
+                check(f"{tool}: {bad} is refused, the host not asked", is_err and len(host.calls) == before, text[:120])
+        is_err, _, s = result_of(call(srv, "nextsync_browser_update", {"flavor": "n2n", "version": "1.26.0"}))
+        check("nextsync_browser_update: asked of the service, why not said",
+              not is_err and host.calls[-1] == ("browser_update", "n2n", "1.26.0") and s["why"] == "up to date", s)
+        is_err, text, _ = result_of(call(srv, "nextsync_browser_update", {"flavor": "sync5", "version": "1"}))
+        check("nextsync_browser_update: a program that is none is refused", is_err, text)
+
+        # The app in Docker.
+        check("docker_status", result_of(call(srv, "docker_status"))[2]["engine"] == "29.0")
+        result_of(call(srv, "docker_build_image", {"wait": 0}))
+        check("docker_build_image: a wait of 0 is 0", host.calls[-1] == ("docker_build", 0))
+        result_of(call(srv, "docker_start"))
+        check("docker_start: every server, the usual ports, no token, no itch.io, by default", host.calls[-1] == (
+            "docker_start", "zxnu", ["http", "nextsync", "mcp"], 80, 2048, "", False, False, True), host.calls[-1])
+        result_of(call(srv, "docker_start", {"name": "p", "servers": "http, MCP", "bridge_port": 0, "nextsync_port": 2049,
+                                             "bearer_token": "abc", "itchio": True, "keep_running": True,
+                                             "auto_update": False}))
+        check("docker_start: what it is told", host.calls[-1] == (
+            "docker_start", "p", ["http", "mcp"], 0, 2049, "abc", True, True, False), host.calls[-1])
+        before = len(host.calls)
+        is_err, text, _ = result_of(call(srv, "docker_start", {"bearer_token": " "}))
+        check("docker_start: an empty token is refused, never the open bridge", is_err and len(host.calls) == before, text)
+        result_of(call(srv, "docker_stop"))
+        check("docker_stop: the container stays, by default", host.calls[-1] == ("docker_stop", "zxnu", False))
+        result_of(call(srv, "docker_logs", {"lines": 5}))
+        check("docker_logs", host.calls[-1] == ("docker_logs", "zxnu", 5))
         # An entry's feedback (9.7.86): the bridge's /u/feedback, as a tool.
         is_err, _, s = result_of(call(srv, "nextsync_browser_feedback", {"t": 4660, "i": 3}))
         check("nextsync_browser_feedback: the entry's reviews, and the lines a Next prints",

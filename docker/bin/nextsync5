@@ -1,0 +1,2 @@
+#!/bin/sh
+exec python "${ZXNU_APP:-/opt/zx-next-unite}/nextsync5.py" "$@"
