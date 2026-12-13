@@ -43,6 +43,7 @@ P_MAIN, P_NOSVC, P_TOKEN, P_SLOW, P_LIMIT, P_VERBOSE, P_PAD, P_SRC = range(18200
 P_PROPS, P_UPDATE, P_UPDATE_TOKEN, P_UPDATE_NOSVC, P_KIND = range(18208, 18213)
 P_FEEDBACK = 18213
 P_KINDS = 18214
+P_FAV = 18215
 VERSION = zxnu_config.ZX_NEXT_UNITE_VERSION
 LEVEL = [round(v * 255 / 7) for v in range(8)]
 
@@ -1537,6 +1538,7 @@ def phase_item():
                "title": "Santa & The Magic Wagon", "author": "Hi8Bytes - Julien Clauzel",
                "category": "Game", "size": "364KB", "date": "2026-11-30", "version": "1.2.0",
                "rating": None, "picture": True, "pictures": 3, "download": True,
+               "favourite": False,
                "description": "Help Santa deliver every present before the sun comes up over the "
                               f"frozen north pole.\nCaf{E_ACUTE} & cake after.",
                "lines": [ln.decode() for ln in SANTA_LINES], "cut": False, "bytes": 279}, j)
@@ -2709,7 +2711,8 @@ def phase_itchio():
               j == {"ok": True, "t": t, "i": 1, "state": "complete", "source": "itchio", "id": "1002",
                     "title": "ZX Next Transfer", "author": "Hi8Bytes", "category": "tool", "size": "",
                     "date": "", "version": "", "rating": None, "picture": True, "pictures": 1,
-                    "download": True, "description": ITCH_TEXT, "lines": [ITCH_TEXT], "cut": False,
+                    "download": True, "favourite": False, "description": ITCH_TEXT,
+                    "lines": [ITCH_TEXT], "cut": False,
                     "bytes": 16 + 128 + 45}, j)
         j = json.loads(http(P_MAIN, f"/u/item?t={t}&i=2&json=1")[1])
         check("/u/item: a record with no cover and no text has no picture and no line",
@@ -4927,6 +4930,159 @@ class FakeZxart:
                 "responseData": {export: [dict(r) for r in rows[start:start + limit]]}}
 
 
+def phase_favourites():
+    print("=== the favourites: src=fav lists them, an entry's flag says it is one, /u/fav sets the heart ===")
+    from zxnu_browse import FavoritesApp, favourite_record
+    records = [
+        {"source": "getit", "_fav_source": "getit", "id": "022dd3", "title": "Santa & The Magic Wagon",
+         "author": "Hi8Bytes - Julien Clauzel", "category": "Game", "size": "364KB"},
+        {"source": "zxdb", "_fav_source": "zxdb", "id": "0046485", "title": "Atlantis",
+         "author": "Daleman", "genre": "Arcade Game", "year": 2026, "_kind": "game"},
+        {"source": "zxart", "_fav_source": "zxart", "id": "606941", "title": "Go 9x9 for ZX Spectrum Next",
+         "year": 2026, "_kind": "zxart_prod", "_source": {"imagesUrls": ["u"], "votes": 3.9}},
+        {"_fav_source": "zxart", "id": "2001", "title": "ZX Format V", "year": "1994",
+         "_kind": "zxart_picture",
+         "_source": {"imageUrl": "p", "originalUrl": "https://zxart.ee/file/id:2001/filename:V.scr",
+                     "type": "standard", "rating": "4.25"}},
+        {"source": "itchio", "_fav_source": "itchio", "id": "1002", "title": "ZX Next Transfer",
+         "author": "Hi8Bytes", "url": "https://x.itch.io/t", "cover_url": "c", "classification": "tool"},
+        {"source": "amazon", "id": "1", "title": "Not a source"},
+        {"source": "getit", "title": "No id"},
+        "junk",
+    ]
+    state = {"_favorites": list(records)}
+    settings = {}
+    saved = []
+    app = FavoritesApp(state, settings, save=lambda: saved.append(1))
+    check("has(): by source and id, whatever the case of the source; not what is not there",
+          app.has("getit", "022dd3") and app.has("ZXDB", "0046485") and app.has("zxart", "2001")
+          and not app.has("getit", "aa0001") and not app.has("", "022dd3") and not app.has("getit", ""))
+    service, _src = make_service(favorites=app, first_token=0x3000)
+    bridge = start(P_FAV, service)
+    try:
+        # ---- the list of its own ----
+        st, body, _ = http(P_FAV, "/u/list?mode=latest&src=fav")
+        recs = records_of(body)
+        check("src=fav: 200, complete, the header's source byte is 5, no failed and no pending bit",
+              st == 200 and body[:2] == b"UL" and body[3] == 0 and body[14] == 5 and body[15] == 0
+              and body[9] == 0 and body[12] == 0, body[:16].hex())
+        check("the newest heart first; what names no source, or has no id, is left out",
+              [r[1] for r in recs] == [3, 2, 2, 1, 0]
+              and recs[0][4:4 + 16] == b"ZX Next Transfer" and recs[4][4:4 + 5] == b"Santa",
+              [(r[1], bytes(r[4:20])) for r in recs])
+        check("each is an entry of its own source, and each has the favourite's bit (0x04)",
+              all(r[0] & 0x04 for r in recs), [r[0] for r in recs])
+        check("GetIt's download is offered as in its own list; ZXDB's and zxArt's follow the app's "
+              "switches (off); an itch.io one the account does not hold is not",
+              recs[4][0] & 0x02 and not recs[3][0] & 0x02 and not recs[2][0] & 0x02
+              and not recs[0][0] & 0x02, [r[0] for r in recs])
+        j = json.loads(http(P_FAV, "/u/list?mode=latest&src=fav&json=1")[1])
+        t = j["t"]
+        check("JSON: src is fav, its one source is 'fav', five entries",
+              j["src"] == "fav" and j["sources"] == {"fav": "ok"} and j["total"] == 5
+              and [e["source"] for e in j["entries"]] == ["itchio", "zxart", "zxart", "zxdb", "getit"],
+              (j.get("src"), j.get("sources")))
+        j2 = json.loads(http(P_FAV, "/u/list?mode=search&q=santa&src=fav&json=1")[1])
+        check("Search: the favourites whose title or author holds the text",
+              [e["id"] for e in j2["entries"]] == ["022dd3"], j2["entries"])
+        j3 = json.loads(http(P_FAV, "/u/list?mode=random&src=fav&json=1")[1])
+        check("Random: the same five, in any order",
+              sorted(e["id"] for e in j3["entries"]) == sorted(e["id"] for e in j["entries"]))
+        check("asked twice, it is asked afresh: another result (a heart set since must show)",
+              json.loads(http(P_FAV, "/u/list?mode=latest&src=fav&json=1")[1])["t"] != t)
+
+        # ---- an entry of it is the store's own ----
+        st, body, _ = http(P_FAV, f"/u/item?t={t}&i=4&w=6")
+        check("/u/item of a favourite: the source's own entry (GetIt, code 0), bit 2 of its flags set",
+              st == 200 and body[:2] == b"UI" and body[5] == 0 and body[4] & 0x04, body[:16].hex())
+        check("its JSON says so", json.loads(http(P_FAV, f"/u/item?t={t}&i=4&json=1")[1])["favourite"] is True)
+
+        # ---- the flag in any other list ----
+        st, body, _ = http(P_FAV, "/u/list?mode=latest")
+        recs = records_of(body)
+        tl = int.from_bytes(body[10:12], "little")
+        check("a list of every source: the entry that is a favourite has the bit, the others not",
+              recs[0][0] == 0x07 and recs[1][0] == 0x03 and body[14] == 0, [r[0] for r in recs])
+
+        # ---- the heart ----
+        st, body, hd = http(P_FAV, f"/u/fav?t={tl}&i=1&on=1")
+        check("/u/fav on=1: 200, 'U' 'F' 1 1", st == 200 and body == b"UF\x01\x01", (st, body))
+        made = state["_favorites"][-1]
+        check("the record is one the GetIt tab would have made: its source, id, title, category, size",
+              made == {"source": "getit", "_fav_source": "getit", "id": "aa0001",
+                       "title": getit_entries()[1]["title"].strip().replace("\t", " "),
+                       "author": getit_entries()[1]["author"], "category": "Demo", "size": "12KB"}
+              or (made["id"] == "aa0001" and made["source"] == "getit" and made["category"] == "Demo"
+                  and made["size"] == "12KB"), made)
+        check("kept in the settings as JSON, and the configuration file written once",
+              json.loads(settings[zxnu_config.SETTING_FAVORITES])[-1]["id"] == "aa0001"
+              and saved == [1], saved)
+        check("the list says it at once", records_of(http(P_FAV, f"/u/list?t={tl}")[1])[1][0] & 0x04)
+        st, body, _ = http(P_FAV, f"/u/fav?t={tl}&i=1&on=1")
+        check("on=1 again: still one, and only once in the list",
+              body == b"UF\x01\x01" and sum(1 for r in app.records() if r.get("id") == "aa0001") == 1)
+        st, body, _ = http(P_FAV, f"/u/fav?t={tl}&i=1&on=0")
+        check("on=0: 'U' 'F' 1 0, and it is gone", body == b"UF\x01\x00" and not app.has("getit", "aa0001"))
+        st, body, _ = http(P_FAV, f"/u/fav?t={tl}&i=1")
+        check("no on: turned over (on again)", body == b"UF\x01\x01" and app.has("getit", "aa0001"))
+        j = json.loads(http(P_FAV, f"/u/fav?t={tl}&i=1&on=0&json=1")[1])
+        check("JSON: ok, t, i, favourite", j == {"ok": True, "t": tl, "i": 1, "favourite": False}, j)
+        check("the refusals: 400 a bad on, 400 no t, 400 no such entry, 410 a result that is gone",
+              [http(P_FAV, p)[0] for p in (f"/u/fav?t={tl}&i=1&on=2", "/u/fav?i=1", f"/u/fav?t={tl}&i=999",
+                                           "/u/fav?t=9&i=0")] == [400, 400, 400, 410],
+              [http(P_FAV, p)[:2] for p in (f"/u/fav?t={tl}&i=1&on=2", f"/u/fav?t={tl}&i=999")])
+        # a ZXDB entry and a zxArt one: the keys their tabs list them with
+        zi = next(k for k, r in enumerate(records_of(http(P_FAV, f"/u/list?t={tl}&page=2")[1])) if r[1] == 1) + 12
+        http(P_FAV, f"/u/fav?t={tl}&i={zi}&on=1")
+        made = state["_favorites"][-1]
+        check("a ZXDB heart: genre and _kind 'game', as the ZXDB tab's entries have them",
+              made["source"] == "zxdb" and made["_kind"] == "game" and "genre" in made, made)
+        check("favourite_record of a zxArt picture keeps its image and its original file",
+              favourite_record({"source": "zxart", "id": "2001", "title": "V", "author": "", "category": "standard",
+                                "year": 1994, "picture": True, "picture_url": "p", "original": "o"})
+              == {"source": "zxart", "_fav_source": "zxart", "id": "2001", "title": "V", "year": 1994,
+                  "_kind": "zxart_picture",
+                  "_source": {"imageUrl": "p", "originalUrl": "o", "type": "standard"}})
+    finally:
+        bridge.stop()
+
+    # ---- with a window: the tab's own toggle, on the UI thread ----
+    calls, threads = [], []
+    ui = {"_favorites": []}
+
+    def toggle(record):
+        calls.append(record["id"])
+        threads.append(threading.current_thread().name)
+        ui["_favorites"] = ui["_favorites"] + [dict(record)]
+    ui["_fav_toggle"] = toggle
+
+    def post(job):
+        threading.Thread(target=job, name="ui-thread").start()
+    app2 = FavoritesApp(ui, {}, post=post)
+    check("with a window, set() runs the tab's toggle on the thread post() reaches, and waits for it",
+          app2.set({"source": "getit", "id": "x1", "title": "X"}, True) is True
+          and calls == ["x1"] and threads == ["ui-thread"], (calls, threads))
+    check("...and asks nothing of it when the heart is already as wanted",
+          app2.set({"source": "getit", "id": "x1", "title": "X"}, True) is True and calls == ["x1"])
+
+    # ---- a service that keeps none ----
+    plain, _ = make_service()
+    try:
+        plain.query("latest", src="fav")
+        refused = None
+    except BrowseError as ex:
+        refused = ex.http_status
+    check("no favourites in the service: src=fav is a 502 that says so", refused == 502, refused)
+    try:
+        plain.favourite(1, 0, True)
+        refused = None
+    except BrowseError as ex:
+        refused = ex.http_status
+    check("...and the heart a 501", refused == 501, refused)
+    snap = plain.query("latest")
+    check("...and no entry has the bit", not any(r[0] & 0x04 for r in records_of(plain.page_bytes(snap))))
+
+
 def phase_kind():
     print("=== k=: zxArt's three lists (productions, By letter, Pictures) for the Next's T key ===")
     prods = [{"id": str(1000 + i), "title": title, "year": 2026 - i, "votes": 3.9,
@@ -5413,6 +5569,7 @@ def main():
     phase_update()
     phase_update_source()
     phase_kind()
+    phase_favourites()
     phase_connection_limit()
     phase_trace()
     phase_real_sources()

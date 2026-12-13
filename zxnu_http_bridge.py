@@ -645,6 +645,10 @@ class NextSyncHttpBridge:
         "       ready to print (46 bytes each: an ink, 44 characters),\n"
         "       from line &from=0 on, &n=24 at the most; &json=1 for JSON.\n"
         "       Pending while its source is asked; none is a total of 0\n"
+        "  GET  /u/fav?t=<token>&i=<n>&on=<0|1>  that entry's heart: one of\n"
+        "       the user's favourites (1) or not (0); no on turns it over.\n"
+        "       200 = 'UF' 1 and what it is now (0 or 1). /u/list?src=fav\n"
+        "       lists the favourites; bit 2 of an entry's flags says it is one\n"
         "  GET  /u/update?f=<flavor>&v=<version>  a ZX Next Remote asks for\n"
         "       a newer build of itself (f = n2n | httpbridge | zxnt).\n"
         "       204 = nothing newer; 200 = 'UP', the token of a result\n"
@@ -1819,13 +1823,14 @@ class NextSyncHttpBridge:
             """The service names its refusals: 400 (a bad mode, a search
             too short), 403 (an entry whose download the app does not
             offer), 409 (a file asked before its manifest is ready), 410 (a
-            result that is gone) and 502 (a source that did not answer for
+            result that is gone), 501 (it keeps no favourites) and 502 (a
+            source that did not answer for
             an entry: the service's own line, logged the first time it is
             said). Anything else is the service failing, not the caller."""
             status = getattr(ex, "http_status", None)
             if status is not None and getattr(ex, "log", ""):
                 self._log(f"HTTP bridge: {request.path}: {ex.log}")
-            if status in (400, 403, 409, 410, 502):
+            if status in (400, 403, 409, 410, 501, 502):
                 return u_fail(str(ex), status)
             return u_fail(f"the catalogue service failed "
                           f"({type(ex).__name__}: {ex})", 502)
@@ -2063,6 +2068,36 @@ class NextSyncHttpBridge:
                 if wants_json():
                     return Response(json.dumps(svc.feedback_json(got)) + "\n",
                                     mimetype="application/json")
+                return Response(got["body"],
+                                mimetype="application/octet-stream")
+            except Exception as ex:                  # noqa: BLE001
+                return u_refused(ex)
+
+        # The heart (9.7.96): entry `i` of the result `t` becomes one of
+        # the user's favourites (&on=1), stops being one (&on=0), or is
+        # turned over (no on). 200 = 'U' 'F' 1 and 0 or 1, what it is now;
+        # &json=1 says the same. The Favorites tab, its count and every
+        # gallery's hearts follow at once. A GET that changes something:
+        # the Next's client has no other verb, and the change is one the
+        # same request with the other value undoes.
+        @app.route("/u/fav")
+        def _u_fav():
+            svc = self._browse
+            if svc is None or getattr(svc, "favourite", None) is None:
+                return u_fail("this bridge has no catalogue service", 501)
+            t, i, _hold = u_entry()
+            if not isinstance(t, int):
+                return t
+            on = u_number("on", -1, 0, 1)
+            if on is None:
+                return u_fail("bad on (want 0 or 1)", 400)
+            try:
+                got = svc.favourite(t, i, None if on < 0 else bool(on))
+                if wants_json():
+                    return Response(json.dumps(
+                        {"ok": True, "t": got["t"], "i": got["i"],
+                         "favourite": got["favourite"]}) + "\n",
+                        mimetype="application/json")
                 return Response(got["body"],
                                 mimetype="application/octet-stream")
             except Exception as ex:                  # noqa: BLE001

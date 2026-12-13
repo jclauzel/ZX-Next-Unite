@@ -860,7 +860,8 @@ def build_nextsync_pane(
             try:
                 fn()
             except Exception:                              # noqa: BLE001
-                logging.exception("the bridge's token question failed")
+                logging.exception("a job the bridge posted to the UI thread "
+                                  "(the token question, a favourite) failed")
 
     host._token_ask_ui = _UiPost(host)
 
@@ -1006,10 +1007,17 @@ def build_nextsync_pane(
         if getattr(host, "_browse_service", None) is None:
             try:
                 from zxnu_browse import BrowseService, ItchioApp
-                from zxnu_browse import ZxnrUpdateSource
+                from zxnu_browse import ZxnrUpdateSource, FavoritesApp
+                # The favourites (9.7.96): the Favorites tab's own list.
+                # A heart a Next sets runs the tab's toggle on the UI
+                # thread, which the token question's poster reaches.
                 host._browse_service = BrowseService(
                     itchio=ItchioApp(vars(host), configuration_dictionary),
-                    update_source=ZxnrUpdateSource(configuration_dictionary))
+                    update_source=ZxnrUpdateSource(configuration_dictionary),
+                    favorites=FavoritesApp(
+                        vars(host), configuration_dictionary,
+                        post=host._token_ask_ui.job.emit,
+                        save=save_configuration_file))
             except Exception:                        # noqa: BLE001
                 logging.exception("the catalogue service (zxnu_browse) "
                                   "could not be built; /u/ routes answer 501")
