@@ -97,7 +97,14 @@ SOURCE_ORDER = ("getit", "zxdb", "zxart", "itchio")
 #: (Julien, searching "transfer" for his ZX Next Transfer: page 4 of 4).
 RESULT_ORDER = ("getit", "itchio", "zxdb", "zxart")
 SOURCE_LABELS = {"getit": "GetIt", "zxdb": "ZXDB", "zxart": "zxArt",
-                 "itchio": "itch.io"}
+                 "itchio": "itch.io", "fav": "Favorites"}
+#: The user's favourites (9.7.96): a list that can be asked for alone, as a
+#: source is (src=fav), and whose entries are entries of the four sources.
+#: It has no number in a record - an entry says its own source - and the
+#: next one in a list's header, where a source asked alone says its code + 1.
+FAVORITES = "fav"
+ALONE_CODES = dict({name: code + 1 for name, code in SOURCE_CODES.items()},
+                   fav=len(SOURCE_CODES) + 1)
 MODES = ("latest", "random", "search")
 MAX_QUERY_CHARS = 64
 #: zxArt's three lists, the views of the ZXArt.ee tab's combo, as /u/list's
@@ -120,9 +127,14 @@ TITLE_LEN, AUTHOR_LEN, CATEGORY_LEN, SIZE_LEN = 48, 24, 10, 8
 MAX_PAGE_ENTRIES = 12
 FLAG_PICTURE = 0x01           # the entry has a picture
 FLAG_DOWNLOAD = 0x02          # a download is offered
-FLAG_FAVOURITE = 0x04         # kept for later, always 0
+FLAG_FAVOURITE = 0x04         # the entry is one of the user's favourites
+#                               (9.7.96; always 0 before)
 FLAG_PICTURE_UNKNOWN = 0x08   # one more request tells whether there is one
 NO_RATING = 255
+#: /u/fav's answer (9.7.96): 'U' 'F', the version, then 0 or 1 - whether the
+#: entry is a favourite now.
+FAVOURITE_MAGIC = b"UF"
+FAVOURITE_VERSION = 1
 
 # ---- the sheet of a page: its pictures (zxnu_nextpic has the layout) -------
 SHEET_PW, SHEET_PH = 64, 48   # the thumbnail the Next's 4 x 3 grid shows
@@ -1077,6 +1089,200 @@ def itchio_download_offered(game, owned):
     which reads itch.io's pages and runs for as long as it likes."""
     return (str(game.get("id") or "") in owned
             and bool(game.get("url")) and not itchio_set_up_by_the_app(game))
+
+
+# ---------------------------------------------------------------------------
+# The user's favourites (9.7.96): the hearts of the app's own tabs, as one
+# more list a Next can ask for alone (/u/list?src=fav) and a heart it can set
+# on an entry (/u/fav). Not a catalogue: nothing is fetched, and a favourite
+# is an entry of the source it was found in - its detail, its pictures and
+# its download are that source's, asked the usual way.
+# ---------------------------------------------------------------------------
+
+class FavoritesApp:
+    """What the app holds of the favourites, for FavoritesSource and the
+    service. `state` is the main window's attributes (vars(host)): its
+    _favorites, the list of records the Favorites tab shows, each a copy of
+    the entry a tab listed with its 'source' and 'id'; and, with a window,
+    _fav_is and _fav_toggle (zxnu_favorites_pane.py). `settings` is the
+    app's configuration dictionary: SETTING_FAVORITES holds the same list
+    as JSON, and is all there is when the app runs with no window. `post`
+    runs a callable on the UI thread (the window's widgets are refreshed
+    when a heart changes: that is the UI thread's work); `save` writes the
+    configuration file, for a change made with no window.
+
+    records() and has() are called on the service's threads: they copy the
+    list, which the UI thread replaces or appends to, and touch no widget."""
+
+    WAIT = 3.0                 # seconds set() waits for the UI thread
+
+    def __init__(self, state, settings, post=None, save=None):
+        self._state, self._settings = state, settings
+        self._post, self._save = post, save
+        self._lock = threading.Lock()
+
+    def _held(self):
+        held = self._state.get("_favorites")
+        if held is None:
+            try:
+                held = json.loads(self._settings.get(cfg.SETTING_FAVORITES)
+                                  or "[]")
+            except (TypeError, ValueError):
+                held = []
+        return [r for r in list(held or ()) if isinstance(r, dict)]
+
+    @staticmethod
+    def _key(record):
+        return (str(record.get("_fav_source") or record.get("source")
+                    or "").lower(), str(record.get("id") or ""))
+
+    def records(self):
+        """A copy of the records, the oldest heart first."""
+        return [dict(r) for r in self._held()]
+
+    def has(self, source, entry_id):
+        key = (str(source or "").lower(), str(entry_id or ""))
+        return bool(key[0] and key[1]) and any(
+            self._key(r) == key for r in self._held())
+
+    def set(self, record, on):
+        """Give the entry `record` describes (a record as the tabs make
+        them: see favourite_record) its heart, or take it away. Returns
+        whether it has one afterwards."""
+        key, on = self._key(record), bool(on)
+        if not (key[0] and key[1]):
+            raise ValueError("a favourite needs a source and an id")
+        toggle = self._state.get("_fav_toggle")
+        if callable(toggle) and self._post is not None:
+            # With a window: its own toggle, on its own thread, so the tab,
+            # its count and every gallery's hearts follow.
+            done = threading.Event()
+
+            def job():
+                try:
+                    if self.has(*key) != on:
+                        toggle(record)
+                finally:
+                    done.set()
+            self._post(job)
+            done.wait(self.WAIT)
+            return self.has(*key)
+        with self._lock:
+            held = [r for r in self._held() if self._key(r) != key]
+            if on:
+                held.append(dict(record))
+            self._settings[cfg.SETTING_FAVORITES] = json.dumps(
+                held, ensure_ascii=False, separators=(",", ":"))
+            if "_favorites" in self._state:
+                self._state["_favorites"] = held
+            if self._save is not None:
+                self._save()
+        return on
+
+
+def favourite_record(entry):
+    """The record the Favorites tab keeps for `entry`, an entry of a result
+    (see clean_entry): the keys that source's own tab lists it with, so the
+    tab shows it and opens it like a heart set there."""
+    source = entry["source"]
+    record = {"source": source, "_fav_source": source, "id": entry["id"],
+              "title": entry["title"]}
+    if entry.get("author"):
+        record["author"] = entry["author"]
+    if entry.get("year"):
+        record["year"] = entry["year"]
+    if source == "getit":
+        record.update(category=entry["category"], size=entry["size"])
+    elif source == "zxdb":
+        record.update(genre=entry["category"], _kind="game")
+    elif source == "zxart":
+        if entry.get("picture"):
+            record.update(_kind="zxart_picture", _source={
+                "imageUrl": entry.get("picture_url") or "",
+                "originalUrl": entry.get("original") or "",
+                "type": entry["category"]})
+        else:
+            urls = [entry["picture_url"]] if entry.get("picture_url") else []
+            record.update(genre=entry["category"], _kind="zxart_prod",
+                          _source={"imagesUrls": urls})
+    elif source == "itchio":
+        record.update(url=entry.get("url") or "",
+                      cover_url=entry.get("picture_url") or "",
+                      short_text=entry.get("description") or "",
+                      classification=entry["category"])
+    return record
+
+
+class FavoritesSource:
+    """The favourites as a list: Latest is every heart, the newest first;
+    Random the same ones shuffled; Search those whose title or author
+    holds the text. Each entry says which source it is of ('source'), and
+    is from there on an entry of that source. `itchio` is the service's
+    ItchioApp, or None: an itch.io favourite offers its download when the
+    account still holds it, as in a list of itch.io's own."""
+
+    def __init__(self, app, itchio=None):
+        self._app, self._itchio = app, itchio
+
+    def ready(self):
+        return True
+
+    def _owned(self):
+        try:
+            held = self._itchio.library() if self._itchio is not None else None
+        except Exception:               # noqa: BLE001 - not connected
+            held = None
+        return (held or {}).get("owned") or ()
+
+    def _plain(self, record, owned):
+        source = str(record.get("_fav_source") or record.get("source")
+                     or "").lower()
+        if source == "getit":
+            out = GetItSource._plain(record)
+        elif source == "zxdb":
+            out = ZxdbSource._plain(record)
+            if not out.get("category"):
+                out["category"] = record.get("category")
+        elif source == "zxart":
+            out = (ZxartSource._picture(record)
+                   if record.get("_kind") == "zxart_picture"
+                   else ZxartSource._plain(record))
+            if not out.get("author"):
+                out["author"] = record.get("author")
+        elif source == "itchio":
+            cover = str(record.get("cover_url") or "").strip()
+            out = {"id": record.get("id"), "title": record.get("title"),
+                   "author": record.get("author"),
+                   "category": record.get("classification"),
+                   "picture_url": cover or None, "has_picture": bool(cover),
+                   "url": record.get("url"),
+                   "description": record.get("short_text"),
+                   "download": itchio_download_offered(record, owned)}
+        else:
+            return None
+        if not out.get("id"):
+            return None
+        out["source"] = source
+        return out
+
+    def _all(self):
+        owned = self._owned()
+        plain = (self._plain(r, owned) for r in reversed(self._app.records()))
+        return [e for e in plain if e is not None]
+
+    def latest(self):
+        return self._all()
+
+    def random(self):
+        entries = self._all()
+        random.shuffle(entries)
+        return entries
+
+    def search(self, query):
+        q = str(query or "").strip().lower()
+        return [e for e in self._all()
+                if q in str(e.get("title") or "").lower()
+                or q in str(e.get("author") or "").lower()]
 
 
 class ItchioSource:
@@ -2384,10 +2590,15 @@ class BrowseService:
     def __init__(self, sources=None, clock=time.monotonic, first_token=None,
                  pictures=None, details=None, downloads=None,
                  downloads_root=None, itchio=None, update_source=None,
-                 feedback=None):
+                 feedback=None, favorites=None):
         sources = default_sources() if sources is None else dict(sources)
         if itchio is not None and "itchio" not in sources:
             sources["itchio"] = ItchioSource(itchio)
+        # The favourites (9.7.96, FavoritesApp): given, src=fav lists them,
+        # every entry says whether it is one, and favourite() sets a heart.
+        self._favorites = favorites
+        self._favorites_source = (None if favorites is None
+                                  else FavoritesSource(favorites, itchio))
         unknown = sorted(set(sources) - set(SOURCE_CODES))
         if unknown:
             raise ValueError("unknown source(s): " + ", ".join(unknown))
@@ -2470,7 +2681,9 @@ class BrowseService:
         for name in names:
             threading.Thread(
                 target=self._work,
-                args=(result, name, self._sources[name], mode, query),
+                args=(result, name,
+                      self._favorites_source if name == FAVORITES
+                      else self._sources[name], mode, query),
                 daemon=True, name=f"zxnu-browse-{name}").start()
         return result
 
@@ -2495,8 +2708,14 @@ class BrowseService:
                 raw = fn(query) if mode == "search" else fn()
             else:
                 raw = source(mode, query)
-            entries = [clean_entry(name, e) for e in (raw or [])
-                       if isinstance(e, dict)]
+            if name == FAVORITES:
+                # Each favourite is an entry of the source it says.
+                entries = [clean_entry(e["source"], e) for e in (raw or [])
+                           if isinstance(e, dict)
+                           and e.get("source") in SOURCE_CODES]
+            else:
+                entries = [clean_entry(name, e) for e in (raw or [])
+                           if isinstance(e, dict)]
         except Exception as exc:        # noqa: BLE001 - a failed question is
             error = f"{type(exc).__name__}: {exc}"   # never read as an answer
         with self._cond:
@@ -2530,6 +2749,8 @@ class BrowseService:
         fresh = []
         for name in RESULT_ORDER:
             fresh.extend(result.arrived.pop(name, ()))
+        # The favourites keep their own order: the newest heart first.
+        result.entries.extend(result.arrived.pop(FAVORITES, ()))
         result.entries.extend(
             [e for e in fresh if e["has_picture"] is not False]
             + [e for e in fresh if e["has_picture"] is False])
@@ -2595,10 +2816,15 @@ class BrowseService:
             if mode not in MODES:
                 raise BrowseError(400, f"bad mode '{mode}' (want latest, "
                                        "random or search)")
-        if t is None and src:
+        if t is None and src == FAVORITES:
+            if self._favorites_source is None:
+                raise BrowseError(502, "Favorites: not kept by this "
+                                       "ZX-Next-Unite")
+        elif t is None and src:
             if src not in SOURCE_CODES:
                 raise BrowseError(400, f"bad src '{src}' (want one of "
-                                       f"{', '.join(SOURCE_ORDER)}, or none)")
+                                       f"{', '.join(SOURCE_ORDER)}, "
+                                       f"{FAVORITES}, or none)")
             # A source this service does not have (itch.io, in a service
             # made without the app) reads as one that is not connected.
             ready = getattr(self._sources.get(src), "ready", None)
@@ -2630,7 +2856,10 @@ class BrowseService:
                     raise BrowseError(400, "a search takes "
                                       f"{MAX_QUERY_CHARS} characters at most")
                 names = [src] if src else self._taking_part(mode)
-                result = None if mode == "random" else self._joinable(
+                # The favourites are asked afresh each time: a heart set
+                # or taken away since must show.
+                result = None if mode == "random" or src == FAVORITES \
+                    else self._joinable(
                     (mode, query.lower()) + ((kind,) if kind else ()),
                     started, names)
                 if result is None:
@@ -2661,7 +2890,7 @@ class BrowseService:
                 # that was asked is said back - a Next shows a list under
                 # the source it asked, and refuses one that names another.
                 # So is the kind of zxArt's list it asked for (byte 15).
-                snap["src"] = src if src in SOURCE_CODES else ""
+                snap["src"] = src if src in ALONE_CODES else ""
                 snap["kind"] = kind
             return snap
 
@@ -2881,7 +3110,8 @@ class BrowseService:
 
         def bits(state):
             return sum(1 << SOURCE_CODES[name]
-                       for name, s in snap["sources"].items() if s == state)
+                       for name, s in snap["sources"].items()
+                       if s == state and name in SOURCE_CODES)
 
         out = bytearray(LIST_MAGIC)
         out += bytes((LIST_VERSION, 0 if snap["state"] == "complete" else 1,
@@ -2901,12 +3131,13 @@ class BrowseService:
         # projects), the same way.
         alone = snap.get("src") or ""
         out += bytes((bits("pending"), RECORD_LEN,
-                      SOURCE_CODES[alone] + 1 if alone in SOURCE_CODES else 0,
+                      ALONE_CODES.get(alone, 0),
                       (snap.get("kind") or 0) if alone in SOURCE_KINDS
                       else 0))
         for e, offered in zip(rows, self._offers(rows)):
             flags = ((FLAG_PICTURE if e["has_picture"] else 0)
                      | (FLAG_DOWNLOAD if offered else 0)
+                     | (FLAG_FAVOURITE if self._is_favourite(e) else 0)
                      | (FLAG_PICTURE_UNKNOWN if e["has_picture"] is None else 0))
             out += bytes((flags, SOURCE_CODES[e["source"]],
                           NO_RATING if e["rating"] is None else e["rating"], 0))
@@ -3397,6 +3628,7 @@ class BrowseService:
                                else bool(entry["has_picture"])),
                    "pictures": len(detail["pictures"]),
                    "download": self._offers([entry])[0],
+                   "favourite": self._is_favourite(entry),
                    "description": detail["description"],
                    "lines": lines, "cut": cut}
             if props:
@@ -3432,6 +3664,7 @@ class BrowseService:
         pending = out["state"] != "complete"
         flags = ((FLAG_PICTURE if out["picture"] else 0)
                  | (FLAG_DOWNLOAD if out["download"] else 0)
+                 | (FLAG_FAVOURITE if out.get("favourite") else 0)
                  | (FLAG_CUT if out["cut"] else 0)
                  | (FLAG_FEEDBACK if out.get("feedback") else 0))
         props = [] if pending else list(out.get("_prop_lines") or ())
@@ -3667,6 +3900,52 @@ class BrowseService:
                             and not got["flags"] & nextpic.FLAG_NO_PICTURE),
                 "coded": bool(got["flags"] & nextpic.FLAG_CODED),
                 "why": got["why"]}
+
+    # ---- the favourites (9.7.96) ---------------------------------------
+    def _is_favourite(self, entry):
+        """Whether `entry` has the user's heart. False with no favourites
+        (a service made without the app), for the program's own update, and
+        whenever the app cannot say."""
+        if self._favorites is None or entry.get("update"):
+            return False
+        try:
+            return bool(self._favorites.has(entry["source"], entry["id"]))
+        except Exception:               # noqa: BLE001 - it cannot say: no
+            return False
+
+    def favourite(self, t, i, on=None):
+        """Give entry `i` of result `t` its heart (`on` true), take it away
+        (false), or turn it over (None): the route /u/fav. Returns {'t',
+        'i', 'favourite' (what it is now), 'body'}: the bytes 'U' 'F' 1 and
+        0 or 1. Raises BrowseError: 410 for a result that is gone, 400 for
+        an entry it does not have, 501 when this service keeps no
+        favourites, 400 for the program's own update, which is no entry of
+        a catalogue."""
+        if self._favorites is None:
+            raise BrowseError(501, "this ZX-Next-Unite keeps no favourites")
+        with self._cond:
+            now = self._clock()
+            self._forget_old(now)
+            result = self._results.get(t) if isinstance(t, int) else None
+            if result is None:
+                raise BrowseError(410, "result expired")
+            result.last_used = now
+            self._number(result)
+            if not isinstance(i, int) or not 0 <= i < len(result.entries):
+                raise BrowseError(400, "no such entry in this result")
+            entry = dict(result.entries[i])
+        if entry.get("update"):
+            raise BrowseError(400, "the program's own update is no favourite")
+        if on is None:
+            on = not self._is_favourite(entry)
+        try:
+            state = bool(self._favorites.set(favourite_record(entry), on))
+        except Exception as exc:        # noqa: BLE001
+            raise BrowseError(502, "the favourite could not be kept: "
+                              f"{type(exc).__name__}: {exc}") from exc
+        return {"t": t, "i": i, "favourite": state,
+                "body": FAVOURITE_MAGIC + bytes((FAVOURITE_VERSION,
+                                                 1 if state else 0))}
 
     # ---- a download: its manifest, and its files one by one -----------
     def _offered(self, entry):

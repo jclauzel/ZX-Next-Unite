@@ -768,7 +768,15 @@ curl "http://localhost/u/list?mode=latest&src=itchio&json=1"
   collection; Random is the library shuffled; Search is its matches. While
   the app is not connected to itch.io the answer is
   `502 ERR itch.io: not connected in ZX-Next-Unite`.
-* An unknown name is a `400` (`bad src`).
+* `src=fav` (9.7.96) is **the user's favourites**, the hearts of the app's
+  own tabs: Latest is every one, the newest heart first; Random the same
+  ones shuffled; Search those whose title or author holds the text. Not a
+  catalogue: nothing is fetched to list them, and each entry is an entry of
+  the source it was found in - its record says that source, and its
+  `/u/item`, its pictures and its download are that source's. Byte 14 of
+  the header is 5. See `/u/fav` below.
+* An unknown name is a `400` (`bad src`) - which is also what a bridge older
+  than 9.7.96 answers to `src=fav`.
 * Byte 14 of the compact header says which source the result was asked of
   (below), and the JSON form has `"src"`. A bridge older than 9.7.82
   ignores the parameter, answers with every source and leaves that byte 0:
@@ -937,7 +945,7 @@ Record:
 
 | Bytes | Content |
 |---|---|
-| 0 | flags: bit 0 the entry has a picture; bit 1 a download is offered; bit 2 favourite (always 0 for now); bit 3 not known yet whether it has a picture (one more request tells) |
+| 0 | flags: bit 0 the entry has a picture; bit 1 a download is offered; bit 2 the entry is one of the user's favourites (9.7.96; always 0 before); bit 3 not known yet whether it has a picture (one more request tells) |
 | 1 | source: 0 GetIt, 1 ZXDB, 2 zxArt, 3 itch.io |
 | 2 | rating in tenths of a star, 0 to 50 (zxArt's votes); 255 = none |
 | 3 | zero |
@@ -1170,7 +1178,7 @@ Header, 16 bytes:
 | 0..1 | `0x55 0x49` ("UI") |
 | 2 | format version: 1 |
 | 3 | state: 0 the entry follows, 1 pending (nothing follows, ask again) |
-| 4 | flags: bit 0 it has a picture; bit 1 a download is offered (the list's rule); bit 2 favourite (always 0 for now); bit 3 the description was cut to fit; bit 4 (`0x10`, 9.7.86) it has feedback, at least one review or comment: with `p=1` only, see `/u/feedback`. Without `p=1` the bit is always 0, as before 9.7.86 |
+| 4 | flags: bit 0 it has a picture; bit 1 a download is offered (the list's rule); bit 2 it is one of the user's favourites (9.7.96; always 0 before); bit 3 the description was cut to fit; bit 4 (`0x10`, 9.7.86) it has feedback, at least one review or comment: with `p=1` only, see `/u/feedback`. Without `p=1` the bit is always 0, as before 9.7.86 |
 | 5 | source: 0 GetIt, 1 ZXDB, 2 zxArt, 3 itch.io |
 | 6 | rating, 0 to 50; 255 = none |
 | 7 | the pictures the entry has, for `/u/pic`'s `k` (0 to 255) |
@@ -1452,6 +1460,30 @@ do not apply):
 `count` is the number of reviews or comments. `state` is `pending` while
 the source is asked (`count` 0, an empty list). A comment has `null` for
 `score` and `stars`.
+
+### `GET /u/fav?t=4660&i=0&on=1` — an entry's heart (9.7.96)
+
+```bash
+curl "http://localhost/u/fav?t=4660&i=0&on=1" --output fav.bin
+curl "http://localhost/u/fav?t=4660&i=0&on=0&json=1"
+```
+Entry `i` of the result `t` becomes one of the user's favourites (`on=1`),
+stops being one (`on=0`), or is turned over (no `on`). Julien, of ZX Next
+Remote 1.29.0: "On a game he should be able to see and set the heart ...
+This saves it in ZX Next Unite." The answer is four bytes, `U` `F` `1` and
+`0` or `1`: what the entry is now. With `&json=1`:
+`{"ok": true, "t": 4660, "i": 0, "favourite": true}`.
+
+The heart is the app's own: the Favorites tab, its count and the hearts of
+every gallery follow at once, and the record kept is the one that source's
+tab would have made. From then on bit 2 of the entry's flags is set in every
+list and in `/u/item` (whose JSON has `"favourite"`), and `/u/list?src=fav`
+lists it. It is a `GET` that changes something, because the Next's client
+has no other verb; the same request with the other value undoes it.
+
+`400` for a bad `t`, `i` or `on`, for an entry the result does not have and
+for the program's own update; `410` for a result that is gone; `501` from a
+service that keeps no favourites.
 
 ### `GET /u/update?f=n2n&v=1.21.0` — a newer build of the program that asks (9.7.85)
 
