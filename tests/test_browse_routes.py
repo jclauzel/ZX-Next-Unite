@@ -3376,7 +3376,11 @@ def phase_real_sources():
         if path.startswith("/action:filter/export:zxRelease/"):
             return {"responseData": {"zxRelease": [
                 {"inlays": ["https://zxart.ee/inlay.jpg"], "ads": [],
-                 "instructions": ["https://zxart.ee/a.webp"]}]}}
+                 "instructions": ["https://zxart.ee/a.webp",
+                                  "https://zxart.ee/release/id:1/mode:download/filename:Read_Me.txt",
+                                  "https://zxart.ee/release/id:2/mode:download/filename:Manual(EN).PDF"]},
+                {"inlays": ["https://zxart.ee/release/id:3/mode:download/filename:Side(A).JPG"],
+                 "ads": None, "instructions": None}]}}
         if path.startswith("/export:author/filter:zxProdId="):
             return {"responseData": {"author": [{"id": 5001, "title": "First Coder"}]}}
         if path.startswith("/export:author/filter:authorId=5002"):
@@ -3391,6 +3395,12 @@ def phase_real_sources():
                                                    fetch_bytes)
         zxnu_browse._ZXDB_ENTRIES.clear()
         wait = zxnu_browse.DETAIL_REQUEST_TIMEOUT
+        served, heads = [True], []
+
+        def zxart_serves(url, timeout):
+            heads.append((url, timeout))
+            return served[0]
+        real_serves, zxnu_browse._zxart_serves = zxnu_browse._zxart_serves, zxart_serves
         got = REAL_FETCH_DETAIL({"source": "getit", "id": "022dd3",
                                  "picture_url": "https://zxnext.uk/nx/022dd3/i/"})
         check("GetIt: the entry's own record, in ONE request: its description on one line, version, "
@@ -3439,17 +3449,29 @@ def phase_real_sources():
                   "/export:author/filter:authorId=5002/", "/export:group/filter:groupId=9001/",
                   "/export:group/filter:groupId=9002/"],
               [a[1] for a in asked])
+        side = "https://zxart.ee/release/id:3/mode:download/filename:Side(A).JPG"
         check("zxArt: the description as written, groups then authors - a group with no name left "
-              "out, never its number - the releases' pictures added once each",
+              "out, never its number - the releases' PICTURES added once each: a .txt and a .pdf "
+              "among their files are not pictures",
               got == {"title": "Go 9x9", "author": "Some Group, First Coder, Second Coder",
                       "date": 2026, "description": "<p>A board game.</p>",
                       "pictures": ["https://zxart.ee/a.webp", "https://zxart.ee/b.webp",
-                                   "https://zxart.ee/inlay.jpg"],
+                                   "https://zxart.ee/inlay.jpg", side],
                       "facts": {"votes": 7}}, got)
+        check("zxArt: asked ONCE whether it serves the releases' files, for the first of them",
+              heads == [("https://zxart.ee/inlay.jpg", wait)], heads)
+        served[0] = False
+        got = REAL_FETCH_DETAIL({"source": "zxart", "id": "606941"})
+        check("zxArt: when it has nothing at a release's file, the releases add no picture "
+              "(no blank one on the Next)",
+              got["pictures"] == ["https://zxart.ee/a.webp", "https://zxart.ee/b.webp"], got)
+        served[0] = True
+        del heads[:]
         broken.update(("/action:filter/export:zxRelease/", "/export:author/filter:zxProdId="))
         got = REAL_FETCH_DETAIL({"source": "zxart", "id": "606941"})
-        check("zxArt: without its releases and its author list, fewer pictures and the names one by one",
-              got["pictures"] == ["https://zxart.ee/a.webp", "https://zxart.ee/b.webp"]
+        check("zxArt: without its releases and its author list, fewer pictures and the names one by one "
+              "- and nothing asked about files it did not list",
+              not heads and got["pictures"] == ["https://zxart.ee/a.webp", "https://zxart.ee/b.webp"]
               and got["author"] in ("Some Group, Second Coder", "Some Group, 5001, Second Coder",
                                     "Some Group, First Coder, Second Coder"), got)
         broken.add("/export:zxProd/")
@@ -3470,6 +3492,7 @@ def phase_real_sources():
               full == {"title": "T", "author": "A", "category": "C", "size": "", "date": "2001",
                        "version": "", "description": "D", "pictures": ["https://x/p.png"],
                        "facts": {"file": "a.zip", "downloads": "595"}}, full)
+        zxnu_browse._zxart_serves = real_serves
     finally:
         (zxnu_api.getit_fetch, zxnu_api.zxdb_fetch_json, zxnu_api.zxart_fetch_json,
          zxnu_api._http_fetch_bytes_with_retry) = saved

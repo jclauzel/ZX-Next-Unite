@@ -1721,6 +1721,37 @@ def _zxdb_pictures(detail):
     return [s["url"] for s in shots if isinstance(s, dict) and s.get("url")]
 
 
+# What a release of a zxArt production carries beside its program comes as
+# plain lists of files: inlays, ads, instructions. They are not all pictures
+# (Knightmare ZX, prod 171897: two .txt and a .pdf among its instructions),
+# and the Next was told "Picture 8 of 8" and shown six blank ones (fixed in
+# 9.7.97). Only a
+# file whose name ends like a picture counts as one.
+PICTURE_SUFFIXES = (".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp")
+
+
+def _is_picture_file(url):
+    """Whether the file `url` names is a picture, by the end of its name."""
+    name = urllib.parse.urlsplit(str(url)).path.rsplit("/", 1)[-1]
+    return name.lower().endswith(PICTURE_SUFFIXES)
+
+
+def _zxart_serves(url, timeout):
+    """Whether zxArt has something at `url`: one HEAD request, False only
+    when it answers that there is nothing (404, 410). Anything else - no
+    answer, a refusal of HEAD - is not a no."""
+    request = urllib.request.Request(
+        api.zxart_safe_url(url), method="HEAD",
+        headers={"User-Agent": cfg.ZXART_USER_AGENT})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout):
+            return True
+    except urllib.error.HTTPError as e:
+        return e.code not in (404, 410)
+    except Exception:                   # noqa: BLE001 - not a no
+        return True
+
+
 def _zxart_detail(entry, timeout):
     """zxArt's record of a production, the way its tab loads one
     (zxnu_zxart_pane.py: _zxart_load_prod): the production, its releases
@@ -1739,10 +1770,21 @@ def _zxart_detail(entry, timeout):
             timeout=timeout).get("responseData") or {}).get("zxRelease") or []
     except Exception:                   # noqa: BLE001 - fewer pictures
         releases = []
+    extra = []
     for release in releases:
         if isinstance(release, dict):
             for key in ("inlays", "ads", "instructions"):
-                pictures.extend(u for u in (release.get(key) or []) if u)
+                extra.extend(u for u in (release.get(key) or [])
+                             if u and _is_picture_file(u))
+    extra = [u for u in dict.fromkeys(extra) if u not in pictures]
+    # The releases' files all sit behind one route of zxArt's
+    # (/release/id:N/mode:download/...), and in December 2026 it answered
+    # 404 for every one its own export listed, inlays included: each was a
+    # blank picture on the Next. One question, for the first: when zxArt
+    # has nothing there, the releases add no picture.
+    if extra and not _zxart_serves(extra[0], timeout):
+        extra = []
+    pictures.extend(extra)
     names = {}
     try:
         rows = (api.zxart_fetch_json(
