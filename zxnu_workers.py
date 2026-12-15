@@ -1846,6 +1846,44 @@ def re_put_command(remote, size, ident):
     return b"P" + path
 
 
+#: A put's data blocks (9.7.98). run_remote_listen_server's max_payload, 512
+#: bytes, is what every listener gets - its own comment says why. A ZX Next
+#: Remote from this build on also answers 'Y' + RE_PUT_BLOCK_ASK with the
+#: largest block it takes just then, as 'O' + a digit in units of 512 bytes:
+#: '2' while its Wi-Fi flow control is live (a KS2 or a KS3 above Slow), '1'
+#: otherwise. The question goes ONLY to a build whose plain 'Y' answer proves
+#: it knows it: an older ZX Next Remote, the .sync5 dot, a QL and a seat
+#: nobody asked see exactly the bytes they always did.
+RE_PUT_BLOCK_FLOOR = (1, 30, 1)
+RE_PUT_BLOCK_ASK = b"block"      # the Next's console echoes "> ident block"
+RE_PUT_BLOCK_UNIT = 512
+RE_PUT_BLOCK_MAX = 1024          # the protocol's own cap
+
+
+def re_peer_tells_put_block(ident):
+    """True when a session's cached 'Y' ident (type, number) - or None -
+    names a ZX Next Remote Listener at RE_PUT_BLOCK_FLOOR or later."""
+    if not ident:
+        return False
+    if (ident[0] or "").strip().lower() not in ZXNR_NEX_FLAVORS:
+        return False
+    try:
+        v = tuple(int(p) for p in str(ident[1] or "").strip().split("."))
+    except ValueError:
+        return False
+    return len(v) == 3 and v >= RE_PUT_BLOCK_FLOOR
+
+
+def re_put_block(payload, base):
+    """The data block for a put from a listener's answer to 'Y' +
+    RE_PUT_BLOCK_ASK: never under ``base``, never over RE_PUT_BLOCK_MAX, and
+    ``base`` for anything that is not 'O' + one digit."""
+    if len(payload) != 2 or payload[0:1] != b"O" or not payload[1:].isdigit():
+        return base
+    return max(base, min(RE_PUT_BLOCK_MAX,
+                         int(payload[1:]) * RE_PUT_BLOCK_UNIT))
+
+
 def re_verify_wait(size_bytes):
     """Seconds to wait for ONE 'K' answer over a file of size_bytes."""
     return min(3600.0, RE_VERIFY_WAIT_FLOOR
@@ -2643,6 +2681,12 @@ def _re_session(sid, conn, addr, my_q, sig, cmd_queue, stop_event, shared,
     # = asked, unsupported. The verify gate reads it so an old listener is
     # never sent a 'K'.
     sess_ident = None
+    # The data block this session's puts are served in (9.7.98): max_payload
+    # until a Next that can have its Wi-Fi module wait says it takes more
+    # (see RE_PUT_BLOCK_FLOOR), and max_payload again for the rest of the
+    # session from the first block that has to be sent twice.
+    put_block = max_payload
+    put_block_asked = False
     # The put the Next is pulling right now — ("put", remote, bridge_reply
     # | None[, jid[, "extra"]]) — or None. Declared OUTSIDE the try (9.7.20)
     # because the finally settles a UI put the session died under: the pull
@@ -2947,6 +2991,7 @@ def _re_session(sid, conn, addr, my_q, sig, cmd_queue, stop_event, shared,
                 # listener predates it - its raw "Poll" fails the block parse
                 # at once (no wait paid; the stray bytes hit the loop's
                 # catch-all idle reply).
+                nonlocal put_block_asked
                 res = {'type': "", 'number': ""}
 
                 def _hv(payload, _r=res):
@@ -2966,6 +3011,11 @@ def _re_session(sid, conn, addr, my_q, sig, cmd_queue, stop_event, shared,
                 # bare call's seat is a private {}.
                 with plock:
                     seat['ident'] = ident
+                # 9.7.98: the Next's next Poll carries the block question,
+                # once a session, to a build that knows it.
+                if not put_block_asked and re_peer_tells_put_block(ident):
+                    put_block_asked = True
+                    local_cmds.appendleft(("put_block_ask",))
                 return ident
 
             def _verify_wanted():
@@ -4102,6 +4152,18 @@ def _re_session(sid, conn, addr, my_q, sig, cmd_queue, stop_event, shared,
                                                   'error': 'connection dropped'})
                             else:
                                 sig.error.emit(f"delete {path}: connection dropped")
+                    elif op == "put_block_ask":
+                        # 9.7.98: queued by _query_ident, so only ever for a
+                        # build that knows the question. No answer, or one
+                        # that does not parse, leaves the block as it was.
+                        ans = []
+
+                        def _hb(payload, _a=ans):
+                            _a.append(payload)
+                            return True
+                        _re_sendpacket(conn, b"Y" + RE_PUT_BLOCK_ASK, 0)
+                        if _re_reply_call(conn, _hb) and ans:
+                            put_block = re_put_block(ans[0], max_payload)
                     elif op == "seat_version":
                         # 9.7.89: the widget asks a seat that is NOT driven
                         # who it is, on that seat's own queue - "version"
@@ -5731,7 +5793,7 @@ def _re_session(sid, conn, addr, my_q, sig, cmd_queue, stop_event, shared,
                     _put_abort_frame(put_pkt if (data != b"Retry" or put_aborting)
                                      else (put_pkt - 1) & 0xff)
                 elif data == b"Get" or data == b"Gee":
-                    n = min(max_payload, len(put_data) - put_ofs)
+                    n = min(put_block, len(put_data) - put_ofs)
                     last_packet = put_data[put_ofs:put_ofs + n]
                     _re_sendpacket(conn, last_packet, put_pkt)
                     if n:
@@ -5763,6 +5825,18 @@ def _re_session(sid, conn, addr, my_q, sig, cmd_queue, stop_event, shared,
                     if put_retry <= 3 or put_retry % 10 == 0:
                         _re_trace("Next asked to retry packet %d (%d so far)"
                                   % ((put_pkt - 1) & 0xff, put_retry))
+                    if put_block > max_payload:
+                        # 9.7.98: the bigger block did not cross. Back to the
+                        # small one, this packet first: the Next took nothing
+                        # of it, so its first part goes under the same number
+                        # and the rest follows in the next ones. (Not when it
+                        # was the file's last: that put has been reported.)
+                        put_block = max_payload
+                        _re_trace("back to %d-byte blocks" % put_block)
+                        if pending and len(last_packet) > put_block:
+                            put_ofs -= len(last_packet) - put_block
+                            last_packet = last_packet[:put_block]
+                            xfer['done'] = put_ofs
                     _re_sendpacket(conn, last_packet, (put_pkt - 1) & 0xff)
                     if last_packet:
                         _xfer_stamp()       # 9.7.47: NEXT_XFER_HOLD
@@ -5777,6 +5851,7 @@ def _re_session(sid, conn, addr, my_q, sig, cmd_queue, stop_event, shared,
                     _re_trace(
                         "Next restarted the transfer at packet %d (%d of the "
                         "6 it allows before giving up)" % (put_pkt, put_restart))
+                    put_block = max_payload   # 9.7.98: as after a Retry
                     put_ofs = 0
                     put_pkt = 0
                     xfer['done'] = 0          # the Next is starting over
@@ -6147,7 +6222,9 @@ def run_remote_listen_server(sig, cmd_queue, stop_event, port=2048,
     # A put served from here with 1024-byte frames hit the same wall
     # (2026-08-07: "put FAIL ... r1" on the N-Go, dead session, bridge 502).
     # Real Nexts and the dot are indifferent; the cost is one extra 5-byte
-    # frame header per KB.
+    # frame header per KB - and, over Wi-Fi, one more round trip, which is why
+    # a Next with live flow control is served more since 9.7.98 (see
+    # RE_PUT_BLOCK_FLOOR).
     """Run the NextSync ``.sync5 -listen`` remote file server in a worker thread.
 
     Waits for a Next running ``.sync5 -listen`` to connect, then drives it from
