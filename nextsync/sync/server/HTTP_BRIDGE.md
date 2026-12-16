@@ -803,7 +803,7 @@ back as it does for zxArt, and the JSON form says `"kind": "purchases"`,
 looks in the whole library.
 
 **itch.io's public lists (`k` = 3 to 6, 9.8.0).** What anybody sees of
-itch.io, with no account and no API key. ZX Next Remote 1.30.3's **T** goes
+itch.io, with no account and no API key. ZX Next Remote 1.30.4's **T** goes
 on to them after the projects:
 
 | `k` | JSON `kind` | The list is | Read from |
@@ -830,7 +830,7 @@ on to them after the projects:
   `downloads/<title> (itch.io <author> <game>)`, emptied first.
 * **With no account connected** `k=1` and `k=2` are the `502` as before,
   and `k=0` **given** is answered with list 3, whose number byte 15 says. A
-  Next before 1.30.3 sends no `k` for the first list: it has the `502` it
+  Next before 1.30.4 sends no `k` for the first list: it has the `502` it
   knows. A bridge before 9.8.0 answers `3` to `6` with a `400`.
 
 **zxArt's three lists (`k`, 9.7.85).** The ZXArt.ee tab has three views of

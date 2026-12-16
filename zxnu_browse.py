@@ -2985,7 +2985,7 @@ class BrowseService:
             if (src == "itchio" and said and src in self._sources
                     and not self._itchio_key() and not kind):
                 # No account, and the question names the list it opens on
-                # (k=0, which no Next before 1.30.3 sends): itch.io's
+                # (k=0, which no Next before 1.30.4 sends): itch.io's
                 # newest free games for a Next instead (Julien: "if the
                 # user has no api key setup the default view"). Byte 15
                 # says which list it is. Without a k=, the refusal below.

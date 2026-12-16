@@ -169,7 +169,7 @@ emulator launch buttons below:
   (its **U** key walks Unite!, GetIt, ZXDB, zxArt and itch.io): itch.io by
   itself lists your whole library, what you own or made first.
   Since 9.8.0 itch.io also has its **public lists** there, with no itch.io
-  account or API key (ZX Next Remote 1.30.3, key **T**): the free games
+  account or API key (ZX Next Remote 1.30.4, key **T**): the free games
   tagged *zx-spectrum-next*, newest first or in itch.io's order, every game
   with that tag, and itch.io's free games for any machine. A free game
   downloads for anybody, a sold one for the account that bought it.
