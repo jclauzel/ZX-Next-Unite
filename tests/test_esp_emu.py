@@ -54,6 +54,8 @@ class FakeGateway:
         self.connect_ok = True
         self.send_ok = True
         self.server_ok = True
+        self.peers = {}             # link -> (ip, port)
+        self.peer_asks = 0
 
     def net_connect(self, link, host, port):
         self.connects.append((link, host, port))
@@ -69,6 +71,10 @@ class FakeGateway:
     def net_server(self, enable, port):
         self.servers.append((enable, port))
         return self.server_ok
+
+    def net_peer(self, link):
+        self.peer_asks += 1
+        return self.peers[link]
 
 
 def make_engine(verbose=False, log=None):
@@ -309,6 +315,100 @@ def test_engine_rst():
     eng.net_data(0, b"x")
     check("RST fell back to single-link framing",
           b"+IPD,1:x" in eng.take_output())
+
+
+def test_engine_cipdinfo():
+    print("\n== engine: AT+CIPDINFO names a frame's sender ==")
+    eng, gw = make_engine()
+    gw.peers = {0: ("10.0.0.9", 2048), 1: ("192.168.1.20", 50123)}
+    ask(eng, b"ATE0\r\n")
+    ask(eng, b"AT+CIPMUX=1\r\n")
+    eng.net_accepted(0)
+    eng.net_accepted(1)
+    eng.take_output()
+    eng.net_data(1, b"Ok")
+    check("off until it is asked for, and nobody is looked up",
+          eng.take_output() == b"\r\n+IPD,1,2:Ok" and gw.peer_asks == 0)
+    check("CIPDINFO=1 accepted",
+          ask(eng, b"AT+CIPDINFO=1\r\n") == b"\r\nOK\r\n")
+    eng.net_data(1, b"Ok")
+    check("a mux frame names its sender behind the length, unquoted",
+          eng.take_output() == b"\r\n+IPD,1,2,192.168.1.20,50123:Ok")
+    eng.net_data(0, b"Poll")
+    check("and each link its own",
+          eng.take_output() == b"\r\n+IPD,0,4,10.0.0.9,2048:Poll")
+    eng.net_data(1, bytes(espemu.IPD_CHUNK + 1))
+    check("every frame of a long run names it",
+          eng.take_output().count(b",192.168.1.20,50123:") == 2)
+    check("a value that is neither 0 nor 1 is an ERROR and changes nothing",
+          b"ERROR" in ask(eng, b"AT+CIPDINFO=2\r\n"))
+    ask(eng, b"AT+CIPMUX=0\r\n")
+    eng.net_data(0, b"Poll")
+    check("a single-link frame names it too, still with no link id",
+          eng.take_output() == b"\r\n+IPD,4,10.0.0.9,2048:Poll")
+    ask(eng, b"AT+CIPDINFO=0\r\n")
+    eng.net_data(0, b"Poll")
+    check("CIPDINFO=0: byte for byte what the dot reads",
+          eng.take_output() == b"\r\n+IPD,4:Poll")
+    ask(eng, b"AT+CIPDINFO=1\r\n")
+    ask(eng, b"AT+RST\r\n")
+    ask(eng, b"ATE0\r\n")
+    eng.net_data(0, b"x")
+    check("RST turns it off", eng.take_output() == b"\r\n+IPD,1:x")
+
+
+def test_server_cipdinfo():
+    print("\n== server: the sender's real address, both ways in ==")
+    upstream = FakeUpstream()
+    server = EspAtServer(port=0)
+    server.start()
+    mame = FakeMame(server._listen.getsockname()[1])
+    mame.collect(b"ready")
+    mame.say(b"ATE0\r\n")
+    mame.collect(b"OK")
+    mame.say(b"AT+CIPMUX=1\r\n")
+    mame.collect(b"OK")
+    mame.say(b"AT+CIPDINFO=1\r\n")
+    mame.collect(b"OK")
+    mame.say(f'AT+CIPSTART=4,"TCP","127.0.0.1",{upstream.port}\r\n'.encode())
+    mame.collect(b"OK")
+    deadline = time.monotonic() + 3
+    while upstream.conn is None and time.monotonic() < deadline:
+        time.sleep(0.02)
+    upstream.send(b"hello")
+    want = f"+IPD,4,5,127.0.0.1,{upstream.port}:hello".encode()
+    got = mame.collect(want)
+    check("a server the guest dialled", want in got, got)
+
+    with socket.socket() as s:                  # a port nobody holds
+        s.bind(("127.0.0.1", 0))
+        free = s.getsockname()[1]
+    mame.say(f"AT+CIPSERVER=1,{free}\r\n".encode())
+    mame.collect(b"OK")
+    listen = server._session_snapshot()[0].net_listen_port
+    clients = [socket.create_connection(("127.0.0.1", listen), timeout=5)
+               for _ in range(2)]
+    for n, c in enumerate(clients):
+        c.sendall(b"hi%d" % n)
+        want = f",3,127.0.0.1,{c.getsockname()[1]}:hi{n}".encode()
+        got = mame.collect(want)
+        check(f"client {n + 1} that dialled the guest, by its own port",
+              want in got, got)
+    session = server._session_snapshot()[0]
+    for c in clients:
+        c.close()
+    deadline = time.monotonic() + 3
+    while len(session.peers) > 1 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    check("a link that closed is forgotten, and only it",
+          list(session.peers) == [4], session.peers)
+    session.peers[3] = ("::1", 80)
+    check("an address that is not IPv4 is nobody's",
+          session.net_peer(3) == ("0.0.0.0", 80)
+          and session.net_peer(2) == ("0.0.0.0", 0))
+    mame.close()
+    server.stop()
+    upstream.close()
 
 
 def test_trace_gate():
@@ -1612,6 +1712,8 @@ def main():
     test_engine_ipd_framing()
     test_engine_mux_and_server()
     test_engine_rst()
+    test_engine_cipdinfo()
+    test_server_cipdinfo()
     test_trace_gate()
     test_server_end_to_end()
     test_server_lifecycle()
