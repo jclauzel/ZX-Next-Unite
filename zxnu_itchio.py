@@ -18,6 +18,7 @@ Every network call raises on failure; callers run them on a background thread
 """
 
 import contextlib
+import html
 import io
 import json
 import logging
@@ -292,6 +293,329 @@ def search_games(api_key, query, timeout=20):
         if ng and ng["id"]:
             out.append(ng)
     return out[:ITCH_PAGE_SIZE]
+
+
+# ── itch.io's public lists (9.8.0) ─────────────────────────────────────────
+# What anybody sees of itch.io with no account: its browse pages, each of
+# which is an RSS feed too when its address ends in .xml. No key is sent.
+# And the download of a game that costs nothing, the way its own page gives
+# it to a visitor ("No thanks, just take me to the downloads").
+
+#: The four lists, in the order the Next's T key walks them. The last is
+#: every free game of itch.io, for any machine: it has thousands of pages,
+#: and the first few are read.
+PUBLIC_FEEDS = (
+    ("newest", "https://itch.io/games/newest/free/tag-zx-spectrum-next.xml", 12),
+    ("free", "https://itch.io/games/free/tag-zx-spectrum-next.xml", 12),
+    ("next", "https://itch.io/games/tag-zx-spectrum-next.xml", 12),
+    # http://itch.io/games/price-free.xml is sent here by itch.io itself.
+    ("itchfree", "https://itch.io/games/free.xml", 4),
+)
+PUBLIC_PAGE = 36               # items a full page of a feed has
+PUBLIC_KEEP = 600.0            # seconds a feed read is not read again
+PUBLIC_PATIENCE = 20.0         # seconds its pages may take: what came by then
+#                                is the list (its asker gives up at 30)
+_public_kept = {}              # feed's address -> (when, its games)
+_public_lock = threading.Lock()
+
+
+def public_id(url):
+    """'author/game', the id of a game known by its page alone: a feed does
+    not say itch.io's number for it. '' for an address that is no game's."""
+    m = re.fullmatch(r"https?://([A-Za-z0-9_-]+)\.itch\.io/([^/?#]+)/?",
+                     str(url or "").strip())
+    return f"{m.group(1)}/{m.group(2)}".lower() if m else ""
+
+
+def price_is_free(price):
+    """Whether a feed's price ('$0.00', '0.00€') asks for nothing. A price
+    that is missing or cannot be read is not free."""
+    digits = re.findall(r"\d+", str(price or ""))
+    return bool(digits) and not any(int(d) for d in digits)
+
+
+def price_text(price, currency):
+    """A feed's price in letters every font has: '$4.99' stays, and
+    '\u00a38.95' or '9.95\u20ac' is '8.95 GBP', '9.95 EUR'."""
+    price = str(price or "").strip()
+    if price.isascii():
+        return price
+    return (re.sub(r"[^\d.,]", "", price) + " " + str(currency or "")).strip()
+
+
+def parse_public_feed(raw):
+    """The games of a feed's bytes, in the shape of _normalise_game with
+    'price' ('Free', '$4.99'), 'free' and 'public' more."""
+    import xml.etree.ElementTree as ET
+    out = []
+    for item in ET.fromstring(raw).iter("item"):
+        def text(tag):
+            return (item.findtext(tag) or "").strip()
+        url = text("link") or text("guid")
+        gid = public_id(url)
+        if not gid:
+            continue
+        free = price_is_free(text("price"))
+        out.append({
+            "id": gid, "title": text("plainTitle") or text("title"),
+            "url": url, "cover_url": text("imageurl"),
+            # The feed has no author: the page's own address names them.
+            "author": gid.split("/")[0],
+            "short_text": re.sub(r"<[^>]*>", " ", text("description")).strip(),
+            "classification": "", "price": ("Free" if free else
+                      price_text(text("price"), text("currency"))),
+            "free": free, "public": True,
+            "_fav_source": "itchio", "source": "itchio"})
+    return out
+
+
+def _public_get(url, timeout=20):
+    req = urllib.request.Request(url, headers={"User-Agent": ITCH_USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def public_games(which, get=None, clock=None):
+    """The games of PUBLIC_FEEDS[which], every page of it up to its limit,
+    each game once. Read one page after the other, until one is not full,
+    and kept for PUBLIC_KEEP seconds. The first page failing raises; a later
+    one ends the list there, as PUBLIC_PATIENCE running out does, and that
+    shorter list is not kept."""
+    import time
+    get, clock = get or _public_get, clock or time.monotonic
+    _name, url, pages = PUBLIC_FEEDS[which]
+    with _public_lock:
+        when, games = _public_kept.get(url, (None, None))
+        if games is not None and clock() - when < PUBLIC_KEEP:
+            return [dict(g) for g in games]
+    games, seen, whole, began = [], set(), True, clock()
+    for page in range(1, pages + 1):
+        left = PUBLIC_PATIENCE - (clock() - began)
+        if page > 1 and left < 2.0:
+            whole = False
+            break
+        try:
+            rows = parse_public_feed(
+                get(url if page == 1 else f"{url}?page={page}"))
+        except Exception:
+            if page == 1:
+                raise
+            whole = False
+            break
+        for g in rows:
+            if g["id"] not in seen:
+                seen.add(g["id"])
+                games.append(g)
+        if len(rows) < PUBLIC_PAGE // 2:     # a page short of a few items is
+            break                            # not the last: some are no game
+    if whole:
+        with _public_lock:
+            _public_kept[url] = (clock(), [dict(g) for g in games])
+    return games
+
+
+def public_details(url, get=None):
+    """What a game's page says of it as data ('<page>/data.json'): {'id'
+    (itch.io's number, as text, or ''), 'author', 'tags', 'pictures' (its
+    cover, then its screenshots)}."""
+    data = json.loads((get or _public_get)(url.rstrip("/") + "/data.json")
+                      .decode("utf-8", "replace"))
+    if not isinstance(data, dict):
+        data = {}
+    names = [str(a.get("name")) for a in data.get("authors") or []
+             if isinstance(a, dict) and a.get("name")]
+    pictures = [str(p) for p in [data.get("cover_image")]
+                + list(data.get("screenshots") or []) if p]
+    return {"id": str(data.get("id") or ""), "author": ", ".join(names),
+            "tags": [str(t) for t in data.get("tags") or []],
+            "pictures": pictures}
+
+
+#: Names of files a Next can do something with, and of the files that are
+#: for another machine whatever their author says.
+_NEXT_FILES = (".nex", ".tap", ".tzx", ".sna", ".snx", ".z80", ".bas",
+               ".dsk", ".trd", ".scl", ".p", ".dot", ".nxt", ".mdr")
+_OTHER_FILES = (".exe", ".msi", ".dmg", ".pkg", ".apk", ".xapk", ".appimage",
+                ".deb", ".rpm", ".jar", ".ipa")
+PUBLIC_FILE_MAX = 64 << 20     # an archive larger than this is no Next's
+PUBLIC_GAME_MAX = 256 << 20    # nor more than this for all of a game's files
+PUBLIC_GAME_TIME = 540.0       # seconds they may take: the service has given
+#                                the download up at 600
+
+
+def uploads_for_a_next(uploads):
+    """Of the files a free game offers, those to give a Next. `uploads`:
+    dicts with 'name', 'size' (bytes, or None) and 'elsewhere' (its author
+    says it is for Windows, macOS, Linux or Android). The files with a
+    Spectrum's extension, and the archives nobody marked for another
+    machine; none of those, the archives that are, since many authors tick
+    every box. Never an installer, nor anything over PUBLIC_FILE_MAX."""
+    fit = [u for u in uploads
+           if not str(u["name"]).lower().endswith(_OTHER_FILES)
+           and (u.get("size") or 0) <= PUBLIC_FILE_MAX]
+    return ([u for u in fit if str(u["name"]).lower().endswith(_NEXT_FILES)
+             or not u.get("elsewhere")] or fit)
+
+
+def _page_size(text):
+    m = re.match(r"\s*([\d.,]+)\s*(bytes?|kB|MB|GB)", text or "", re.I)
+    if not m:
+        return None
+    unit = {"b": 1, "k": 1 << 10, "m": 1 << 20, "g": 1 << 30}
+    try:
+        return int(float(m.group(1).replace(",", ""))
+                   * unit[m.group(2)[0].lower()])
+    except ValueError:
+        return None
+
+
+def _page_token(page):
+    for tag in re.findall(r"<input[^>]*>", page):
+        if 'name="csrf_token"' in tag:
+            m = re.search(r'value="([^"]*)"', tag)
+            return html.unescape(m.group(1)) if m else ""
+    return ""
+
+
+def _page_uploads(page):
+    """The files a game's page (or its download page) offers."""
+    out = []
+    parts = re.split(r'data-upload_id="(\d+)"', page)
+    for number, rest in zip(parts[1::2], parts[2::2]):
+        name = re.search(r'class="name"[^>]*title="([^"]*)"', rest)
+        size = re.search(r'class="file_size">\s*<span>([^<]*)<', rest)
+        where = re.search(r'class="download_platforms">(.*?)</span>\s*</div>',
+                          rest, re.S)
+        out.append({"id": number,
+                    "name": html.unescape(name.group(1)) if name else "",
+                    "size": _page_size(size.group(1)) if size else None,
+                    "elsewhere": bool(where and "icon-" in where.group(1))})
+    return out
+
+
+def _file_name(resp, url):
+    """The name a file is sent under: its Content-Disposition's, else its
+    address's. The base name alone."""
+    name = ""
+    try:
+        name = resp.headers.get_filename() or ""
+    except AttributeError:
+        pass
+    name = name or urllib.parse.unquote(urllib.parse.urlparse(url).path)
+    name = os.path.basename(name.replace("\\", "/"))
+    return re.sub(r'[<>:"|?*\x00-\x1f]', "_", name).strip(". ")
+
+
+def download_free_game(url, dest, api_key="", progress_cb=None):
+    """Fetch the files of the free game at `url` that a Next can use into
+    the folder `dest`, and return their paths ([]: it has none).
+
+    With a key, through itch.io's API, as the app's own downloads. Without
+    one, or when the API does not answer for this game, as a visitor of its
+    page with no account: the page's own form gives the list of files, and
+    each file its address. A game that costs something gives neither, and a
+    page that wants more than a visitor has (a check for robots, a password)
+    raises like any refused request: nothing here tries to pass it."""
+    import time
+    os.makedirs(dest, exist_ok=True)
+    taken, came, until = [], [0], time.monotonic() + PUBLIC_GAME_TIME
+
+    def guarded():
+        """What one file is read under: a size that was not said, or not
+        the true one, is found out here."""
+        here = [0]
+
+        def guard(size):
+            here[0] += size
+            came[0] += size
+            if here[0] > PUBLIC_FILE_MAX or came[0] > PUBLIC_GAME_MAX:
+                raise RuntimeError("itch.io's files are too large for a Next")
+            if time.monotonic() > until:
+                raise TimeoutError("itch.io's files took too long")
+        return guard
+
+    def place(name, number):
+        name = name or f"upload-{number}"
+        stem, ext = os.path.splitext(name)
+        while os.path.join(dest, name) in taken:
+            stem += "_"
+            name = stem + ext
+        path = os.path.join(dest, name)
+        taken.append(path)
+        return path
+
+    if api_key:
+        try:
+            number = public_details(url)["id"]
+            data = _api_get(f"/games/{number}/uploads", api_key)
+            offered = [{"id": u["id"], "name": str(u.get("filename") or ""),
+                        "size": u.get("size"),
+                        # "traits": ["p_windows"], or "p_windows": true
+                        "elsewhere": any(
+                            str(t).startswith("p_") for t in
+                            list(u.get("traits") or ())
+                            + [k for k, v in u.items() if v is True])}
+                       for u in ((data or {}).get("uploads") or [])
+                       if isinstance(u, dict) and u.get("id")
+                       # on somebody else's site: a page, not the file
+                       and u.get("storage") != "external"]
+            for u in uploads_for_a_next(offered):
+                name = re.sub(r'[<>:"|?*\x00-\x1f]', "_", os.path.basename(
+                    u["name"].replace("\\", "/"))).strip(". ")
+                _download_api_upload(u["id"], None, api_key,
+                                     place(name, u["id"]),
+                                     progress_cb=progress_cb,
+                                     guard=guarded())
+            if offered:
+                return taken
+        except Exception:
+            if time.monotonic() > until or came[0] > PUBLIC_FILE_MAX:
+                raise
+            for path in taken:         # the page, below, from the start
+                with contextlib.suppress(OSError):
+                    os.remove(path)
+            taken.clear()
+            came[0] = 0
+
+    import http.cookiejar
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    opener.addheaders = [("User-Agent", ITCH_USER_AGENT)]
+    game = url.rstrip("/")
+
+    def page_at(address):
+        with opener.open(address, timeout=30) as resp:
+            return resp.read().decode("utf-8", "replace")
+
+    def ask(address, token):
+        req = urllib.request.Request(
+            address, urllib.parse.urlencode({"csrf_token": token}).encode(),
+            {"X-Requested-With": "XMLHttpRequest", "Referer": game})
+        with opener.open(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        link = str((data or {}).get("url") or "")
+        if not link.startswith("https://"):
+            raise RuntimeError("itch.io gave no address for it")
+        return link, bool(data.get("external"))
+
+    page = page_at(game)
+    token = _page_token(page)
+    offered = _page_uploads(page)
+    if not offered:
+        # "Name your own price": the files are a page further on.
+        page = page_at(ask(game + "/download_url", token)[0])
+        token = _page_token(page) or token
+        offered = _page_uploads(page)
+    for u in uploads_for_a_next(offered):
+        link, external = ask(f"{game}/file/{u['id']}", token)
+        if external:
+            continue                   # on somebody else's site: not fetched
+        with opener.open(link, timeout=300) as resp:
+            _stream_response_to_file(resp, place(_file_name(resp, link),
+                                                 u["id"]),
+                                     progress_cb=progress_cb,
+                                     guard=guarded())
+    return taken
 
 
 # ── install / installed-status ─────────────────────────────────────────────
@@ -581,14 +905,18 @@ def _owned_key_for_game(game, api_key):
     return None, None
 
 
-def _stream_response_to_file(resp, dest_path, log_cb=None, progress_cb=None):
+def _stream_response_to_file(resp, dest_path, log_cb=None, progress_cb=None,
+                             guard=None):
     """Stream an open HTTP response body to *dest_path* (via a .part temp file
     that is renamed on completion). Returns the byte count.
 
     When *progress_cb* is given it is called as ``progress_cb(read, total)`` as
     the download proceeds (``total`` is the ``Content-Length`` in bytes, or 0 if
     the server didn't advertise one). Callbacks are throttled to roughly one per
-    512 KB so the UI log isn't flooded, plus a final 100% call on completion."""
+    512 KB so the UI log isn't flooded, plus a final 100% call on completion.
+
+    *guard*, when given, is called with the size of each piece as it comes; what
+    it raises ends the download, and the .part file goes."""
     tmp = dest_path + ".part"
     total = 0
     try:
@@ -596,19 +924,27 @@ def _stream_response_to_file(resp, dest_path, log_cb=None, progress_cb=None):
     except (TypeError, ValueError):
         content_length = 0
     last_emit = 0
-    with open(tmp, "wb") as fh:
-        while True:
-            chunk = resp.read(65536)
-            if not chunk:
-                break
-            fh.write(chunk)
-            total += len(chunk)
-            if progress_cb and (total - last_emit >= 524288):
-                last_emit = total
-                try:
-                    progress_cb(total, content_length)
-                except Exception:
-                    pass
+    try:
+        with open(tmp, "wb") as fh:
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                if guard is not None:
+                    guard(len(chunk))
+                fh.write(chunk)
+                total += len(chunk)
+                if progress_cb and (total - last_emit >= 524288):
+                    last_emit = total
+                    try:
+                        progress_cb(total, content_length)
+                    except Exception:
+                        pass
+    except Exception:
+        if guard is not None:
+            with contextlib.suppress(OSError):
+                os.remove(tmp)
+        raise
     os.replace(tmp, dest_path)
     if progress_cb:
         try:
@@ -633,7 +969,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _download_api_upload(upload_id, download_key_id, api_key, dest_path,
-                         log_cb=None, progress_cb=None):
+                         log_cb=None, progress_cb=None, guard=None):
     """Download one owned upload to *dest_path* via the itch.io API.
 
     ``/uploads/{id}/download`` 302-redirects to a signed CDN URL that rejects the
@@ -656,7 +992,8 @@ def _download_api_upload(upload_id, download_key_id, api_key, dest_path,
     try:
         with opener.open(req, timeout=60) as resp:
             # No redirect: the API streamed the file itself.
-            _stream_response_to_file(resp, dest_path, log_cb, progress_cb)
+            _stream_response_to_file(resp, dest_path, log_cb, progress_cb,
+                                     guard)
             return
     except urllib.error.HTTPError as exc:
         if exc.code in (301, 302, 303, 307, 308):
@@ -667,7 +1004,7 @@ def _download_api_upload(upload_id, download_key_id, api_key, dest_path,
         raise RuntimeError("itch.io did not return a download URL.")
     req2 = urllib.request.Request(cdn_url, headers={"User-Agent": ITCH_USER_AGENT})
     with urllib.request.urlopen(req2, timeout=300) as resp2:
-        _stream_response_to_file(resp2, dest_path, log_cb, progress_cb)
+        _stream_response_to_file(resp2, dest_path, log_cb, progress_cb, guard)
 
 
 def list_owned_uploads(game, api_key):
@@ -721,7 +1058,7 @@ def _creator_game_id(game, api_key):
     a minimal ``{"url": ...}`` dict (the update checks build those) is matched
     against the creator listing by canonical URL."""
     gid = str((game or {}).get("id") or "").strip()
-    if gid:
+    if gid.isdigit():          # a public list's game has 'author/game' there
         return gid
     want = _canonical_itch_url((game or {}).get("url"))
     if not want:

@@ -44,6 +44,7 @@ P_PROPS, P_UPDATE, P_UPDATE_TOKEN, P_UPDATE_NOSVC, P_KIND = range(18208, 18213)
 P_FEEDBACK = 18213
 P_KINDS = 18214
 P_FAV = 18215
+P_ITCHPUB = 18216
 VERSION = zxnu_config.ZX_NEXT_UNITE_VERSION
 LEVEL = [round(v * 255 / 7) for v in range(8)]
 
@@ -5532,8 +5533,8 @@ def phase_itchio_kinds():
         st, body, got = titles("/u/list?mode=search&q=transfer")
         check("a Search of every source still looks in the whole library",
               st == 200 and b"ZX Next Transfer" in got and b"Wanted" in got and body[15] == 0, got)
-        st, body, _ = http(P_KINDS, "/u/list?mode=latest&src=itchio&k=3")
-        check("k=3 -> 400", st == 400 and b"bad k" in body, (st, body[:40]))
+        st, body, _ = http(P_KINDS, "/u/list?mode=latest&src=itchio&k=7")
+        check("k=7 -> 400", st == 400 and b"bad k" in body, (st, body[:40]))
         st, body, _ = http(P_KINDS, "/u/list?mode=latest&src=getit&k=1")
         check("k with a source that has one list is ignored: byte 15 is 0", st == 200 and body[15] == 0,
               (st, body[:16].hex()))
@@ -5562,6 +5563,201 @@ def phase_itchio_kinds():
         bridge.stop()
 
 
+PUBLIC_XML = ('<?xml version="1.0" encoding="UTF-8" ?><rss version="2.0"><channel><title>t</title>{}'
+              '</channel></rss>')
+PUBLIC_ITEM = ('<item><guid>{u}</guid><title>{t} [Free]</title><plainTitle>{t}</plainTitle>'
+               '<imageurl>https://img.itch.zone/{t}.png</imageurl><price>{p}</price><currency>{c}</currency>'
+               '<link>{u}</link><description><![CDATA[Text of {t}. <img src="x"/>]]></description></item>')
+
+
+def public_feed(rows):
+    return PUBLIC_XML.format("".join(PUBLIC_ITEM.format(u=u, t=t, p=p, c=c)
+                                     for t, u, p, c in rows)).encode("utf-8")
+
+
+def phase_itchio_public():
+    print("=== itch.io's public lists (9.8.0): no account, no key (faked: no network) ===")
+    it, zb = zxnu_itchio, zxnu_browse
+    rows = [("Alpha", "https://ann.itch.io/alpha", "$0.00", "USD"),
+            ("Beta", "https://bob.itch.io/Beta", "\u00a38.95", "GBP"),
+            ("Gamma", "https://cat.itch.io/gamma", "0.00\u20ac", "EUR"),
+            ("CSpect", "https://mdf200.itch.io/cspect", "$0.00", "USD"),
+            ("Drive", "https://someone.itch.io/night-drive", "$4.99", "USD"),
+            ("Bad", "https://itch.io/b/1/bundle", "$0.00", "USD")]
+    got = it.parse_public_feed(public_feed(rows))
+    check("a feed's games: id from the page, price in letters, the text without its picture; no game, no entry",
+          [(g["id"], g["price"], g["free"]) for g in got]
+          == [("ann/alpha", "Free", True), ("bob/beta", "8.95 GBP", False), ("cat/gamma", "Free", True),
+              ("mdf200/cspect", "Free", True), ("someone/night-drive", "$4.99", False)]
+          and got[0]["short_text"] == "Text of Alpha." and got[0]["author"] == "ann", got)
+    check("no price is not free", not it.price_is_free("") and not it.price_is_free(None)
+          and not it.price_is_free("$0.50") and it.price_is_free("0"))
+    check("the addresses are the four asked for", [u for _n, u, _p in it.PUBLIC_FEEDS] == [
+        "https://itch.io/games/newest/free/tag-zx-spectrum-next.xml",
+        "https://itch.io/games/free/tag-zx-spectrum-next.xml",
+        "https://itch.io/games/tag-zx-spectrum-next.xml", "https://itch.io/games/free.xml"])
+
+    asked, now = [], [0.0]
+
+    def pages(url):
+        asked.append(url)
+        if "page=3" in url:
+            return public_feed([("Last", "https://z.itch.io/last", "$0.00", "USD"), rows[0]])
+        return public_feed([(f"G{len(asked)}x{i}", f"https://z.itch.io/g{len(asked)}-{i}", "$0.00", "USD")
+                            for i in range(36)])
+    it._public_kept.clear()
+    games = it.public_games(0, get=pages, clock=lambda: now[0])
+    again = it.public_games(0, get=pages, clock=lambda: now[0] + 599)
+    check("every page is read, up to one that is not full, and kept ten minutes",
+          len(games) == 74 and len(asked) == 3 and again == games, (len(games), asked))
+    it.public_games(0, get=pages, clock=lambda: now[0] + 601)
+    check("then it is read again", len(asked) == 6, asked)
+    it._public_kept.clear()
+
+    def half(url):
+        if "page=2" in url:
+            raise OSError("no network")
+        return pages(url)
+    check("a later page failing: the list so far, not kept",
+          len(it.public_games(0, get=half)) == 36 and not it._public_kept)
+    try:
+        it.public_games(0, get=lambda u: (_ for _ in ()).throw(OSError("down")))
+        check("the first page failing raises", False)
+    except OSError:
+        check("the first page failing raises", True)
+
+    it._public_kept.clear()
+    ticks = iter(range(0, 1000, 7))
+    slow = it.public_games(0, get=pages, clock=lambda: float(next(ticks)))
+    check("a slow itch.io: what came in twenty seconds, not kept", 36 <= len(slow) < 432 and not it._public_kept,
+          len(slow))
+
+    class Body(io.BytesIO):
+        headers = {}
+    root = tempfile.mkdtemp()
+    target, seen = os.path.join(root, "f.zip"), []
+
+    def guard(size):
+        seen.append(size)
+        if sum(seen) > 100000:
+            raise RuntimeError("too large")
+    try:
+        it._stream_response_to_file(Body(bytes(200000)), target, guard=guard)
+        check("a file larger than it said is stopped, and leaves nothing", False)
+    except RuntimeError:
+        check("a file larger than it said is stopped, and leaves nothing", os.listdir(root) == [], os.listdir(root))
+
+    def up(name, size=1000, elsewhere=False):
+        return {"name": name, "size": size, "elsewhere": elsewhere}
+    pick = lambda *u: [x["name"] for x in it.uploads_for_a_next(list(u))]    # noqa: E731
+    check("the files for a Next: its own kinds, and the archives marked for no other machine",
+          pick(up("a.nex", elsewhere=True), up("b.zip"), up("win.zip", elsewhere=True), up("c.exe"))
+          == ["a.nex", "b.zip"])
+    check("every box ticked by the author: the archive still, never an installer nor a huge one",
+          pick(up("all.zip", elsewhere=True), up("x.dmg"), up("big.zip", 65 << 20)) == ["all.zip"]
+          and pick(up("x.apk")) == [])
+    page = ('<form><input type="hidden" name="csrf_token" value="a&amp;b"/></form>'
+            '<a data-upload_id="11">D</a><div class="upload_name"><strong class="name" title="One &amp; only.nex">'
+            'x</strong> <span class="file_size"><span>593 kB</span></span> <span class="download_platforms"></span>'
+            '</div><a data-upload_id="12">D</a><div class="upload_name"><strong title="w.zip" class="name">w</strong>'
+            '<strong class="name" title="w.zip">w</strong> <span class="file_size"><span>2 MB</span></span>'
+            ' <span class="download_platforms"><span class="icon icon-windows8"></span></span></div>')
+    check("a page's form token and its files", it._page_token(page) == "a&b" and it._page_uploads(page) == [
+        {"id": "11", "name": "One & only.nex", "size": 593 << 10, "elsewhere": False},
+        {"id": "12", "name": "w.zip", "size": 2 << 20, "elsewhere": True}], it._page_uploads(page))
+
+    saved = it.public_games, it.public_details, it.download_free_game
+    fetched = []
+
+    def free_game(url, dest, api_key="", progress_cb=None):
+        fetched.append((url, api_key))
+        os.makedirs(dest, exist_ok=True)
+        path = os.path.join(dest, "game.nex")
+        with open(path, "wb") as f:
+            f.write(b"NextV1.2")
+        return [path]
+    it.public_games = lambda which, **_k: [dict(g) for g in it.parse_public_feed(public_feed(rows))]
+    it.public_details = lambda url, get=None: {"id": "77", "author": "Ann Example", "tags": ["8-bit", "retro"],
+                                               "pictures": ["cover", "https://img.itch.zone/2.png"]}
+    it.download_free_game = free_game
+    root = tempfile.mkdtemp()
+    try:
+        app = FakeItchApp(itchio_games(), owned=("1005",), on=False, purchased=("1005",))
+        service, _src = itch_service(app, downloads=None, downloads_root=root)
+        bridge = start(P_ITCHPUB, service)
+        try:
+            def lst(tail):
+                return http(P_ITCHPUB, "/u/list?mode=" + tail)
+            st, body, _ = lst("latest&src=itchio")
+            check("no account, an older Next (no k=): the same refusal as ever",
+                  st == 502 and b"not connected" in body, (st, body[:60]))
+            st, body, _ = lst("latest&src=itchio&k=1")
+            check("no account, k=1: the same", st == 502, (st, body[:60]))
+            st, body, _ = lst("latest&src=itchio&k=0")
+            check("no account, k=0 given: the newest free games, and byte 15 says so",
+                  st == 200 and body[14] == 4 and body[15] == 3 and body[4] == 5, (st, body[:16].hex()))
+            flags = [body[16 + 96 * i] & 2 for i in range(5)]
+            check("the free ones are offered; CSpect, set up by the app, and the paid ones are not",
+                  flags == [2, 0, 2, 0, 0], flags)
+            t = int.from_bytes(body[10:12], "little")
+            st, body, _ = lst(f"latest&src=itchio&k=3&t={t}&w=0")
+            check("the same result read again", st == 200 and body[15] == 3)
+            for k, word in ((3, "newest"), (4, "free"), (5, "next"), (6, "itchfree")):
+                st, body, _ = lst(f"latest&src=itchio&k={k}&json=1")
+                check(f"k={k} is '{word}'", st == 200 and json.loads(body)["kind"] == word, (st, body[:80]))
+            st, body, _ = lst("search&q=gam&src=itchio&k=5&json=1")
+            check("a search looks in the list", [e["title"] for e in json.loads(body)["entries"]] == ["Gamma"], body)
+            st, body, _ = lst("latest&src=zxart&k=3")
+            check("zxArt still has three", st == 400 and b"want 0, 1 or 2" in body, (st, body[:60]))
+            got = service.item_json(service.item(t, 0))
+            check("an entry's detail: its author's name and its pictures", got["author"] == "Ann Example"
+                  and got["pictures"] == 2, got)
+            lot = service.files(t, 0)
+            for _ in range(50):
+                if lot["state"] != "pending":
+                    break
+                time.sleep(0.1)
+                lot = service.files(t, 0)
+            check("a free game's files, with no account", lot["state"] == "ready"
+                  and fetched == [("https://ann.itch.io/alpha", "")], (lot["state"], fetched))
+            st, body, _ = http(P_ITCHPUB, f"/u/files?t={t}&i=1")
+            check("a paid one: 403", st == 403, (st, body[:60]))
+            app.on = True
+            st, body, _ = lst("latest&src=itchio&k=0&json=1")
+            check("connected: k=0 is the purchases, as ever", json.loads(body)["kind"] == "purchases", body[:120])
+            st, body, _ = lst("latest&src=itchio&k=5&json=1")
+            e = [x for x in json.loads(body)["entries"] if x["title"] == "Drive"][0]
+            check("connected: a bought game of a public list is offered, under the library's id",
+                  e["id"] == "1005" and e["download"] is True, e)
+        finally:
+            bridge.stop()
+        favs = zb.FavoritesApp({}, {zxnu_config.SETTING_FAVORITES: json.dumps(
+            [{"source": "itchio", "_fav_source": "itchio", "id": "someone/night-drive", "title": "Drive",
+              "url": "https://someone.itch.io/night-drive", "public": True, "free": False}])})
+        hearts = BrowseService(sources={}, itchio=app, favorites=favs)
+        numbered = zb.clean_entry("itchio", {"id": "1005", "title": "Drive",
+                                             "url": "https://someone.itch.io/night-drive"})
+        check("a heart set with no account is the game's once one is connected, and its download is offered",
+              hearts._is_favourite(numbered) and hearts._heart_id(numbered) == "someone/night-drive"
+              and zb.FavoritesSource(favs, app).latest()[0]["download"] is True,
+              zb.FavoritesSource(favs, app).latest())
+        twins = [zb.ItchioSource(app).download(
+            {"id": f"{a}/snake", "title": "Snake", "url": f"https://{a}.itch.io/snake", "free": True}, root)
+            for a in ("ann", "bob")]
+        check("two games of one title have a folder each", twins[0] != twins[1], twins)
+        entry = zb.clean_entry("itchio", {"id": "ann/alpha", "title": "Alpha", "url": "https://ann.itch.io/alpha",
+                                          "category": "Free", "public": True, "free": True})
+        record = zb.favourite_record(entry)
+        back = zb.FavoritesSource(None)._plain(record, ())
+        check("a free game's heart still offers it", record["free"] and back["free"]
+              and service._offers([zb.clean_entry("itchio", back)]) == [True], record)
+        check("its price is a property line", any(b"Price" in bytes(str(p), "ascii", "replace")
+              for p in zb.entry_props(entry, {"category": "Free"})), zb.entry_props(entry, {"category": "Free"}))
+        check("a public id is never an API number", it._creator_game_id({"id": "ann/alpha"}, "k") is None)
+    finally:
+        it.public_games, it.public_details, it.download_free_game = saved
+
+
 def main():
     phase_folding()
     phase_hello_and_no_service()
@@ -5587,6 +5783,7 @@ def main():
     phase_pad()
     phase_src()
     phase_itchio_kinds()
+    phase_itchio_public()
     phase_props()
     phase_feedback()
     phase_update()

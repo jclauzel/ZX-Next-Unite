@@ -59,8 +59,13 @@ ItchioApp, which reads plain values and calls nothing of Qt. An entry's
 download is offered when the account owns it or made it, CSpect and ZX Next
 Remote left to the itch.io tab, which sets them up.
 
-What is NOT here: itch.io in Latest and Random, and the whole of itch.io's
-site. In the LIST, zxArt's author names stay empty (it carries ids; resolving
+Asked alone, itch.io has four PUBLIC lists too (9.8.0, ITCHIO_KINDS): what
+anybody sees of its site, with no account and no key. A game of those that
+is free is offered to everybody; one that is sold, to the account that bought
+it.
+
+What is NOT here: itch.io in the Latest and Random of every source, and a
+search of the whole of itch.io's site. In the LIST, zxArt's author names stay empty (it carries ids; resolving
 them costs about 1.3 s); the detail of an entry has them.
 """
 import collections
@@ -70,6 +75,7 @@ import json
 import os
 import random
 import re
+import shutil
 import threading
 import time
 import unicodedata
@@ -114,7 +120,12 @@ ZXART_KINDS = ("productions", "letter", "pictures")
 #: itch.io's three lists, those of the itch.io tab's Collection box, under
 #: the same k= (9.7.94): what the account bought, what is in its
 #: collections, what it made. Only a result asked of itch.io alone has one.
-ITCHIO_KINDS = ("purchases", "collections", "projects")
+#: Then itch.io's four public lists (9.8.0), which need no account: the
+#: free games tagged zx-spectrum-next, the newest first; the same, itch.io's
+#: own order; every game with that tag, the paid ones too; and the free
+#: games of the whole of itch.io (zxnu_itchio.PUBLIC_FEEDS).
+ITCHIO_KINDS = ("purchases", "collections", "projects", "newest", "free", "next", "itchfree")
+ITCHIO_PUBLIC = 3              # the first of the public ones
 #: The lists of the sources that have more than one, by the source's name.
 SOURCE_KINDS = {"zxart": ZXART_KINDS, "itchio": ITCHIO_KINDS}
 
@@ -485,7 +496,8 @@ def entry_props(entry, detail, size=""):
         picture = bool(entry.get("picture"))    # one of zxArt's pictures
         found = [_prop("Author", detail.get("author")),
                  _prop("Publisher", facts.get("publisher")),
-                 _prop("Type" if source == "itchio" or picture else "Genre",
+                 _prop("Price" if entry.get("public") else
+                       "Type" if source == "itchio" or picture else "Genre",
                        detail.get("category")),
                  _prop("Size", detail.get("size")),
                  _prop("Year" if source in ("zxdb", "zxart") else "Date",
@@ -782,6 +794,10 @@ def clean_entry(source, entry):
         out.update(url=str(entry.get("url") or ""),
                    description=str(entry.get("description") or ""),
                    download=bool(entry.get("download")))
+        if entry.get("public"):
+            # Out of itch.io's public lists: its price, and whether that is
+            # nothing, which offers the download with no account.
+            out.update(public=True, free=bool(entry.get("free")))
     if source == "zxart" and entry.get("picture"):
         # One of zxArt's pictures (ZxartSource.pictures), not a production:
         # its detail and its download are asked another way.
@@ -1210,6 +1226,8 @@ def favourite_record(entry):
                       cover_url=entry.get("picture_url") or "",
                       short_text=entry.get("description") or "",
                       classification=entry["category"])
+        if entry.get("public"):
+            record.update(public=True, free=bool(entry.get("free")))
     return record
 
 
@@ -1232,7 +1250,13 @@ class FavoritesSource:
             held = self._itchio.library() if self._itchio is not None else None
         except Exception:               # noqa: BLE001 - not connected
             held = None
-        return (held or {}).get("owned") or ()
+        owned = {str(i) for i in (held or {}).get("owned") or ()}
+        # A heart set on a public list while no account was connected holds
+        # 'author/game' for an id: owned under that name too.
+        return owned | {itch.public_id(g.get("url"))
+                        for g in (held or {}).get("games") or ()
+                        if isinstance(g, dict) and g.get("url")
+                        and str(g.get("id") or "") in owned}
 
     def _plain(self, record, owned):
         source = str(record.get("_fav_source") or record.get("source")
@@ -1257,7 +1281,9 @@ class FavoritesSource:
                    "picture_url": cover or None, "has_picture": bool(cover),
                    "url": record.get("url"),
                    "description": record.get("short_text"),
-                   "download": itchio_download_offered(record, owned)}
+                   "download": itchio_download_offered(record, owned),
+                   "public": record.get("public"),
+                   "free": record.get("free")}
         else:
             return None
         if not out.get("id"):
@@ -1356,6 +1382,8 @@ class ItchioSource:
         for the purchases, as before 9.7.94."""
         if not 0 <= kind < len(ITCHIO_KINDS):
             raise ValueError(f"itch.io has no list of kind {kind}")
+        if kind >= ITCHIO_PUBLIC:
+            return self._public(kind - ITCHIO_PUBLIC, mode, query)
         held = self._app.library()
         if not held:
             return []                   # disconnected since it was asked
@@ -1385,6 +1413,52 @@ class ItchioSource:
                 games = [g for g in games if isinstance(g, dict)
                          and str(g.get("id") or "") in bought]
         return self._entries(held, games, mode, query)
+
+    def _public(self, which, mode, query):
+        """One of itch.io's public lists (9.8.0), asked with no account.
+        Julien: "if a user has not setup an access api key should still be
+        able to see these", and "if the user can download because he
+        purchased and/or the game is free allow to download". Latest is
+        itch.io's own order, Random the list shuffled, Search its titles
+        and authors. A game of the account's own (its page is in the
+        library) takes the library's id, so that its download is the
+        account's and its heart the one the itch.io tab shows."""
+        began = time.monotonic()
+        games = itch.public_games(which)
+        mine, owned = {}, ()
+        try:
+            held = self._app.library()
+            if held:
+                owned = held.get("owned") or ()
+                rows = held.get("games")
+                if rows is None:
+                    # Not loaded yet. Not when the feed was slow: the list
+                    # matters more, and the source has 30 seconds in all.
+                    rows = (itch.owned_games(held["key"], max_pages=4,
+                                             timeout=4)
+                            if time.monotonic() - began < 8 else [])
+                    owned = {str(g["id"]) for g in rows}
+                mine = {itch.public_id(g.get("url")): str(g.get("id"))
+                        for g in rows if isinstance(g, dict)}
+        except Exception:               # noqa: BLE001 - the list is public:
+            pass                        # it is shown whatever the account says
+        q = str(query or "").strip().lower() if mode == "search" else ""
+        out = []
+        for g in games:
+            if q not in g["title"].lower() and q not in g["author"].lower():
+                continue
+            g["id"] = mine.get(g["id"]) or g["id"]
+            out.append({"id": g["id"], "title": g["title"],
+                        "author": g["author"], "category": g["price"],
+                        "picture_url": g["cover_url"] or None,
+                        "has_picture": bool(g["cover_url"]), "url": g["url"],
+                        "description": g["short_text"], "public": True,
+                        "free": (g["free"]
+                                 and not itchio_set_up_by_the_app(g)),
+                        "download": itchio_download_offered(g, owned)})
+        if mode == "random":
+            random.shuffle(out)
+        return out
 
     def _entries(self, held, games, mode, query):
         """`games` (None: the whole library) as the entries a question of
@@ -1449,6 +1523,26 @@ class ItchioSource:
         key = self.key()
         game = {"id": entry.get("id"), "title": entry.get("title"),
                 "url": entry.get("url")}
+        if entry.get("free") and not (key and entry.get("download")):
+            # A free game of the public lists, for anybody (9.8.0): every
+            # file of it a Next can use, in a folder of its own.
+            if (not itch.public_id(game["url"])
+                    or itchio_set_up_by_the_app(game)):
+                raise DownloadError("Nothing to download")
+            title = _tab_folder_name(entry.get("title"))[:FOLDER_NAME_MAX]
+            # The page's own name in it: two games may share a title. And
+            # empty: what an earlier version left is not this game's now.
+            page = itch.public_id(game["url"]).replace("/", " ")
+            own = _own_folder(root, f"{title.rstrip('. ')} (itch.io {page})",
+                              str(entry.get("id") or ""))
+            shutil.rmtree(own, ignore_errors=True)
+            paths = itch.download_free_game(game["url"], own, key,
+                                            progress_cb=progress)
+            if not paths:
+                raise DownloadError("itch.io has no file of it for a Next")
+            from zxnu_mcp import unpack_downloaded_archives  # stdlib only
+            unpack_downloaded_archives(own, paths)
+            return own
         if (not key or not entry.get("download") or not game["url"]
                 or itchio_set_up_by_the_app(game)):
             raise DownloadError("Nothing to download")
@@ -2088,8 +2182,8 @@ def fetch_detail(entry, timeout=DETAIL_REQUEST_TIMEOUT):
       the remarks, the whole genre, every screen and inlay; as facts, the
       publisher when it is not the author, the machine and the language.
     * zxArt: see _zxart_detail; as a fact, the number of votes.
-    * itch.io: nothing is asked. The library's record came whole with the
-      list: its short text is the description (what the MCP server's
+    * itch.io: nothing is asked, but for a game of the public lists (9.8.0:
+      public_details). The library's record came whole with the list: its short text is the description (what the MCP server's
       catalog_detail gives), and its cover, the list's own picture, is its
       one picture.
 
@@ -2097,7 +2191,24 @@ def fetch_detail(entry, timeout=DETAIL_REQUEST_TIMEOUT):
     source, entry_id = entry.get("source"), str(entry.get("id") or "")
     if source == "itchio":
         text = entry.get("description")
-        return {"description": text} if text else {}
+        out = {"description": text} if text else {}
+        if entry.get("public"):
+            # A public list says little: the game's page has its author's
+            # name, its tags and its screenshots. Not answering, the list's
+            # own words stand.
+            try:
+                more = itch.public_details(
+                    entry["url"],
+                    lambda u: itch._public_get(u, timeout=timeout))
+                out.update(author=more["author"],
+                           facts={"tags": ", ".join(more["tags"])})
+                if more["pictures"]:
+                    first = entry.get("picture_url") or more["pictures"][0]
+                    out["pictures"] = [first] + [
+                        p for p in more["pictures"][1:] if p != first]
+            except Exception:           # noqa: BLE001
+                pass
+        return out
     if source == "getit":
         d = api.getit_parse_detail(api.getit_fetch(
             f"/nx/{urllib.parse.quote(entry_id)}/f/", timeout=timeout))
@@ -2809,7 +2920,7 @@ class BrowseService:
                 "new_errors": fresh, "entries": list(result.entries)}
 
     # ---- the one question ---------------------------------------------
-    def query(self, mode, q="", t=None, hold=None, src="", kind=0):
+    def query(self, mode, q="", t=None, hold=None, src="", kind=None):
         """Start a result, or read one again by its token `t`.
 
         `kind` (9.7.85, the route's k=) is for a NEW question put to zxArt
@@ -2828,6 +2939,9 @@ class BrowseService:
         app not connected to itch.io - is a 502 that says so, where among
         the others it is simply absent. A result read again by its token
         keeps the sources it was started with, whatever `src` says.
+        itch.io's kinds are ITCHIO_KINDS: from ITCHIO_PUBLIC on they are
+        public lists, which answer with no account (9.8.0); and kind=0
+        GIVEN, while no account is connected, is the first of those.
 
         Returns a snapshot: {'t', 'mode', 'q', 'state' ('complete' or
         'pending'), 'sources' {name: 'ok' | 'failed' | 'pending'}, 'errors'
@@ -2846,11 +2960,12 @@ class BrowseService:
         if src in ("all", "unite"):
             src = ""
         try:
-            kind = int(kind or 0)
+            said, kind = kind is not None, int(kind or 0)
         except (TypeError, ValueError):
-            kind = -1
-        if not 0 <= kind < len(ZXART_KINDS):
-            raise BrowseError(400, "bad k (want 0, 1 or 2)")
+            said, kind = True, -1
+        if not 0 <= kind < len(SOURCE_KINDS.get(src, ZXART_KINDS)):
+            raise BrowseError(400, "bad k (want 0, 1 or 2)"
+                              if src != "itchio" else "bad k (want 0..6)")
         if src not in SOURCE_KINDS:
             kind = 0                    # zxArt's and itch.io's alone:
             #                             ignored elsewhere
@@ -2867,11 +2982,21 @@ class BrowseService:
                 raise BrowseError(400, f"bad src '{src}' (want one of "
                                        f"{', '.join(SOURCE_ORDER)}, "
                                        f"{FAVORITES}, or none)")
+            if (src == "itchio" and said and src in self._sources
+                    and not self._itchio_key() and not kind):
+                # No account, and the question names the list it opens on
+                # (k=0, which no Next before 1.30.3 sends): itch.io's
+                # newest free games for a Next instead (Julien: "if the
+                # user has no api key setup the default view"). Byte 15
+                # says which list it is. Without a k=, the refusal below.
+                kind = ITCHIO_PUBLIC
             # A source this service does not have (itch.io, in a service
             # made without the app) reads as one that is not connected.
             ready = getattr(self._sources.get(src), "ready", None)
             try:
-                able = src in self._sources and (ready is None or bool(ready()))
+                able = src in self._sources and (
+                    ready is None or bool(ready())
+                    or (src == "itchio" and kind >= ITCHIO_PUBLIC))
             except Exception:           # noqa: BLE001 - it cannot say: no
                 able = False
             if not able:
@@ -2899,8 +3024,12 @@ class BrowseService:
                                       f"{MAX_QUERY_CHARS} characters at most")
                 names = [src] if src else self._taking_part(mode)
                 # The favourites are asked afresh each time: a heart set
-                # or taken away since must show.
-                result = None if mode == "random" or src == FAVORITES \
+                # or taken away since must show. So are itch.io's public
+                # lists, for an account connected since: their feeds are
+                # kept (zxnu_itchio.PUBLIC_KEEP), so nothing is fetched.
+                afresh = src == FAVORITES or (src == "itchio"
+                                              and kind >= ITCHIO_PUBLIC)
+                result = None if mode == "random" or afresh \
                     else self._joinable(
                     (mode, query.lower()) + ((kind,) if kind else ()),
                     started, names)
@@ -3105,7 +3234,8 @@ class BrowseService:
                 continue
             if connected is None:
                 connected = bool(self._itchio_key())
-            out.append(connected and bool(entry.get("download")))
+            out.append(bool(entry.get("free"))
+                       or (connected and bool(entry.get("download"))))
         return out
 
     # ---- a page of a snapshot, in its two shapes ----------------------
@@ -3951,9 +4081,25 @@ class BrowseService:
         if self._favorites is None or entry.get("update"):
             return False
         try:
-            return bool(self._favorites.has(entry["source"], entry["id"]))
+            return bool(self._favorites.has(entry["source"],
+                                            self._heart_id(entry)))
         except Exception:               # noqa: BLE001 - it cannot say: no
             return False
+
+    def _heart_id(self, entry):
+        """The id `entry`'s heart is kept under. Its own, but for an itch.io
+        game: one known by its page alone (a public list's, with no account)
+        and by its number once an account is connected is one game, so a
+        heart there is already on its page is the one."""
+        page = (itch.public_id(entry.get("url"))
+                if entry["source"] == "itchio" else "")
+        if page:
+            for r in self._favorites.records():
+                if (str(r.get("_fav_source") or r.get("source") or "")
+                        == "itchio"
+                        and itch.public_id(r.get("url")) == page):
+                    return str(r.get("id") or "") or entry["id"]
+        return entry["id"]
 
     def favourite(self, t, i, on=None):
         """Give entry `i` of result `t` its heart (`on` true), take it away
@@ -3981,7 +4127,9 @@ class BrowseService:
         if on is None:
             on = not self._is_favourite(entry)
         try:
-            state = bool(self._favorites.set(favourite_record(entry), on))
+            record = favourite_record(entry)
+            record["id"] = self._heart_id(entry)
+            state = bool(self._favorites.set(record, on))
         except Exception as exc:        # noqa: BLE001
             raise BrowseError(502, "the favourite could not be kept: "
                               f"{type(exc).__name__}: {exc}") from exc

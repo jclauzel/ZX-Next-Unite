@@ -626,7 +626,8 @@ class NextSyncHttpBridge:
         "       (&q=<text> for search, &page=1, &n=12, &t=<result token>):\n"
         "       compact records by default, &json=1 for JSON.\n"
         "       &src=getit|zxdb|zxart|itchio asks one source alone; with\n"
-        "       &src=zxart, &k=1 is its By letter list and &k=2 its Pictures\n"
+        "       &src=zxart, &k=1 is its By letter list and &k=2 its Pictures;\n"
+        "       with &src=itchio, &k=3 to 6 are public lists, with no account\n"
         "       410 = that result is gone, ask again without &t;\n"
         "       501 = this bridge has no catalogue service\n"
         "  GET  /u/sheet?t=<result token>   the pictures of a page of that\n"
@@ -1921,11 +1922,16 @@ class NextSyncHttpBridge:
             # any other src, or none, it is ignored; a k that is none of
             # the three is a 400 whatever the src. Handed to the service
             # only when it asks for another list than the usual one.
-            k = u_number("k", 0, 0, 2)
+            # itch.io has seven (9.8.0: four public ones after its first
+            # three), and a k=0 that is THERE is handed on too: it says the
+            # Next knows them, and may be answered with another.
+            most = 6 if src == "itchio" else 2
+            k = u_number("k", 0, 0, most)
             if k is None:
-                return u_fail("bad k (want 0, 1 or 2)", 400)
+                return u_fail("bad k (want 0..6)" if most == 6 else
+                              "bad k (want 0, 1 or 2)", 400)
             try:
-                if src and k:
+                if src and (k or (most == 6 and "k" in request.args)):
                     snap = svc.query(mode, request.args.get("q") or "",
                                      t=t or None, hold=None if w < 0 else w,
                                      src=src, kind=k)

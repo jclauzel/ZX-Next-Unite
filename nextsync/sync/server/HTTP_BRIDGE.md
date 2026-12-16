@@ -751,7 +751,7 @@ curl "http://localhost/u/list?mode=search&q=santa&page=2" --output page2.bin
 | `t` | a result token from an earlier answer: read THAT result again |
 | `w` | the longest the request may wait for the sources, 0 to 6 seconds; left out, the limits under **Pending** |
 | `src` | since 9.7.82: ONE source alone for a new question, `getit`, `zxdb`, `zxart` or `itchio`. Left out (or `all`, `unite`): every source, as before. Ignored when `t` is given: a result keeps the sources it was started with |
-| `k` | since 9.7.85, with `src=zxart`: which of zxArt's three lists, `0` (or left out) its productions, `1` By letter, `2` Pictures. Since 9.7.94 with `src=itchio` too: `0` the purchases, `1` the collections, `2` the projects. Ignored with any other source. See **itch.io's three lists** and **zxArt's three lists** below |
+| `k` | since 9.7.85, with `src=zxart`: which of zxArt's three lists, `0` (or left out) its productions, `1` By letter, `2` Pictures. Since 9.7.94 with `src=itchio` too: `0` the purchases, `1` the collections, `2` the projects, and since 9.8.0 `3` to `6`, its public lists. Ignored with any other source. See **itch.io's three lists** and **zxArt's three lists** below |
 
 **One source alone (`src`, 9.7.82).** The Next's browser walks the sources
 with its **U** key: Unite! (every source), GetIt, ZXDB, zxArt, itch.io.
@@ -801,6 +801,37 @@ title or author holds the text. Byte 15 of the compact header says the kind
 back as it does for zxArt, and the JSON form says `"kind": "purchases"`,
 `"collections"` or `"projects"`. A Search of every source (no `src`) still
 looks in the whole library.
+
+**itch.io's public lists (`k` = 3 to 6, 9.8.0).** What anybody sees of
+itch.io, with no account and no API key. ZX Next Remote 1.30.3's **T** goes
+on to them after the projects:
+
+| `k` | JSON `kind` | The list is | Read from |
+|---|---|---|---|
+| `3` | `newest` | the free games tagged zx-spectrum-next, the newest first | `itch.io/games/newest/free/tag-zx-spectrum-next.xml` |
+| `4` | `free` | the same games in itch.io's own order | `itch.io/games/free/tag-zx-spectrum-next.xml` |
+| `5` | `next` | every game with that tag, the sold ones too | `itch.io/games/tag-zx-spectrum-next.xml` |
+| `6` | `itchfree` | the free games of the whole of itch.io, for any machine: the first 144 | `itch.io/games/free.xml` (where `price-free.xml` is sent) |
+
+* The feeds are read a page at a time, 36 games each, up to 12 pages (4 for
+  the last), and kept ten minutes. No key is sent, whether or not there is
+  one. `random` shuffles the list and `search` looks in its titles and
+  authors: neither asks itch.io anything more.
+* An entry's category is its price (`Free`, `$4.99`, `8.95 GBP`), its
+  property line `Price`. Its `/u/item` has the page's author, tags and
+  screenshots.
+* **The download** is offered when the game is free, to anybody; and when
+  it is sold, to the account that bought it. A free game is fetched through
+  the API when the app has a key, else as a visitor of its page gets it. Of
+  its files, those a Next can use come: a Spectrum's kinds (`.nex`, `.tap`,
+  `.sna`...) and the archives nobody marked for Windows, macOS, Linux or
+  Android; never an installer, a file over 64 MB, more than 256 MB in all, nor a
+  file kept on another site. They land in
+  `downloads/<title> (itch.io <author> <game>)`, emptied first.
+* **With no account connected** `k=1` and `k=2` are the `502` as before,
+  and `k=0` **given** is answered with list 3, whose number byte 15 says. A
+  Next before 1.30.3 sends no `k` for the first list: it has the `502` it
+  knows. A bridge before 9.8.0 answers `3` to `6` with a `400`.
 
 **zxArt's three lists (`k`, 9.7.85).** The ZXArt.ee tab has three views of
 zxArt: Productions, By letter and Pictures. Julien: "add support for being

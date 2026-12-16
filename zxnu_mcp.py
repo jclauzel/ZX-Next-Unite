@@ -930,8 +930,9 @@ CATALOG_MIN_QUERY = 3          # the tabs' own SEARCH_MIN_CHARS
 # bridge route's k= (0, 1, 2) - zxnu_browse.ZXART_KINDS, the word the JSON
 # answer says back (tests/test_mcp_server.py holds the two together).
 BROWSER_LIST_KINDS = ("productions", "letter", "pictures")
-# ...and itch.io's three (9.7.94), zxnu_browse.ITCHIO_KINDS.
-BROWSER_ITCHIO_KINDS = ("purchases", "collections", "projects")
+# ...and itch.io's: three of the account's (9.7.94) and four public ones
+# (9.8.0), zxnu_browse.ITCHIO_KINDS.
+BROWSER_ITCHIO_KINDS = ("purchases", "collections", "projects", "newest", "free", "next", "itchfree")
 BROWSER_FLAVORS = ("n2n", "httpbridge", "zxnt")     # zxnu_browse.UPDATE_FLAVORS
 CATALOG_TIMEOUT = 75.0         # Unite!'s own fan-out watchdog is 30 s
 # What an agent is shown of an entry. The app's entries also carry whole
@@ -1708,7 +1709,8 @@ def build_mcp_tools(host):
                 "GET /u/hello - OK unite-browser <protocol> <version>",
                 "GET /u/list?mode=latest|random|search&q=&page=&n=12&src= - a page of entries "
                 "(with src=zxart, &k=1 is its By letter list and &k=2 its Pictures; with "
-                "src=itchio, &k=1 is the account's collections and &k=2 its projects)",
+                "src=itchio, &k=1 is the account's collections, &k=2 its projects and "
+                "&k=3 to 6 itch.io's public lists, with no account)",
                 "GET /u/sheet?t=&page= - that page's pictures, made for the Next's screen",
                 "GET /u/item?t=&i= - one entry, as the detail view shows it "
                 "(&p=1: with its property lines - Author, File, Downloads, Rating... - "
@@ -1747,7 +1749,7 @@ def build_mcp_tools(host):
                            enum=list(CATALOG_SOURCES)),
            "kind": param("string", "source 'zxart' or 'itchio' alone (a word "
                          "that is not that source's is ignored): which of "
-                         "its three lists, the bridge route's k= 0 / 1 / 2. "
+                         "its lists, the bridge route's k=. "
                          "zxArt: 'productions' (the "
                          "default), 'letter' (By letter: mode search with a "
                          "query of one character or more lists the titles "
@@ -1757,7 +1759,14 @@ def build_mcp_tools(host):
                          "latest, random, or a search of their titles). "
                          "itch.io, the connected account's: 'purchases' (the "
                          "default), 'collections' or 'projects' (what it "
-                         "made). The answer's `kind` says the word back",
+                         "made); and with no account at all, itch.io's "
+                         "public lists: 'newest' (the free games tagged "
+                         "zx-spectrum-next, the newest first; also what the "
+                         "default gives while no account is connected), "
+                         "'free' (the same in itch.io's order), 'next' "
+                         "(every game with that tag, sold ones too) or "
+                         "'itchfree' (itch.io's free games for any machine). "
+                         "The answer's `kind` says the word back",
                          enum=list(BROWSER_LIST_KINDS + BROWSER_ITCHIO_KINDS)),
            "page": param("integer", "the page, from 1", minimum=1, default=1),
            "t": param("integer", "a result token from an earlier answer: read "
