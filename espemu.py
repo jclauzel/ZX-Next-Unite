@@ -108,7 +108,11 @@ load-bearing subtleties, all pinned by ``tests/test_esp_emu.py``:
   reset;
 * client-mode data is framed strictly ``+IPD,<len>:<bytes>`` with no link
   id — the dot's parser cannot read the multi-connection form (which is
-  only emitted once ``AT+CIPMUX=1`` selected it);
+  only emitted once ``AT+CIPMUX=1`` selected it), and no sender's address
+  either until ``AT+CIPDINFO=1`` asks for one: ``+IPD,<len>,<ip>,<port>:``,
+  or ``+IPD,<link>,<len>,<ip>,<port>:`` - what ZX Next Remote's WebDAV
+  server tells the machines of its IP address allow list by (it refuses a
+  frame that names nobody);
 * ``SEND OK`` sits on its own short line — ZX Next Remote's line watcher
   reads it through a 23-character window;
 * a success reply never contains "busy" or "ERROR" — both consumers match
@@ -395,6 +399,8 @@ class EspAtEngine:
     * ``net_send(link, data) -> bool``          — write to that connection
     * ``net_close(link)``                       — close it (idempotent)
     * ``net_server(enable, port) -> bool``      — start/stop a listen socket
+    * ``net_peer(link) -> (ip, port)``          — who is at the other end;
+      only asked while the guest has ``AT+CIPDINFO=1``
 
     The harness feeds serial bytes to :meth:`feed_serial` and network events
     to :meth:`net_data` / :meth:`net_closed` / :meth:`net_accepted`; it
@@ -411,6 +417,7 @@ class EspAtEngine:
         self._discarding = False         # a runaway line: eat to its end
         self._echo = True                # the real module boots echoing
         self._mux = False                # False: single link 0; True: ids
+        self._dinfo = False              # AT+CIPDINFO: +IPD names its sender
         self._links = set()              # link ids currently open
         # An armed CIPSEND: (link id, bytes still expected, payload so far).
         self._pending = None
@@ -477,13 +484,16 @@ class EspAtEngine:
     def net_data(self, link, data):
         """Incoming TCP bytes: frame as +IPD. The single-link form carries
         NO link id — the dot's parser cannot read the multi-link shape, so
-        that one is reserved for CIPMUX=1 sessions which asked for it."""
+        that one is reserved for CIPMUX=1 sessions which asked for it. The
+        sender's address is in the head only after AT+CIPDINFO=1, unquoted
+        as the ESP8266 firmwares write it."""
+        who = ",%s,%d" % self._gw.net_peer(link) if self._dinfo else ""
         for ofs in range(0, len(data), IPD_CHUNK):
             chunk = data[ofs:ofs + IPD_CHUNK]
             if self._mux:
-                head = f"\r\n+IPD,{link},{len(chunk)}:".encode("ascii")
+                head = f"\r\n+IPD,{link},{len(chunk)}{who}:".encode("ascii")
             else:
-                head = f"\r\n+IPD,{len(chunk)}:".encode("ascii")
+                head = f"\r\n+IPD,{len(chunk)}{who}:".encode("ascii")
             self.emit(head + chunk)
         suffix = self._trace_gate.say("ipd", len(data))
         if suffix is not None:
@@ -569,6 +579,8 @@ class EspAtEngine:
             return self._at_cipclose
         if up.startswith("AT+CIPMUX="):
             return self._at_cipmux
+        if up.startswith("AT+CIPDINFO="):
+            return self._at_cipdinfo
         if up.startswith("AT+CIPSERVER="):
             return self._at_cipserver
         if up.startswith("AT+CIPMODE="):
@@ -596,10 +608,10 @@ class EspAtEngine:
         if up.startswith("AT+UART"):
             return self._at_uart
         if up.startswith("AT"):
-            # Anything else in the AT family (CIPSTO, CIPDINFO, CWSAP,
-            # the _CUR/_DEF spellings of commands above...): agree
-            # politely. The consumers only ever wait for the OK;
-            # inventing per-command fictions adds nothing.
+            # Anything else in the AT family (CIPSTO, CWSAP, the _CUR/_DEF
+            # spellings of commands above...): agree politely. The
+            # consumers only ever wait for the OK; inventing per-command
+            # fictions adds nothing.
             return self._at_ok
         return self._at_error
 
@@ -624,6 +636,7 @@ class EspAtEngine:
         self._links.clear()
         self._pending = None
         self._mux = False
+        self._dinfo = False
         self._echo = True
         self._sta_override = None
         self._ssid = STA_SSID
@@ -801,6 +814,16 @@ class EspAtEngine:
         self.emit(b"\r\nOK\r\n")
         self._trace(f"multi-connection mode {'on' if self._mux else 'off'}")
 
+    def _at_cipdinfo(self, cmd):
+        want = cmd.split("=", 1)[1].strip()
+        if want not in ("0", "1"):
+            self.emit(b"\r\nERROR\r\n")
+            return
+        self._dinfo = want == "1"
+        self.emit(b"\r\nOK\r\n")
+        self._trace("the sender's address in +IPD "
+                    f"{'on' if self._dinfo else 'off'}")
+
     def _at_cipserver(self, cmd):
         args = cmd.split("=", 1)[1].split(",")
         enable = args[0].strip() == "1"
@@ -947,6 +970,7 @@ class _EspSession:
         self.index = index               # 1-based, only used for labelling
         self.out = bytearray()           # queued serial-bound bytes
         self.links = {}                  # link id -> connected TCP socket
+        self.peers = {}                  # link id -> (ip, port) of its far end
         self.paused = set()              # reads paused by serial backpressure
         self.net_listen = None           # this guest's CIPSERVER listener
         self.net_listen_port = None      # the port it actually got
@@ -1092,6 +1116,7 @@ class _EspSession:
             return
         conn.setblocking(False)
         self.links[link] = conn
+        self.peers[link] = addr[:2]
         self._sel.register(conn, selectors.EVENT_READ, ("link", link, conn))
         self.engine.net_accepted(link)
         if self.server._verbose:
@@ -1133,8 +1158,19 @@ class _EspSession:
             return False
         s.setblocking(False)
         self.links[link] = s
+        try:
+            self.peers[link] = s.getpeername()[:2]
+        except OSError:                  # gone already: its read says so
+            self.peers.pop(link, None)
         self._sel.register(s, selectors.EVENT_READ, ("link", link, s))
         return True
+
+    def net_peer(self, link):
+        """(ip, port) of the link's far end, for AT+CIPDINFO=1. The module
+        speaks IPv4 alone, and an IPv6 address would end the +IPD head at
+        its first ':', so anything else is nobody's: 0.0.0.0."""
+        ip, port = self.peers.get(link, ("0.0.0.0", 0))
+        return (ip if is_ipv4(ip) else "0.0.0.0"), port
 
     def net_send(self, link, data):
         s = self.links.get(link)
@@ -1300,6 +1336,7 @@ class _EspSession:
     # ---- plumbing --------------------------------------------------------
     def drop_link(self, link, tell_engine):
         s = self.links.pop(link, None)
+        self.peers.pop(link, None)
         self.paused.discard(link)
         if s is None:
             return
