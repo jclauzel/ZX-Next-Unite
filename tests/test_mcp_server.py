@@ -1107,7 +1107,8 @@ def test_tools():
               all("\n%s = %s\n" % (name, json.dumps(list(words)).replace("[", "(").replace("]", ")")) in browse_src
                   for name, words in (("ITCHIO_KINDS", BROWSER_ITCHIO_KINDS), ("UPDATE_FLAVORS", BROWSER_FLAVORS))))
         for source, kind, k in (("itchio", "purchases", 0), ("itchio", "collections", 1), ("itchio", "projects", 2),
-                                ("itchio", "pictures", 0), ("zxart", "projects", 0)):
+                                ("itchio", "newest", 3), ("itchio", "itchfree", 6),
+                                ("itchio", "pictures", 0), ("zxart", "projects", 0), ("zxart", "newest", 0)):
             is_err, text, _ = result_of(call(srv, "nextsync_browser_list", {"source": source, "kind": kind}))
             check(f"nextsync_browser_list: {source}'s '{kind}' is k={k}",
                   not is_err and host.calls[-1] == ("browser_list", "latest", "", source, 1, 0) + ((k,) if k else ()),

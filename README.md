@@ -168,6 +168,11 @@ emulator launch buttons below:
   else is to set. Since 9.7.82 the Next can also ask **one source alone**
   (its **U** key walks Unite!, GetIt, ZXDB, zxArt and itch.io): itch.io by
   itself lists your whole library, what you own or made first.
+  Since 9.8.0 itch.io also has its **public lists** there, with no itch.io
+  account or API key (ZX Next Remote 1.30.4, key **T**): the free games
+  tagged *zx-spectrum-next*, newest first or in itch.io's order, every game
+  with that tag, and itch.io's free games for any machine. A free game
+  downloads for anybody, a sold one for the account that bought it.
   Since 9.7.83 a Next can **ask for the bridge's bearer token** (ZX Next
   Remote and ZX Next Transfer 1.20.0, Settings → Token → **a**): the app
   asks you, Yes or No, whether to send it to that machine's address -

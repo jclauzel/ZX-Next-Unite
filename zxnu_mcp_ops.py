@@ -744,7 +744,7 @@ def build_mcp_ops(host, *, configuration_dictionary, save_configuration_file,
             """The page of twelve a Next's Unite! browser is shown for this
             question: the catalogue service's own answer, the one its
             /u/list route gives with &json=1. `kind` is that route's k=
-            (zxArt's three lists: 0 productions, 1 By letter, 2 Pictures).
+            (SOURCE_KINDS: zxArt's three lists, itch.io's seven).
             On the caller's thread, as the bridge calls it on its own: the
             service asks no Qt."""
             def ask(svc):
