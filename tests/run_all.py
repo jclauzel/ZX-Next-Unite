@@ -118,6 +118,7 @@ SUITES = [
     ("test_invalid_drive.py",    60, None),   # .sync5 5.9.16: the 'F'+DRV refusal
     ("test_put_size.py",         90, None),   # 9.7.71: a put's size for ZXNR 1.13.0+
     ("test_put_block.py",       120, None),   # 9.7.98: 1 KB put blocks for ZXNR 1.30.1+ with flow control
+    ("test_listener_bytes.py",  300, None),   # every byte sent to a listener that is not asked for bigger blocks
     ("test_next_abort.py",       90, None),   # 9.7.72: BREAK on a ZXNR 1.14.0+ Next
     ("test_layout_and_background.py", 120, None),   # 9.7.73: path rows on top, Random once, inverted selection
     ("test_cancel_transfer.py",  180, None),   # 9.7.73: Cancel ends the put/get in flight; per-file progress bar

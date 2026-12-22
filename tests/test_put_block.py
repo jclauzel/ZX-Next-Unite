@@ -1,6 +1,8 @@
 """9.7.98: a put to a ZX Next Remote 1.30.1+ whose Wi-Fi flow control is live
-goes in 1 KB blocks. Every other listener gets the 512-byte blocks, and the
-very frames, it always got.
+goes in 1 KB blocks, and to one whose link the Pi of its accelerator carries
+in 1.5 KB blocks; that one, told by the digit of the same question what this
+side takes, sends a get in 1 KB blocks. Every other listener gets the 512-byte
+blocks, and the very frames, it always got.
 
 Drives the real listen worker against a fake Next whose answers are scripted,
 and records every frame the worker sends it. Headless; runs in CI."""
@@ -15,7 +17,7 @@ import time
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from PySide6.QtCore import QCoreApplication, Qt
 from zxnu_config import ZXNR_NEX_FLAVORS
-from zxnu_workers import (RemoteExplorerSignals, re_peer_tells_put_block,
+from zxnu_workers import (RE_PUT_BLOCK_ASK, RemoteExplorerSignals, re_peer_tells_put_block,
                           re_put_block, run_remote_listen_server)
 
 FAILS = []
@@ -24,6 +26,7 @@ BLOB = bytes((i * 7 + i // 256) & 0xff for i in range(SIZE))
 REMOTE = "c:/tmp/up.bin"
 SMALL = [512, 512, 512, 512, 452, 0]
 BIG = [1024, 1024, 452, 0]
+PI = [1536, 964, 0]                             # the Pi carries the link: "O3"
 
 
 def check(name, cond, detail=""):
@@ -65,7 +68,7 @@ def rx_frame(s):
 
 class FakeNext:
     """A Listener: its 'Y' answer (None: too old for the op, it just polls
-    on), its answer to 'Y' + "block" (None: likewise), and what it does to
+    on), its answer to 'Y' + "block2" (None: likewise), and what it does to
     the blocks of its first put: ``bad`` = {how many-th block received: what
     it says instead of taking it}. The pull loop is fsrv.c fs_put's."""
 
@@ -74,6 +77,7 @@ class FakeNext:
         self.puts = puts
         self.cmds, self.raw = [], []          # commands (idles left out); the put's frames
         self.sizes, self.files = [], []
+        self.gets = []                        # the 'D' blocks' sizes, a list a get
 
     def run(self, s):
         s.sendall(b"Listen")
@@ -94,8 +98,22 @@ class FakeNext:
                 assert rx_frame(s)[0] == b"Ok"
             elif cmd[0:1] == b"P":
                 self.pull(s)
+            elif cmd[0:1] == b"G":
+                self.send_file(s, cmd[1:])
             else:
                 raise AssertionError("unscripted command %r" % cmd)
+
+    def send_file(self, s, name):
+        """fsrv.c fs_send_file, its 'D' blocks of the size a Listener on the
+        Pi's link takes from the question's digit; 512 for any other."""
+        big = self.block == b"O3" and b"Yblock2" in self.cmds
+        step = 1024 if big else 512
+        blocks = [b"N" + SIZE.to_bytes(4, "little") + bytes([len(name)]) + name]
+        blocks += [b"D" + BLOB[i:i + step] for i in range(0, SIZE, step)] + [b"E", b"B"]
+        self.gets.append([len(b) - 1 for b in blocks if b[0:1] == b"D"])
+        for i, b in enumerate(blocks):
+            s.sendall(frame(b, i))
+            assert rx_frame(s)[:2] == (b"Ok", i)
 
     def pull(self, s):
         sizes, data, want, word = [], b"", 0, b"Get"
@@ -134,9 +152,10 @@ def free_port():
     return p
 
 
-def run(fake, ask_version=True):
-    """One session: (optionally) the version query, then ``fake.puts`` puts of
-    BLOB. Returns the put_done reports."""
+def run(fake, ask_version=True, get=None):
+    """One session: (optionally) the version query, (optionally) a get into the
+    folder ``get``, then ``fake.puts`` puts of BLOB. Returns the put_done
+    reports."""
     local = os.path.join(tempfile.mkdtemp(prefix="putblock_"), "up.bin")
     with open(local, "wb") as f:
         f.write(BLOB)
@@ -146,6 +165,8 @@ def run(fake, ask_version=True):
     q = queue.Queue()
     if ask_version:
         q.put(("version",))
+    if get:
+        q.put(("get", REMOTE, get))
     for _ in range(fake.puts):
         q.put(("put", local, REMOTE))
     stop = threading.Event()
@@ -177,9 +198,10 @@ def test_helpers():
     check("nor an ident never asked, refused or malformed",
           not any(tells(i) for i in (None, ("", ""), ("n2n", ""), ("n2n", "beta"),
                                      ("n2n", "1.31"), ("n2n", "1.30.1 x"))))
-    check("the answer: 512-byte units, between the base and 1 KB",
-          [re_put_block(b"O" + d, 512) for d in (b"0", b"1", b"2", b"3", b"9")]
-          == [512, 512, 1024, 1024, 1024])
+    check("the answer: 512-byte units, between the base and 1.5 KB",
+          [re_put_block(b"O" + d, 512) for d in (b"0", b"1", b"2", b"3", b"4", b"9")]
+          == [512, 512, 1024, 1536, 1536, 1536])
+    check("the question: the old word, and one digit behind it", RE_PUT_BLOCK_ASK == b"block2")
     check("anything else leaves the base",
           [re_put_block(a, 512) for a in (b"", b"O", b"F", b"F2", b"Ox", b"O22", b"On2n\x001.30.1")]
           == [512] * 7)
@@ -215,7 +237,8 @@ def test_new_peer():
     f = FakeNext(b"Ozxnt\x001.30.1", block=b"O2", puts=2)
     done = run(f)
     check("1.30.1 with flow control: asked once, before the put",
-          [c[:6] for c in f.cmds] == [b"Y", b"Yblock", b"Pc:/tm", b"Pc:/tm"], f.cmds)
+          [c[:6] for c in f.cmds] == [b"Y", b"Yblock", b"Pc:/tm", b"Pc:/tm"]
+          and f.cmds[1] == b"Yblock2", f.cmds)
     check("and both files go in 1 KB blocks", f.sizes == [BIG, BIG], f.sizes)
     check("whole, and reported", f.files == [BLOB, BLOB] and done == [(True, REMOTE)] * 2, done)
     f = FakeNext(b"On2n\x001.30.1", block=b"O1")
@@ -226,6 +249,30 @@ def test_new_peer():
     run(f)
     check("a question that is not answered costs nothing but the size",
           f.sizes == [SMALL] and f.files == [BLOB], f.sizes)
+
+
+def test_the_pi():
+    """The Listener's link is the Pi's: '3', and a get in 1 KB blocks."""
+    for block, sizes, got in ((b"O3", PI, [1024, 1024, 452]), (b"O2", BIG, [512] * 4 + [452]),
+                              (b"O1", SMALL, [512] * 4 + [452])):
+        f = FakeNext(b"Ozxnt\x001.32.2", block=block, puts=1)
+        down = tempfile.mkdtemp(prefix="getblock_")
+        done = run(f, get=down)
+        with open(os.path.join(down, "up.bin"), "rb") as fh:
+            whole = fh.read() == BLOB
+        check("%s: the get's blocks as they come, the file whole" % block.decode(),
+              f.gets == [got] and whole, f.gets)
+        check("%s: the put's blocks" % block.decode(), f.sizes == [sizes] and f.files == [BLOB]
+              and done == [(True, REMOTE)], f.sizes)
+    f = FakeNext(b"Ozxnt\x001.32.2", block=b"O3", bad={1: b"Retry"}, puts=2)
+    done = run(f)
+    check("a 1.5 KB block damaged: the same packet again at 512, and the session stays there",
+          f.sizes == [[1536] + SMALL, SMALL] and f.files == [BLOB, BLOB]
+          and done == [(True, REMOTE)] * 2, f.sizes)
+    f = FakeNext(b"Ozxnt\x001.32.2", block=b"O3", bad={2: b"Retry"})
+    run(f)
+    check("the last block, of 964 bytes, damaged: sent again as it was",
+          f.sizes == [[1536, 964, 964, 0]] and f.files == [BLOB], f.sizes)
 
 
 def test_fall_back():
@@ -255,6 +302,7 @@ def main():
     test_helpers()
     test_old_peers()
     test_new_peer()
+    test_the_pi()
     test_fall_back()
     print("RESULT:", "ALL CHECKS PASSED" if not FAILS else "FAILED: %s" % FAILS)
     return 1 if FAILS else 0
