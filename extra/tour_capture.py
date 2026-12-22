@@ -1,9 +1,18 @@
 """Drive the demo-environment app through a tour and grab the GIF frames.
 
-Two tours share this driver, and above all its host masking:
+Three recordings, for the GIFs, share this driver, and above all its host masking:
 
-    python extra/tour_capture.py            the tabs tour  -> tour_frames/
-    python extra/tour_capture.py --wizzy    Wizzy's tour   -> wizzy_frames/
+    python extra/tour_capture.py            the tabs tour    -> tour_frames/
+    python extra/tour_capture.py --wizzy    Wizzy's tour     -> wizzy_frames/
+    python extra/tour_capture.py --live     Remote Explorer  -> live_frames/
+
+and one set of single pictures:
+
+    python extra/tour_capture.py --stills   the wiki's tabs  -> stills_frames/
+
+--live films a working session: its Next is tour_fake_next.py, which speaks
+the .sync5 -listen protocol to the demo app on a free port of this PC - never
+2048, where the maintainer's own app may be serving a real Next.
 
 Runs the REAL Qt platform (retro pygame panes crash under offscreen), so a
 window appears during capture. Host identity is masked: socket.gethostname /
@@ -12,6 +21,7 @@ rebound at its source before the app imports anything (see below).
 """
 import collections
 import os
+import re
 import runpy
 import socket
 import sys
@@ -19,12 +29,17 @@ import tempfile
 import traceback
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEMO = r"C:\Users\Public\ZX-Next-Unite-demo"
+DEMO = os.environ.get("ZXNU_TOUR_DEMO") or r"C:\Users\Public\ZX-Next-Unite-demo"
 # Read here: sys.argv is handed over to the app further down.
 WIZZY = "--wizzy" in sys.argv[1:]
+LIVE = "--live" in sys.argv[1:]
+STILLS = "--stills" in sys.argv[1:]
+ONLY = [a for a in sys.argv[1:] if not a.startswith("--")]   # --stills help-tab ...
+NAME = "wizzy" if WIZZY else "live" if LIVE else "stills" if STILLS else "tour"
 WORK = os.environ.get("ZXNU_TOUR_WORK") or os.path.join(tempfile.gettempdir(), "zxnu-tour")
-OUT = os.path.join(WORK, "wizzy_frames" if WIZZY else "tour_frames")
-STATUS = os.path.join(WORK, "capture_status_wizzy.txt" if WIZZY else "capture_status.txt")
+OUT = os.path.join(WORK, f"{NAME}_frames")
+STATUS = os.path.join(WORK, "capture_status.txt" if NAME == "tour"
+                      else f"capture_status_{NAME}.txt")
 os.makedirs(OUT, exist_ok=True)
 for f in os.listdir(OUT):
     os.remove(os.path.join(OUT, f))
@@ -32,16 +47,23 @@ for f in os.listdir(OUT):
 MASK_HOST = "<your PC name>"
 MASK_IPS = ["<your LAN address 1>", "<your LAN address 2>"]
 MASK_PRIMARY = "<your primary IP>"
+
+sys.path.insert(0, REPO)
+import espemu                              # noqa: E402
+# What must never be filmed, read before anything is masked: see leaks().
+PRIVATE = {socket.gethostname(), *espemu.host_ipv4_addresses()}
+LEAKED = set()
 socket.gethostname = lambda: MASK_HOST
 socket.gethostbyname_ex = lambda name=None: (MASK_HOST, [], list(MASK_IPS))
 
-sys.path.insert(0, REPO)
-from PySide6.QtCore import QTimer          # noqa: E402
-from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox  # noqa: E402
+from PySide6.QtCore import QItemSelectionModel, QPoint, QTimer  # noqa: E402
+from PySide6.QtGui import QPainter          # noqa: E402
+from PySide6.QtWidgets import (QApplication, QDialog, QMainWindow,  # noqa: E402
+                               QMessageBox, QWidget)
 
 # The GIF plays at the capture rate (tour_assemble_gif.py matches it). Wizzy's
 # tour runs slower and longer per stop: its bubbles are there to be READ.
-FRAME_MS = 200 if WIZZY else 140
+FRAME_MS = 200 if WIZZY else 160 if LIVE else 140
 FRAMES = 24 if WIZZY else 16
 WINDOW = (1440, 974) if WIZZY else (1500, 950)
 
@@ -70,6 +92,10 @@ def fake_ipv4():
 # in the app binds the fake instead.
 import zxnu_network                       # noqa: E402
 zxnu_network.detect_local_ipv4 = fake_ipv4
+# The Settings tab's "IP address shown to the emulated Next" asks espemu, not
+# zxnu_network: "Automatic (<the real address>)" was in the first 9.8.0 Wizzy frames.
+espemu.primary_ipv4 = lambda *a, **k: MASK_PRIMARY
+espemu.host_ipv4_addresses = lambda *a, **k: list(MASK_IPS)
 
 # A step that holds the tour until pred() is true, or timeout_ms has passed.
 Wait = collections.namedtuple("Wait", "pred timeout_ms poll_ms")
@@ -108,37 +134,45 @@ def orchestrate():
     def wait_until(pred, timeout_ms, name, poll_ms=250):
         steps.append((0, Wait(pred, timeout_ms, poll_ms), name))
 
+    def leaks():
+        """Look for this PC's name and addresses in every visible widget's
+        text. The masks above cover the ways of asking known today; this
+        catches the next one. (The Retro logs are drawn, not widgets: read
+        their banner by eye.) A hit fails the run."""
+        for w in win.findChildren(QWidget):
+            if not w.isVisible():
+                continue
+            for name in ("text", "currentText", "toPlainText"):
+                read = getattr(w, name, None)
+                text = str(read()) if callable(read) else ""
+                for secret in PRIVATE:
+                    if re.search(rf"(?<![\w.]){re.escape(secret)}(?![\w.])", text):
+                        LEAKED.add(secret)
+                        log(f"PRIVATE DATA ON SCREEN: {type(w).__name__}: {text[:80]!r}")
+
     seg_counter = {"n": 0}
     def capture_segment(seg_name):
         """Queue FRAMES grabs, FRAME_MS apart, as one segment."""
         seg = seg_counter["n"]
         seg_counter["n"] += 1
+        step(0, leaks, f"privacy check: {seg_name}")
         for i in range(FRAMES):
             def grab(seg=seg, i=i, seg_name=seg_name):
                 pix = win.grab()
                 pix.save(os.path.join(OUT, f"seg{seg}_{seg_name}_{i:02d}.png"))
             step(FRAME_MS, grab, f"grab {seg_name} {i}")
 
-    # The SD Card Utility and both NextSync experiences are sub-tabs of the
-    # one "Transfer tools" tab since 9.7.38. tab_index() still finds that tab
-    # from either old fragment - its title names both tools - so what the
-    # three segments below really need is the SUB-tab.
+    # The SD Card Utility and the Remote Explorer are sub-tabs of the one
+    # "Transfer tools" tab. The third, Legacy NextSync ("Classic sync" once),
+    # is hidden by default since 9.7.80 and no recording shows it: only the
+    # wiki page that documents it has a picture of it (--stills).
     from zxnu_config import (TRANSFER_SUBTAB_CLASSIC, TRANSFER_SUBTAB_REMOTE,
                              TRANSFER_SUBTAB_SDCARD,
                              ZX_NEXT_UNITE_TAB_TITLE_TRANSFER)
 
     def transfer_subtab(index):
-        # Sub-tab FIRST. Selecting the main tab runs the entry work of
-        # whichever sub-tab happens to be current, and at the first call that
-        # is still the construction default (Legacy NextSync) - whose prepare
-        # scan prints the host name and the local IP into the log these
-        # frames capture.
-        # The Legacy NextSync sub-tab is hidden by default since 9.7.80
-        # (Settings -> "Enable legacy NextSync tab"), and a hidden tab is not
-        # one to select: show it for this run. Not saved - the capture cfg
-        # keeps the default.
-        if index == TRANSFER_SUBTAB_CLASSIC:
-            win._legacy_nextsync_tab_set_visible(True)
+        # Sub-tab FIRST: selecting the main tab runs the entry work of
+        # whichever sub-tab happens to be current.
         win.nextsync_mode_tabs.setCurrentIndex(index)
         tab.setCurrentIndex(tab_index(ZX_NEXT_UNITE_TAB_TITLE_TRANSFER))
 
@@ -297,17 +331,10 @@ def orchestrate():
         capture_segment("sdcard")
 
         # Re-apply: modules imported since the early pass get masked too. The
-        # Classic view auto-runs the prepare/perform-checks (host/IP info + the
-        # "Ready to sync" scan), so the patch must already be in place - and no
-        # explicit prepare click is needed (it would just duplicate the scan
-        # block in the log).
+        # Remote Explorer's idle overlay names this PC and its addresses.
         step(300, patch_ip, "mask IPs")
-        step(300, lambda: transfer_subtab(TRANSFER_SUBTAB_CLASSIC), "classic view")
-        step(4000, lambda: None, "server log settles")
-        capture_segment("nextsync_classic")
-
-        step(600, lambda: transfer_subtab(TRANSFER_SUBTAB_REMOTE), "remote explorer")
-        step(1800, lambda: None, "RE settles")
+        step(300, lambda: transfer_subtab(TRANSFER_SUBTAB_REMOTE), "remote explorer")
+        step(4000, lambda: None, "RE settles")
         capture_segment("nextsync_re")
 
         all_galleries()
@@ -380,8 +407,215 @@ def orchestrate():
         step(1200, stroll, "stroll")
         capture_segment("stroll")
 
+    # --- the live Remote Explorer (docs/media/remote-explorer-live.gif) ------
+    # One continuous recording, not stops: a Next connects, its card is
+    # browsed, a game goes to it and a music folder comes back. Everything goes
+    # through what the user's own clicks call.
+    def live_session():
+        import functools
+        import zxnu_nextsync_pane
+        from tour_fake_next import FakeNext
+        from zxnu_config import ZX_NEXT_UNITE_DOTN_VERSION
+        from zxnu_remote_explorer import RE_PATH_ROLE
+
+        class Port(int):
+            """Binds as itself, prints as 2048: a reader of the GIF must not
+            take this run's free port for the one to open in a firewall."""
+            def __str__(self):
+                return "2048"
+            def __format__(self, spec):
+                return format(2048, spec)
+
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = Port(probe.getsockname()[1])
+        zxnu_nextsync_pane.run_remote_listen_server = functools.partial(
+            zxnu_nextsync_pane.run_remote_listen_server, port=port)
+        peer = FakeNext(int(port), ZX_NEXT_UNITE_DOTN_VERSION)
+        sample = os.path.join(DEMO, "Spectrum Next")
+        frames = []
+        rec = QTimer(win)
+        rec.setInterval(FRAME_MS)
+
+        def grab():
+            # The progress box is a window of its own, which win.grab() does
+            # not see: paint it where it stands.
+            pix = win.grab()
+            painter = QPainter(pix)
+            for w in app.topLevelWidgets():
+                if isinstance(w, QDialog) and w.isVisible():
+                    painter.drawPixmap(w.mapToGlobal(QPoint(0, 0))
+                                       - win.mapToGlobal(QPoint(0, 0)), w.grab())
+            painter.end()
+            frames.append(pix.toImage())    # saved at the end: a PNG costs a frame
+        rec.timeout.connect(grab)
+
+        def save():
+            rec.stop()
+            leaks()
+            for i, img in enumerate(frames):
+                img.save(os.path.join(OUT, f"seg0_live_{i:03d}.png"))
+            log(f"live: {len(frames)} frames, peer error: {peer.error}")
+
+        def pane():
+            return win._re_widget
+
+        def pick(view, index):
+            view.selectionModel().select(
+                index, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+            view.scrollTo(index)
+
+        def next_index(path):
+            model = pane().next_model
+            for row in range(model.rowCount()):
+                found = str(model.item(row, 0).data(RE_PATH_ROLE) or "")
+                if found.split(":")[-1] == path:
+                    return model.index(row, 0)
+            raise LookupError(f"{path} is not listed on the Next")
+
+        def pick_local(*parts):
+            pick(pane().local_view, pane()._view_ix(os.path.join(sample, *parts)))
+
+        def shows(path):
+            def pred():
+                try:
+                    return next_index(path).isValid() and not pane()._op_active
+                except LookupError:
+                    return False
+            return pred
+
+        step(400, force_english, "English")
+        step(200, lambda: win.resize(*WINDOW), "resize")
+        step(200, patch_ip, "mask IPs (early)")
+        step(6000, patch_ip, "mask IPs")
+        step(300, lambda: transfer_subtab(TRANSFER_SUBTAB_REMOTE), "remote explorer")
+        step(2500, lambda: win.nextsync_re_start_button.click(), "server start")
+        step(4500, leaks, "privacy check")
+        step(0, rec.start, "recording")          # its own toast is gone by now
+        step(1300, peer.start, "the Next connects")
+        wait_until(shows("/games"), 8000, "card listed")
+        step(1500, lambda: pick(pane().next_view, next_index("/games")), "pick /games")
+        step(600, lambda: pane()._next_double_clicked(next_index("/games")), "open /games")
+        wait_until(shows("/games/GALACTUS.nex"), 5000, "/games listed")
+        step(700, lambda: pane()._set_local_dir(os.path.join(sample, "games")), "local games")
+        step(1000, lambda: pick_local("games", "ALIEN-ANNIHILATION.nex"), "pick a game")
+        step(700, lambda: pane().btn_to_next.click(), "send it")
+        wait_until(shows("/games/ALIEN-ANNIHILATION.nex"), 15000, "sent", 100)
+        step(1500, lambda: pane()._next_up(), "back to the root")
+        step(100, lambda: pane()._set_local_dir(sample), "local root")
+        wait_until(shows("/music"), 5000, "root listed")
+        # A FOLDER comes back, then is opened: up to 9.8.0 a single file
+        # downloaded into the folder shown stayed at 0 B in the local pane.
+        step(900, lambda: pick(pane().next_view, next_index("/music")), "pick /music")
+        step(700, lambda: pane().btn_to_local.click(), "get it")
+        wait_until(lambda: os.path.isfile(os.path.join(sample, "music", "gameover.pt3"))
+                   and not pane()._op_active, 15000, "received", 100)
+        step(900, lambda: pane()._set_local_dir(os.path.join(sample, "music")), "open it here")
+        step(1800, save, "save the frames")
+        step(100, lambda: win.nextsync_re_start_button.click(), "server stop")
+        step(500, peer.stop, "the Next leaves")
+
+    # --- the wiki's tab screenshots ------------------------------------------
+    # Several takes of each, named as the wiki names its picture: what drifts
+    # over the panes is random, so the clearest take is picked by eye.
+    def wiki_stills():
+        def shot(name, *setup):
+            """Four takes of *name* once the *setup* calls have run. With
+            names on the command line, the others are set up but not taken."""
+            for fn in setup:
+                step(300, fn, f"{name}: set up")
+            if ONLY and name not in ONLY:
+                return
+            step(3000, leaks, f"privacy check: {name}")
+            for i in range(4):
+                step(200 if i == 0 else 2500,
+                     lambda i=i: win.grab().save(os.path.join(OUT, f"{name}_{i}.png")),
+                     f"grab {name} {i}")
+
+        def wanted(*names):
+            return not ONLY or any(n in ONLY for n in names)
+
+        def show(fragment):
+            def fn():
+                index = tab_index(fragment)
+                if index < 0:
+                    raise LookupError(f"no {fragment!r} tab")
+                tab.setCurrentIndex(index)
+            return fn
+
+        def eight_favorites():
+            for entry in win._pane_retro_galleries["getit"][2]._entries[:8]:
+                win._fav_toggle(entry)
+
+        def search_knight():
+            win.zxdb_search_input.setText("knight")
+            win.zxdb_search_button.click()
+
+        def searches_done():
+            # The search goes to every catalogue: their tabs spin meanwhile.
+            return settled("zxdb") and all(
+                re.search(r"\(\d+\)$", tab.tabText(tab_index(t)))
+                for t in ("GetIt", "ZXArt", "ZXDB"))
+
+        def default_boxes():
+            # The demo cfg turns these off; the page says they start ticked.
+            # Signals blocked: the picture changes, no setting does.
+            for box in (win.settings_zxnu_update_check_checkbox,
+                        win.settings_wizard_checkbox,
+                        win.settings_mame_update_check_checkbox,
+                        win.settings_cspect_update_check_checkbox):
+                box.blockSignals(True)
+                box.setChecked(True)
+                box.blockSignals(False)
+            # The masked address is longer than a real one: show its start.
+            win.settings_rs232_esp_ip_combo.lineEdit().home(False)
+
+        step(400, force_english, "English")
+        step(200, lambda: win.resize(*WINDOW), "resize")
+        step(200, patch_ip, "mask IPs (early)")
+        step(9000, patch_ip, "mask IPs")
+        # One calm background for them all: a random one can hide the text.
+        bg = win.settings_bg_image_combo
+        step(300, lambda: bg.setCurrentIndex(max(
+            i for i in range(bg.count()) if "horizon" in str(bg.itemData(i)))),
+            "background")
+        shot("sdcard-tab", lambda: transfer_subtab(TRANSFER_SUBTAB_SDCARD),
+             win.image_treeview.expandAll)
+        shot("nextsync-tab-remote-explorer",
+             lambda: transfer_subtab(TRANSFER_SUBTAB_REMOTE))
+        if wanted("getit-tab", "favorites-tab", "unite-tab"):
+            gallery("GetIt", "getit", win.getit_on_latest, False)
+            shot("getit-tab")
+            shot("favorites-tab", eight_favorites, show("Favorites"))
+        if wanted("zxart-tab"):
+            gallery("ZXArt", "zxart", win.zxart_on_latest, False)
+            shot("zxart-tab")
+        if wanted("unite-tab"):
+            unite(False)
+            shot("unite-tab")
+        if wanted("zxdb-tab"):
+            step(300, show("ZXDB"), "ZXDB tab")
+            step(500, search_knight, "search")
+            step(5000, lambda: None, "ZXDB thumbnails")
+            wait_until(searches_done, 120000, "every search done")
+            shot("zxdb-tab")
+        shot("itchio-tab", show("itch.io"))
+        shot("alien-floyds-tab", show("Floyd"))
+        shot("settings-tab", show("Settings"), default_boxes)
+        shot("help-tab", show("?"))
+        # Legacy NextSync last: ticking its box adds a sub-tab that no other
+        # picture may show. The recordings never film it. Entering it runs the
+        # prepare scan by itself.
+        shot("nextsync-tab-classic",
+             win.settings_legacy_nextsync_tab_checkbox.click,
+             lambda: transfer_subtab(TRANSFER_SUBTAB_CLASSIC))
+
     if WIZZY:
         wizzy_tour()
+    elif STILLS:
+        wiki_stills()
+    elif LIVE:
+        live_session()
     else:
         tabs_tour()
     step(500, app.quit, "quit")
@@ -431,7 +665,7 @@ def _try(fn):
 
 QApplication.exec = patched_exec
 
-open(STATUS, "w").write("capture starting" + (" (wizzy)" if WIZZY else "") + "\n")
+open(STATUS, "w").write(f"capture starting ({NAME})\n")
 script = os.path.join(DEMO, "zx-next-unite.py")
 sys.argv = [script]
 try:
@@ -440,3 +674,5 @@ except SystemExit:
     pass
 log(f"done, frames: {len(os.listdir(OUT))}")
 print("frames captured:", len(os.listdir(OUT)))
+if LEAKED:
+    sys.exit("PRIVATE DATA ON SCREEN - do not publish these frames: " + STATUS)

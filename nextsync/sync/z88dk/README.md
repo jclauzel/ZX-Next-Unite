@@ -469,8 +469,7 @@ unmapped letter is refused before any driver runs, and a FAT drive's select
 opens no path and reads no card. M: and the current drive are listed without
 a probe, A:/B: never touched. A card pulled after boot keeps its letter until
 a remount (NextZXOS has no media-change detection), so the PC still never
-opens a remembered folder on a drive other than C: by itself. The full
-analysis is in the ZXNextRemote repo, `extra/drives.md`. Every `<path>` may
+opens a remembered folder on a drive other than C: by itself. Every `<path>` may
 carry an optional drive prefix (`m:/games`), and one without lands on the
 dot's current drive as before.
 
