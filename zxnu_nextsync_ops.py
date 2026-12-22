@@ -90,7 +90,10 @@ def build_nextsync_server_start(
             # a real folder, not the drive level (9.7.84: 19 s of an empty
             # pane on a PC with empty card-reader slots;
             # zxnu_workers.rescan_local_dir).
-            rescan_local_dir(host.nextsync_filesystem_model, view_path)
+            rescan_local_dir(host.nextsync_filesystem_model, view_path,
+                             expanded_dirs(host.nextsync_treeview,
+                                           host.nextsync_model,
+                                           host.nextsync_filesystem_model))
             if view_path:
                 root_tree_at(host.nextsync_treeview, host.nextsync_model,
                              host.nextsync_filesystem_model, view_path)

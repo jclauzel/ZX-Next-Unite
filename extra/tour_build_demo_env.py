@@ -14,7 +14,10 @@ import sys
 import zipfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEMO = r"C:\Users\Public\ZX-Next-Unite-demo"
+# ZXNU_TOUR_DEMO: another folder, so several tours can be captured at once
+# (each app writes its hdfg.cfg on exit). tour_capture.py reads it too. Keep
+# it under C:\Users\Public: the frames show the path.
+DEMO = os.environ.get("ZXNU_TOUR_DEMO") or r"C:\Users\Public\ZX-Next-Unite-demo"
 
 
 def find_hdfmonkey():
@@ -150,7 +153,8 @@ zxart_language=eng
 zxnu_update_check=false
 mame_update_check=false
 cspect_update_check=false
-nextsync_remote_explorer=false
+zxnextremote_update_check=false
+nextsync_remote_explorer=true
 nextsync_re_splitter_sizes=636,734
 """
 open(os.path.join(DEMO, "hdfg.cfg"), "w", newline="\n").write(cfg)

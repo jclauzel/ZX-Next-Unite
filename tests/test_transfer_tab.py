@@ -362,11 +362,10 @@ print()
 print("== the tour capture script ==")
 tour = src(os.path.join("extra", "tour_capture.py"))
 check("it drives sub-tabs by constant",
-      "TRANSFER_SUBTAB_SDCARD" in tour and "TRANSFER_SUBTAB_CLASSIC" in tour
-      and "TRANSFER_SUBTAB_REMOTE" in tour)
-# Selecting the main tab runs the CURRENT sub-tab's entry work, and at the
-# first call that is still the construction default (Classic), whose prepare
-# scan prints the host name and local IP into frames that get published.
+      "TRANSFER_SUBTAB_SDCARD" in tour and "TRANSFER_SUBTAB_REMOTE" in tour)
+# Selecting the main tab runs the CURRENT sub-tab's entry work; the legacy
+# view's prepare scan prints the host name and local IP, and these frames
+# get published.
 _fn = re.search(r"def transfer_subtab\(index\):(.*?)\n\n", tour, re.S)
 check("the capture helper is found", _fn is not None)
 if _fn:

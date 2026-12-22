@@ -12,18 +12,21 @@ Co-developed with the assistance of **Claude** (Anthropic's AI).
 
 ![A tour of the ZX-Next-Unite tabs](docs/zx-next-unite-tour.gif)
 
-*The main tabs, in Retro mode: Transfer tools — SD Card Utility · NextSync (classic sync, then
-the Remote Explorer) · GetIt · ZXArt.ee · ZXDB/ZXInfo.dk · Unite! · Alien
+*The main tabs, in Retro mode: Transfer tools — SD Card Utility · Remote
+Explorer (NextSync) · GetIt · ZXArt.ee · ZXDB/ZXInfo.dk · Unite! · Alien
 Floyd's. Every tab is documented in the
 **[User Manual](https://github.com/jclauzel/ZX-Next-Unite/wiki/User-Manual)**.*
 
 ## Showcase
 
-**The Remote Explorer, live** — a real Spectrum Next's SD card browsed over
+**The Remote Explorer, live** — a Spectrum Next's SD card browsed over
 Wi-Fi from the app (the Next runs `.sync5`): full two-pane file
-management, both directions, remote zip/unzip included.
+management, files and whole folders in both directions, each file sent
+checked by its CRC-32, remote zip/unzip included.
 
-![Live Remote Explorer session with a real Spectrum Next](docs/media/remote-explorer-live.gif)
+![Remote Explorer session: a game sent to the Next, a folder fetched back](docs/media/remote-explorer-live.gif)
+
+*Recorded with a stand-in for the Next that speaks the `.sync5` protocol.*
 
 **Meet Wizzy** — the built-in onboarding wizard tours every tab, offers
 in-depth guides for the SD Card and NextSync tools, speaks seven languages

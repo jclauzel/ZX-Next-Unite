@@ -222,8 +222,12 @@ def test_wiring():
                   for texts in wc.TEXTS.values() for t in texts.values()))
 
     tour = _src(os.path.join("extra", "tour_capture.py"))
-    check("the tour capture enables the tab before it films the legacy view",
-          "_legacy_nextsync_tab_set_visible(True)" in tour)
+    # Its one use is the wiki's own picture of it, in the --stills run.
+    start = tour.index("def wiki_stills():")
+    recordings = tour[:start] + tour[tour.index("\n    if WIZZY:", start):]
+    check("no tour recording shows or films the legacy view",
+          "transfer_subtab(TRANSFER_SUBTAB_CLASSIC)" not in recordings
+          and "legacy_nextsync_tab" not in recordings)
 
 
 def main():

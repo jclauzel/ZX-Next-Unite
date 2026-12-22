@@ -1,8 +1,8 @@
 # extra/unite-browser - measurements for the Unite! browser on the Next
 
-Two measurement scripts for a planned feature: a light "Unite!" catalogue browser inside ZX Next Remote /
-Transfer, fed by new HTTP routes of this app. The plan is `docs/UNITE-BROWSER-PLAN.md` in the ZXNextRemote
-repo; these are its stages 0d and 0c. **Nothing here is part of the app**: no module imports these files,
+Two measurement scripts for a planned feature: a light "Unite!" catalogue browser inside
+[ZX Next Remote / Transfer](https://jclauzel.itch.io/), fed by new HTTP routes of this app. They are
+stages 0d and 0c of that feature's plan. **Nothing here is part of the app**: no module imports these files,
 they are not packaged, and they change no setting.
 
 | File | What it settles |
@@ -52,7 +52,7 @@ python -B -I extra\unite-browser\Make-NextPics.py --cache $cache --out $out
 * `Make-NextPics.py` reads `latest.json` and `search-santa.json` from the cache (what `measure --save`
   left) and asks for them itself when they are missing.
 * `--crosscheck <python with Pillow> <Measure-Thumbs.py>` compares the 64x48 sheet with the plan's own
-  Pillow tool (`extra/unite-browser/Measure-Thumbs.py` in ZXNextRemote).
+  Pillow tool (a maintainer script, not published here).
 * The mocks' text is the ZX Spectrum ROM font, read from bytes 0x3D00..0x3FFF of a 48K ROM that is **not
   in this repo and must not be added to it**: `--rom <file>`, or the two paths in `ROMS`. With no ROM a
   painted monospace face is used and the output says so.

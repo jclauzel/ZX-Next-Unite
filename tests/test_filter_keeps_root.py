@@ -321,7 +321,8 @@ try:
     print("== a pane's model is never given the empty root path ==")
     import glob
     import re
-    from zxnu_workers import local_model_idle_root, rescan_local_dir
+    from zxnu_workers import (expanded_dirs, local_model_idle_root,
+                              rescan_local_dir)
 
     check("the idle root is a real folder",
           bool(local_model_idle_root()) and os.path.isdir(local_model_idle_root()),
@@ -348,13 +349,71 @@ try:
     top = QDir.rootPath()
     rescan_local_dir(model, top)
     check("rescanning the system root itself goes through another folder too",
-          len(went) == 2 and all(went) and went[0] != went[1]
-          and QDir(went[1]) == QDir(top), str(went))
+          len(went) >= 2 and all(went) and went[-2] != went[-1]
+          and QDir(went[-1]) == QDir(top), str(went))
     del went[:]
     rescan_local_dir(model, "")
     check("an empty path is rescanned as the system root, never as ''",
           all(went) and QDir(model.rootPath()) == QDir(top),
           f"{went} -> {model.rootPath()!r}")
+    # As both local panes are built: the model rooted at the idle root, only
+    # the VIEW on the folder. The first Refresh used to read nothing there,
+    # and a file listed while it was still empty stayed at 0 bytes (until 9.8.1).
+    grown = os.path.join(HERE, "grown.bin")
+    for start in (local_model_idle_root(), "/"):
+        m2 = QFileSystemModel()
+        m2.setRootPath(start)
+        p2 = DotDotFirstProxyModel(recursiveFilteringEnabled=True,
+                                   filterRole=QFileSystemModel.FileNameRole)
+        p2.setSourceModel(m2)
+        v2 = QTreeView()
+        v2.setModel(p2)
+        v2.show()
+
+        def size_is(want, seconds):
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                QCoreApplication.processEvents()
+                if (p2.rowCount(v2.rootIndex()) > 0
+                        and m2.size(m2.index(grown)) == want):
+                    return True
+                time.sleep(0.01)
+            return False
+
+        root_tree_at(v2, p2, m2, HERE_FWD)
+        with open(grown, "wb") as f:
+            check(f"model rooted at {start}: a file is listed while empty",
+                  size_is(0, 10))
+            f.write(b"x" * 6912)
+        rescan_local_dir(m2, HERE_FWD)
+        check("...and ONE rescan gives its real size", size_is(6912, 10),
+              str(m2.size(m2.index(grown))))
+        # The same in a folder expanded in the tree, which is not the root.
+        sub_ix = p2.mapFromSource(m2.index(HERE_FWD + "/sub"))
+        v2.expand(sub_ix)
+        os.remove(grown)
+        top_grown, grown = grown, os.path.join(HERE, "sub", "grown.bin")
+        with open(grown, "wb") as f:
+            deadline = time.monotonic() + 10
+            while (time.monotonic() < deadline
+                   and not m2.index(grown).isValid()):
+                QCoreApplication.processEvents()
+                time.sleep(0.01)
+            check("a file in an expanded subfolder is listed while empty",
+                  size_is(0, 10))
+            f.write(b"x" * 6912)
+        check("...the folder is named by expanded_dirs, and only it",
+              expanded_dirs(v2, p2, m2) == [HERE_FWD + "/sub"],
+              str(expanded_dirs(v2, p2, m2)))
+        rescan_local_dir(m2, HERE_FWD, expanded_dirs(v2, p2, m2))
+        check("...and one rescan gives that file its real size too",
+              size_is(6912, 10), str(m2.size(m2.index(grown))))
+        check("...with the folder still expanded, the root unmoved",
+              v2.isExpanded(p2.mapFromSource(m2.index(HERE_FWD + "/sub")))
+              and m2.rootPath() == HERE_FWD, m2.rootPath())
+        v2.close()
+        os.remove(grown)
+        grown = top_grown
     # The source: no module hands a model "" (or a value that may be "").
     handed = []
     for path in sorted(glob.glob(os.path.join(REPO, "zxnu_*.py"))):
