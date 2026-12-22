@@ -1655,6 +1655,54 @@ def test_get_size_dialog():
     check("failed fsize shows no dialog", FakeMsg.infos == [])
 
 
+def test_got_shows_real_size():
+    """A file the pane listed while the worker was still writing it shows its
+    real size once downloaded, with no Refresh ("0 B" until 9.8.1)."""
+    app = QApplication.instance()
+    root = tdir("got_size")
+    w, calls = make_widget(local_start_dir=root)
+    connect_widget(w, calls, listing=[(False, 6912, "title.scr")])
+    w.show()
+    path = os.path.join(root, "title.scr")
+
+    def shown(want, seconds=10):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            app.processEvents()
+            ix = w.local_model.index(fwd(path), 1)
+            if ix.isValid() and w.local_model.data(ix) == want:
+                return True
+            time.sleep(0.01)
+        return False
+
+    select_next(w, "title.scr")
+    w._get_selected()
+    drain(calls)
+    with open(path, "wb") as f:
+        check("a download is listed while it is still empty", shown("0 B"))
+        f.write(b"x" * 6912)
+    rescans = []
+    w._got_rescan_timer.timeout.connect(lambda: rescans.append(1))
+    w.on_got("/title.scr", path)
+    check("...and shows its real size when it has landed",
+          shown(_human_size(6912)),
+          str(w.local_model.data(w.local_model.index(fwd(path), 1))))
+    del rescans[:]
+    for _ in range(50):
+        w.on_got("/title.scr", path)
+    check("a batch of 50 files asks for one re-read, not 50",
+          w._got_rescan_timer.isActive() and not rescans)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not rescans:
+        app.processEvents()
+        time.sleep(0.01)
+    check("...which comes", rescans == [1], str(rescans))
+    w.on_got("/title.scr", os.path.join(tempfile.gettempdir(), "elsewhere", "t.scr"))
+    check("a file staged outside the shown folder asks for none",
+          not w._got_rescan_timer.isActive())
+    w.hide()
+
+
 def test_transfers_get_put():
     root = tdir("xfer_root")
     w, calls = make_widget(local_start_dir=root)
@@ -5993,6 +6041,7 @@ def main():
         test_next_pane_filter()
         test_op_lifecycle_new_folder_rename_delete()
         test_get_size_dialog()
+        test_got_shows_real_size()
         test_transfers_get_put()
         test_send_local_paths()
         test_copy_cut_paste_next_to_local()

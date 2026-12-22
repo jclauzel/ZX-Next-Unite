@@ -63,7 +63,7 @@ from zxnu_workers import (
     RE_CANCEL_GRACE_MS, RE_MAX_REMOTE_PATH, RE_UPD_EXTRA_RETRIES,
     CompactButton, DotDotFirstProxyModel, HdfProgressDialog,
     as_emulator_launch, root_tree_at, tree_row_on_screen,
-    local_model_idle_root, rescan_local_dir,
+    expanded_dirs, local_model_idle_root, rescan_local_dir,
     bind_select_all_except_updir, os_clipboard_files, os_clipboard_is_cut,
     zip_create_with_dialog, zip_extract_with_dialog, zip_unique_name,
 )
@@ -1706,6 +1706,11 @@ class RemoteExplorerWidget(QWidget):
         # the Next pane): clear NoDotAndDotDot to show it, keep NoDot to hide ".".
         # DotDotFirstProxyModel pins that ".." entry to the top of the list.
         self.local_model.setFilter(~QDir.NoDotAndDotDot | QDir.NoDot)
+        # Reads the folder again behind a download - see on_got.
+        self._got_rescan_timer = QTimer(self)
+        self._got_rescan_timer.setSingleShot(True)
+        self._got_rescan_timer.setInterval(300)
+        self._got_rescan_timer.timeout.connect(self._local_refresh)
         # Name-filter proxy, mirroring the classic sync local explorer: it filters
         # by file name and keeps any ".." entry on top. The per-item foreground
         # colours pass straight through to the source model.
@@ -5316,7 +5321,13 @@ class RemoteExplorerWidget(QWidget):
 
     def on_got(self, remote, local_path):
         self._log(f"Downloaded {remote} -> {local_path}")
-        self.local_model.setRootPath(self.local_model.rootPath())  # nudge a refresh
+        # The pane saw the file created, not grown: read the folder again, or
+        # it stays "0 B" (rescan_local_dir). At most once per interval, never
+        # restarted, so a batch of hundreds of files re-lists a few times and
+        # the last file is always followed by one.
+        if (self._under_browse_dir(local_path)
+                and not self._got_rescan_timer.isActive()):
+            self._got_rescan_timer.start()
         # a paste from another Next (9.7.61)
         self._xnext_step(True, remote, local_path)
         self._op_step_done(f"Downloaded {posixpath.basename(remote.rstrip('/')) or remote}")
@@ -7114,6 +7125,16 @@ class RemoteExplorerWidget(QWidget):
         return self.local_model.fileName(
             self.local_proxy.mapToSource(view_ix)) == ".."
 
+    def _under_browse_dir(self, path):
+        """True when *path* is somewhere under the folder the pane shows (a
+        drag or a paste to another Next downloads to a temporary folder)."""
+        try:
+            top = os.path.normcase(os.path.abspath(self._browse_dir()))
+            return os.path.commonpath(
+                [top, os.path.normcase(os.path.abspath(path))]) == top
+        except (TypeError, ValueError):      # no path, or another drive
+            return False
+
     def _browse_dir(self):
         """The folder the tree is rooted at (used by Up / Refresh / New Folder)."""
         return self._browse_root or QDir.homePath()
@@ -7406,7 +7427,8 @@ class RemoteExplorerWidget(QWidget):
         # Bounced so an unchanged path rescans - through a real folder,
         # not "" (9.7.84: the drive level, 19 s of an empty pane on a PC
         # with empty card-reader slots; zxnu_workers.rescan_local_dir).
-        rescan_local_dir(self.local_model, cur)
+        rescan_local_dir(self.local_model, cur, expanded_dirs(
+            self.local_view, self.local_proxy, self.local_model))
         if cur and os.path.isdir(cur):
             root_tree_at(self.local_view, self.local_proxy,
                          self.local_model, cur)

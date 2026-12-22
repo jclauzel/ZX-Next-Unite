@@ -896,7 +896,21 @@ def local_model_idle_root():
     return QDir.rootPath()
 
 
-def rescan_local_dir(source_model, path):
+def expanded_dirs(view, proxy, source_model):
+    """The folders expanded in *view*'s tree, on screen, as paths: what
+    rescan_local_dir has to read besides the folder shown."""
+    found, todo = [], [view.rootIndex()]
+    while todo:
+        parent = todo.pop()
+        for row in range(proxy.rowCount(parent)):
+            ix = proxy.index(row, 0, parent)
+            if view.isExpanded(ix):
+                found.append(source_model.filePath(proxy.mapToSource(ix)))
+                todo.append(ix)
+    return found
+
+
+def rescan_local_dir(source_model, path, also=()):
     """Make *source_model* (a QFileSystemModel) read *path* from disk again,
     for a pane's Refresh.
 
@@ -904,13 +918,25 @@ def rescan_local_dir(source_model, path):
     folder becomes the root path after having stopped being it (leaving a
     root path marks it unread). So the root path is moved away and back -
     to another real folder, never to "" (see above): the system root, or
-    the home folder when *path* is that root itself."""
-    here = QDir.cleanPath(path or "")
+    the home folder when *path* is that root itself.
+
+    *path* is made the root FIRST: browsing moves the VIEW's root only
+    (root_tree_at), so the model is usually still rooted where it was built,
+    the very folder "away" is. *path* then never stopped being the root and
+    the first Refresh read nothing: a file seen while it was being written
+    kept its first size, "0 B" (until 9.8.1; Qt hears a folder change, not a file
+    growing).
+
+    Only the root itself is read, not the folders under it: *also* names the
+    ones to read too (expanded_dirs)."""
+    here = QDir.cleanPath(path or "") or QDir.rootPath()
     away = QDir.rootPath()
-    if not here or QDir(here) == QDir(away):
+    if QDir(here) == QDir(away):
         away = QDir.homePath()
-    source_model.setRootPath(away)
-    source_model.setRootPath(here or QDir.rootPath())
+    for folder in (*also, here):
+        source_model.setRootPath(folder)
+        source_model.setRootPath(away)
+        source_model.setRootPath(folder)
 
 
 def tree_row_on_screen(view, index):
