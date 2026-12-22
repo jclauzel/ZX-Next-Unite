@@ -1880,10 +1880,18 @@ def re_put_command(remote, size, ident):
 #: otherwise. The question goes ONLY to a build whose plain 'Y' answer proves
 #: it knows it: an older ZX Next Remote, the .sync5 dot, a QL and a seat
 #: nobody asked see exactly the bytes they always did.
+#: THE DIGIT BEHIND THE WORD is this side's half: the largest 'D' block a get
+#: may bring here, in the same units (_re_recv_block takes frames of up to
+#: 4096 bytes). Only a Listener whose link is carried by the Raspberry Pi of
+#: its accelerator reads it: that link has no serial line that could overrun,
+#: and it answers '3' and sends 1 KB 'D' blocks. Every other Listener that
+#: knows the question looks at its first letter alone and answers, and sends,
+#: what it did for the bare word.
 RE_PUT_BLOCK_FLOOR = (1, 30, 1)
-RE_PUT_BLOCK_ASK = b"block"      # the Next's console echoes "> ident block"
+RE_GET_BLOCK_UNITS = 2
+RE_PUT_BLOCK_ASK = b"block%d" % RE_GET_BLOCK_UNITS   # "> ident block2" there
 RE_PUT_BLOCK_UNIT = 512
-RE_PUT_BLOCK_MAX = 1024          # the protocol's own cap
+RE_PUT_BLOCK_MAX = 1536          # a Listener's frame buffer is 2048 bytes
 
 
 def re_peer_tells_put_block(ident):
