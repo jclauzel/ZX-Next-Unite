@@ -133,6 +133,8 @@ class FakeNext(threading.Thread):
             return False
         if op == b"Y" and not path:
             self._push(b"Osync\0" + self.version.encode())
+        elif op == b"Y":
+            self._push(b"O1")       # the put-block question (.sync5 5.9.20): 512
         elif op == b"W":
             self._push(b"OCCM")                     # on C:, with C: and M:
         elif op == b"Z":

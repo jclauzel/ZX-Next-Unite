@@ -313,8 +313,9 @@ def test_seat_version_and_updating():
         check("version: ...and never rides the seat-less ident signal",
               not [e for e in rig.events if e[0] == "ident"], rig.events)
         check("version: the baton stayed where it was", rig.active() == 1)
+        # (9.8.3: its answer names a 9.9.9 dot, so the block question follows.)
         check("version: the Next was asked 'Y' once",
-              rig.res["B"] == [("Y", "")], rig.res["B"])
+              rig.res["B"] == [("Y", ""), ("Y", "block2")], rig.res["B"])
         # An update queued but not yet popped counts as updating too.
         rig.control["enqueue_to"](1, ("update_dot", upd_file, "c:/dot",
                                       "5.9.0"))

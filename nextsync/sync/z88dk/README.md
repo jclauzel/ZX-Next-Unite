@@ -66,9 +66,10 @@ $C000–$FFFF   (mmu6/7)              : NextZXOS (saved/restored by the crt)
 very top of mmu5; v5.2's `0xBF00` wasted the last 256 bytes, which nothing in
 the dotn crt or clib touches). The large buffers (`inbuf`,
 `scratch`, …) are file-scope statics so they land in the main bank and keep the
-stack small. Current layout (v5.9.19): main-bank content ends at `0xBE1D`
-(`__BSS_END_head` in `syncdev.map`), leaving 483 bytes of stack below `0xC000`
-(5.9.19 spent 170 - the flock's 48 bytes of state, 10 for turbo, 30 for listen by
+stack small. Current layout (v5.9.20): main-bank content ends at `0xBE36`
+(`__BSS_END_head` in `syncdev.map`), leaving 458 bytes of stack below `0xC000`
+(5.9.20 spent 25 on the answer to the put-block question, in `listen_ident`; 5.9.19 was
+`0xBE1D` / 483 and spent 170 - the flock's 48 bytes of state, 10 for turbo, 30 for listen by
 default, 72 for the classic fallback, 10 for listening after saving the address -
 and the nightly compiler gave 1 back; 5.9.18 was
 `0xBD74` / 652 and spent 46 on the server's cancel, the size in a get's `N` block and `run_cmd`; 5.9.17 was `0xBD46` / 698 and moved `scratch`, 1280 bytes, out of main-bank bss into the banked window at `0x7000` -
@@ -83,7 +84,7 @@ one slice, never both; the head page did not move, `crc_update` and
 22 by moving the CPU bump to the top of `main()`, measured both ways against
 5.9.12's 1524)
 (`build_dotn.ps1` refuses a build under 150; 5.7.1's proven floor is 156);
-the primary dot page ends at `0x3D0F` (`__CODE_END_tail`, v5.9.19: the flock's
+the primary dot page ends at `0x3D0F` (`__CODE_END_tail`, unchanged at 5.9.20; v5.9.19: the flock's
 `anim_tick` became Z80N assembly and the nightly compiler gave 61; 5.9.16 ended at
 `0x3EF6`), 497 bytes below the
 hard `0x3F00` line the build enforces (appmake's own fence; the guard said `0x3F0F` until 5.9.5 and was looser than the tool) — content past it triggers appmake's
@@ -444,6 +445,7 @@ server-> Next   : one command frame, payload = opcode + optional path:
      'C' <src>\0<dst>  rcpy : copy a file/dir LOCALLY on the Next (v5.2+)
      'S' <path>   rfsize : total size of a file / directory tree (v5.2+)
      'Y'          ident : 'O' + "sync" + NUL + version (v5.8+)
+     'Y' block<n> put block : 'O' + '2' (flow control live) or '1' (v5.9.20+)
      'K' <path>   crc : CRC-32 of a file, 'O' + 8 hex digits (v5.9.2+)
      'Q'          quit  -> leave listen mode
 ```
@@ -731,6 +733,27 @@ update: staging c:/mydir/zxnextremote-n2n.nex.new (115200 bytes)
   mock Next), and the dot side is **hardware-confirmed release by release** on
   real Nexts and clones (most recently v5.9.0's release-and-swap flow, proven
   in both directions).
+- **5.9.20 (24 Dec 2026), run on MAME, not yet on hardware:** bigger put blocks where flow
+  control is live. ZX-Next-Unite 9.8.3 asks a dot from this build what it asks ZX Next Remote
+  1.30.1 and later: `'Y'` + `block2` (`> ident block2` in the trace), "the largest block a put
+  may send you, in units of 512 bytes". The dot answers `'O'` + `2` when its banner said
+  `Flow on` (board issue 4 or 5, a fast rate, no `-nfc`, the arming not fallen back) and `1`
+  otherwise, so an N-GO, a KS1 and a `-s` run keep the 512-byte blocks they always had; the
+  app goes back to 512 for the session at the first block the dot asks for twice (`Retry`) or
+  the first `Restart`. One exchange in two is saved on a put (a block costs one `Get` round
+  trip whatever it carries). Nothing changed in `transfer()`: a frame may hold 2043 bytes and
+  the classic server has always sent 1024. Gets are as before: `send_file` has sent 1 KB `D`
+  blocks since the first `-listen`, so the digit behind the word, the PC's half, is not read.
+  A dot before 5.9.20 is never asked, and a 5.9.20 dot on an app before 9.8.3 is never asked
+  either. `listen_ident` moved below `fn`'s definition because it now reads it (a parameter
+  would have cost `main()` a push); `g_flow` gained this second reader and its comment says
+  which two paths were re-read for it. Measured cost: 25 bytes of main bank (458 of stack
+  headroom left), the head page unchanged.
+  **On MAME** (`extra/dot-mame/listen_server_v6.py`, this checkout's listener; `-s`, so the
+  answer is `1`): asked once, answered `1`, a 20,000-byte put in 39 blocks of 512 and a tail,
+  CRC-32 on the Next equal, the file read back equal. The same dot served 1 KB blocks whatever
+  its answer (`--block 1024`): 19 blocks of 1024 and a tail, CRC and read-back equal. **Not
+  yet seen:** the answer `2` on a KS2 / KS3 with `Flow on`, and an N-GO's `1`.
 - **5.9.19 (3 Dec 2026), tested on hardware by Julien:** the z88dk nightly, the listener by
   default, a smoother flock, turbo on board issue 4 and later.
   **Built with the z88dk nightly** in `C:\z88dk` (v27374-a723696fbc-20261202, zsdcc = SDCC

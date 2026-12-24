@@ -1116,11 +1116,15 @@ def main():
     # untouched — never fall back to a read-back (a DIFFERENT digest is a
     # verdict, not a doubt), and report dot_update(ok=False) naming both
     # digests. The trailing 'Q' is the follow-up ("quit",), not the macro's.
+    # 9.8.3: the mock is a 9.9.9 dot, and a dot from 5.9.20 is asked its put
+    # block ('Y' + "block2") once the ident probe has named it - at the first
+    # Poll the macro leaves free, so here after its cleanup. (A macro that
+    # swaps ends the session first: no happy path below shows the question.)
     ops, staged, upd, puts, logs = run_update_scenario(
         PORT + 4, [("update_dot", upd_file, "c:/dot", "5.9.0"), ("quit",)],
         "ok", upd_bad_blob)
     if (ops == [('P', "c:/dot/sync5.new"), ('Y', ""), ('K', "c:/dot/sync5.new"),
-                ('X', "c:/dot/sync5.new"), ('Q', "")]
+                ('X', "c:/dot/sync5.new"), ('Y', "block2"), ('Q', "")]
             and not any(o in ('U', 'G') for o, _a in ops)
             and len(upd) == 1 and not upd[0][0] and not puts
             and "CRC-32" in upd[0][1] and upd_crc in upd[0][1]
@@ -1233,7 +1237,7 @@ def main():
         PORT + 35, [("update_dot", upd_file, "c:/dot", "5.9.0"), ("quit",)],
         "ok", upd_blob, k_mode="osp")
     if (ops == [('P', "c:/dot/sync5.new"), ('Y', ""), ('K', "c:/dot/sync5.new"),
-                ('X', "c:/dot/sync5.new"), ('Q', "")]
+                ('X', "c:/dot/sync5.new"), ('Y', "block2"), ('Q', "")]
             and len(upd) == 1 and not upd[0][0] and not puts
             and "OS protection" in upd[0][1]):
         print("PASS updot-kosp: 'F'+OSP on K -> cleanup, no 'U'/'G', verdict "
@@ -1273,7 +1277,7 @@ def main():
         PORT + 5, [("update_dot", upd_file, "c:/dot", "5.9.0"), ("quit",)],
         "no_release", upd_blob)
     if (ops == [('P', "c:/dot/sync5.new"), ('Y', ""), ('K', "c:/dot/sync5.new"),
-                ('U', ""), ('X', "c:/dot/sync5.new"), ('Q', "")]
+                ('U', ""), ('X', "c:/dot/sync5.new"), ('Y', "block2"), ('Q', "")]
             and ('X', "c:/dot/sync5.bak") not in ops
             and not any(o == 'V' for o, _a in ops)
             and len(upd) == 1 and not upd[0][0] and not puts):
@@ -3023,7 +3027,9 @@ def main():
     # A: verified - the worker self-probes 'Y' (nobody asked), then 'K'.
     vcap, ev = run_verify_scenario(PORT + 12, [("put", putfile, "/ho/"), ("quit",)])
     puts, reds, logs = _split(ev)
-    if (vcap.get('ops') == [('P', '/ho/up.bin'), ('Y', ''), ('K', '/ho/up.bin'), ('Q', '')]
+    # (9.8.3: the probe names a 9.9.9 dot, so the block question follows.)
+    if (vcap.get('ops') == [('P', '/ho/up.bin'), ('Y', ''), ('K', '/ho/up.bin'),
+                            ('Y', 'block2'), ('Q', '')]
             and puts == [(True, '/ho/up.bin')] and reds == []
             and "crc32 /ho/up.bin: verifying 2048 bytes on the Next…" in logs
             and f"crc32 /ho/up.bin: {want} — verified" in logs):
@@ -3037,7 +3043,7 @@ def main():
     puts, reds, logs = _split(ev)
     ri, pi = _order(ev)
     if (vcap.get('ops') == [('P', '/corrupt/up.bin'), ('Y', ''), ('K', '/corrupt/up.bin'),
-                            ('X', '/corrupt/up.bin'), ('Q', '')]
+                            ('X', '/corrupt/up.bin'), ('Y', 'block2'), ('Q', '')]
             and puts == [(False, '/corrupt/up.bin')]
             and len(reds) == 1 and "/corrupt/up.bin" in reds[0] and want in reds[0]
             and bad in reds[0] and "has been deleted" in reds[0]
@@ -3052,7 +3058,8 @@ def main():
     vcap, ev = run_verify_scenario(PORT + 14, [("put", putfile, "/corrupt/locked.bin"), ("quit",)])
     puts, reds, logs = _split(ev)
     if (vcap.get('ops') == [('P', '/corrupt/locked.bin'), ('Y', ''),
-                            ('K', '/corrupt/locked.bin'), ('X', '/corrupt/locked.bin'), ('Q', '')]
+                            ('K', '/corrupt/locked.bin'), ('X', '/corrupt/locked.bin'),
+                            ('Y', 'block2'), ('Q', '')]
             and puts == [(False, '/corrupt/locked.bin')]
             and len(reds) == 1 and "could NOT be deleted" in reds[0]
             and "the Next refused the delete" in reds[0]):
@@ -3072,7 +3079,8 @@ def main():
     # E: 'F' on 'K' (the file did not open) is doubt, not corruption.
     vcap, ev = run_verify_scenario(PORT + 16, [("put", putfile, "/unv/up.bin"), ("quit",)])
     puts, reds, logs = _split(ev)
-    if (vcap.get('ops') == [('P', '/unv/up.bin'), ('Y', ''), ('K', '/unv/up.bin'), ('Q', '')]
+    if (vcap.get('ops') == [('P', '/unv/up.bin'), ('Y', ''), ('K', '/unv/up.bin'),
+                            ('Y', 'block2'), ('Q', '')]
             and puts == [(True, '/unv/up.bin')] and reds == []
             and any("not verified" in ln and "did not open" in ln for ln in logs)):
         print("PASS vcrc-F: 'F' on K -> not verified, file kept, put_done(True), no X")
@@ -3085,7 +3093,7 @@ def main():
     vcap, ev = run_verify_scenario(PORT + 38, [("put", putfile, "/malformed/up.bin"), ("quit",)])
     puts, reds, logs = _split(ev)
     if (vcap.get('ops') == [('P', '/malformed/up.bin'), ('Y', ''),
-                            ('K', '/malformed/up.bin'), ('Q', '')]
+                            ('K', '/malformed/up.bin'), ('Y', 'block2'), ('Q', '')]
             and puts == [(True, '/malformed/up.bin')] and reds == []
             and any("not verified" in ln and "malformed digest" in ln for ln in logs)):
         print("PASS vcrc-malformed: short digest on K -> not verified, file kept, "
@@ -3131,7 +3139,8 @@ def main():
     # F: 'F'+OSP on 'K' (read-side OS protection) - same shape, named.
     vcap, ev = run_verify_scenario(PORT + 17, [("put", putfile, "/ospread/up.bin"), ("quit",)])
     puts, reds, logs = _split(ev)
-    if (vcap.get('ops') == [('P', '/ospread/up.bin'), ('Y', ''), ('K', '/ospread/up.bin'), ('Q', '')]
+    if (vcap.get('ops') == [('P', '/ospread/up.bin'), ('Y', ''), ('K', '/ospread/up.bin'),
+                            ('Y', 'block2'), ('Q', '')]
             and puts == [(True, '/ospread/up.bin')] and reds == []
             and any("OS protection refused the read" in ln for ln in logs)):
         print("PASS vcrc-Fosp: 'F'+OSP on K -> not verified, OS protection named")
@@ -3202,7 +3211,7 @@ def main():
         verify=lambda: flag.pop(0))
     puts, reds, logs = _split(ev)
     if (vcap.get('ops') == [('P', '/ho/up.bin'), ('Y', ''), ('K', '/ho/up.bin'),
-                            ('P', '/ho2/up.bin'), ('Q', '')]
+                            ('Y', 'block2'), ('P', '/ho2/up.bin'), ('Q', '')]
             and puts == [(True, '/ho/up.bin'), (True, '/ho2/up.bin')] and reds == []):
         print("PASS vcrc-flip: toggle read per put - second put unverified, no restart")
     else:
@@ -3225,7 +3234,8 @@ def main():
     vcap, ev = run_verify_scenario(PORT + 25, [("put", putfile, "/ho/"), ("quit",)],
                                    cap={'k_silent': True})
     puts, reds, logs = _split(ev)
-    if (vcap.get('ops') == [('P', '/ho/up.bin'), ('Y', ''), ('K', '/ho/up.bin'), ('Q', '')]
+    if (vcap.get('ops') == [('P', '/ho/up.bin'), ('Y', ''), ('K', '/ho/up.bin'),
+                            ('Y', 'block2'), ('Q', '')]
             and puts == [(True, '/ho/up.bin')] and reds == []
             and any("no answer" in ln for ln in logs)):
         print("PASS vcrc-Ksilent: ignored K -> no answer, file kept, put_done(True)")

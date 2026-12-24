@@ -14,7 +14,7 @@
 // version a controller reads over the wire can never drift from the
 // one printed on screen. On a bump ALSO update ZX_NEXT_UNITE_DOTN_VERSION
 // in zxnu_config.py (the app's refresh-your-.sync5 advisory).
-#define SYNC_VERSION "5.9.19"
+#define SYNC_VERSION "5.9.20"
 
 #define TIMEOUT 20000
 #define TIMEOUT_FLUSHUART 10000
@@ -54,6 +54,12 @@ static unsigned char g_fast_uart_mode;
 // tell the module - MODE_SLOW and the already-fast branch. That is
 // ZXNR's 1.3.10 bug exactly. Assigned before any read, so it does not
 // depend on bss being zeroed.
+// 5.9.20 GAVE IT A SECOND READER, listen_ident's block answer, and the two
+// paths were re-read for it: -s folds the gate to 0 in the board block, and
+// an already-fast module still goes through gofast when this is set, so by
+// the time the listen loop runs it is 1 exactly when "Flow on" was printed
+// - told, rate confirmed, our bit set, ATE0 answered. It is 0 or 1, never
+// another value: that reader adds it to a digit.
 static unsigned char g_flow;
 // Flow control is WANTED for this run: 1 unless the user passed -nfc
 // (5.9.12). From 5.9.9 to 5.9.11 it was the opt-in behind -fc, and this
@@ -1612,27 +1618,7 @@ unsigned char listen_drive_refused(unsigned char op, char *fn, unsigned short al
     return 1;
 }
 
-// ident ('Y', v5.8.0): 'O' + "sync" + NUL + SYNC_VERSION, one status
-// block - the twin of ZX Next Remote's 1.0.2 fs_version, for the same
-// update automation: the type names WHAT answered (the dot is "sync",
-// the .nex flavors answer "httpbridge"/"n2n"), the number names its
-// build. One opcode for both facts: a pre-5.8 dot ignores an unknown
-// opcode in silence and the server's block parse then trips over the
-// next raw Poll, so every probe against an old build costs a false
-// "connection closed" log - once is enough.
-void listen_ident(unsigned char *inbuf, unsigned char *scratch)
-{
-    unsigned char n = 0;
-    const char *s = "sync";
-    const char *v = SYNC_VERSION;
-
-    g_packetno = 0;
-    scratch[2] = 'O';
-    while (*s) scratch[3 + n++] = (unsigned char)*s++;
-    scratch[3 + n++] = 0;
-    while (*v) scratch[3 + n++] = (unsigned char)*v++;
-    send_block_rt(scratch, (unsigned short)(1 + n), inbuf);
-}
+// (listen_ident, the 'Y' answer, is below fn: since 5.9.20 it reads it.)
 
 // psize/pfull ('Z'): free space on a partition, as one status block:
 // 'O' + 4 bytes little-endian free 512-byte block count, or 'F' when the
@@ -1822,6 +1808,50 @@ static unsigned char arg_is(const char *w)
     while (*w)
         if (*p++ != *w++) return 0;
     return (unsigned char)(*p == 0 || *p == ' ');
+}
+
+// ident ('Y', v5.8.0): 'O' + "sync" + NUL + SYNC_VERSION, one status
+// block - the twin of ZX Next Remote's 1.0.2 fs_version, for the same
+// update automation: the type names WHAT answered (the dot is "sync",
+// the .nex flavors answer "httpbridge"/"n2n"), the number names its
+// build. One opcode for both facts: a pre-5.8 dot ignores an unknown
+// opcode in silence and the server's block parse then trips over the
+// next raw Poll, so every probe against an old build costs a false
+// "connection closed" log - once is enough.
+//
+// WITH A WORD BEHIND IT (5.9.20) it is another question, ZX Next Remote
+// 1.30.1's: the largest block a put may send here, answered 'O' + one
+// digit in units of 512 bytes. '2' only while flow control is live
+// (g_flow: a board with the pins, a fast rate, the module told and the
+// link proven since) - the module then waits for this machine, so a frame
+// twice the UART's 512-byte fifo loses nothing. Everything else is '1',
+// the 512 of every build before: an N-GO, a KS1, -nfc, -s, and every run
+// whose arming fell back. ZX-Next-Unite asks only a dot whose plain answer
+// is 5.9.20 or later ("> ident block2" in a verbose trace), and goes back
+// to 512 for the session at the first block this side asks for twice.
+// The digit behind the word is the PC's half - the largest 'D' block a
+// get may bring it - and is not read: send_file has sent 1 KB 'D' blocks
+// since the first -listen, to every server. Any word draws the digit
+// (ZXNR's rule too); transfer() needs nothing new, a frame may carry
+// 2043 bytes and the classic server has always sent 1024.
+// Below fn because it reads it: a parameter would cost main() a push.
+void listen_ident(unsigned char *inbuf, unsigned char *scratch)
+{
+    unsigned char n = 0;
+    const char *s = "sync";
+    const char *v = SYNC_VERSION;
+
+    g_packetno = 0;
+    scratch[2] = 'O';
+    if (fn[0])
+        scratch[3 + n++] = (unsigned char)('1' + g_flow);
+    else
+    {
+        while (*s) scratch[3 + n++] = (unsigned char)*s++;
+        scratch[3 + n++] = 0;
+        while (*v) scratch[3 + n++] = (unsigned char)*v++;
+    }
+    send_block_rt(scratch, (unsigned short)(1 + n), inbuf);
 }
 
 // v5.9.5 - inbuf is the one buffer that is NOT in main-bank bss any more.
