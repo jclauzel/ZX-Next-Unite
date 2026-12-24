@@ -51,3 +51,15 @@ The keys are typed by the app's own `mame_nextzxos_autostart_lua`
   harness hands the server the root the way the app does, but the names it
   sends are not cut back to the root as they are in the app's runs) - fine
   for proving the handshake, not for checking where files land.
+- `listen_server_v6.py <work folder>` - the listener of THIS checkout
+  (`zxnu_workers.run_remote_listen_server`, not the running app's) on
+  `[::1]:2048`, with its own ESP emulation on `--esp-port` (default 2223), so
+  nothing in the app has to be started or stopped. Once a Next is seated it
+  asks its version (and so, of a .sync5 5.9.20+, its put block), puts a test
+  file, has the Next CRC it, gets it back and compares; the report says what
+  was answered and the sizes the put's blocks had. `--block 1024` serves 1 KB
+  blocks whatever the Next answers: MAME's ESP is pinned at 115200, the dot
+  runs `-s` there and answers `1`, and this is how its `transfer()` is seen
+  taking the blocks a board with flow control is sent. Start it, then:
+  `run_dot_mame.py <dot> <work> --esp-port 2223 --line ".sync5 localhost -s"
+  --line-wait 600 --seconds 150`.

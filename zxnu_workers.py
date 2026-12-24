@@ -1878,8 +1878,13 @@ def re_put_command(remote, size, ident):
 #: largest block it takes just then, as 'O' + a digit in units of 512 bytes:
 #: '2' while its Wi-Fi flow control is live (a KS2 or a KS3 above Slow), '1'
 #: otherwise. The question goes ONLY to a build whose plain 'Y' answer proves
-#: it knows it: an older ZX Next Remote, the .sync5 dot, a QL and a seat
+#: it knows it: an older ZX Next Remote, an older .sync5 dot, a QL and a seat
 #: nobody asked see exactly the bytes they always did.
+#: THE .sync5 DOT KNOWS IT FROM 5.9.20 (RE_PUT_BLOCK_DOT_FLOOR, 9.8.3) and
+#: answers by the same rule: '2' while its flow control is live ("Flow on" on
+#: its screen: a board of issue 4 or 5, a fast rate, no -nfc), '1' otherwise -
+#: an N-GO, a KS1, -s. Its gets needed nothing: the dot has always sent 1 KB
+#: 'D' blocks.
 #: THE DIGIT BEHIND THE WORD is this side's half: the largest 'D' block a get
 #: may bring here, in the same units (_re_recv_block takes frames of up to
 #: 4096 bytes). Only a Listener whose link is carried by the Raspberry Pi of
@@ -1888,6 +1893,7 @@ def re_put_command(remote, size, ident):
 #: knows the question looks at its first letter alone and answers, and sends,
 #: what it did for the bare word.
 RE_PUT_BLOCK_FLOOR = (1, 30, 1)
+RE_PUT_BLOCK_DOT_FLOOR = (5, 9, 20)
 RE_GET_BLOCK_UNITS = 2
 RE_PUT_BLOCK_ASK = b"block%d" % RE_GET_BLOCK_UNITS   # "> ident block2" there
 RE_PUT_BLOCK_UNIT = 512
@@ -1896,16 +1902,22 @@ RE_PUT_BLOCK_MAX = 1536          # a Listener's frame buffer is 2048 bytes
 
 def re_peer_tells_put_block(ident):
     """True when a session's cached 'Y' ident (type, number) - or None -
-    names a ZX Next Remote Listener at RE_PUT_BLOCK_FLOOR or later."""
+    names a ZX Next Remote Listener at RE_PUT_BLOCK_FLOOR or later, or a
+    .sync5 dot at RE_PUT_BLOCK_DOT_FLOOR or later."""
     if not ident:
         return False
-    if (ident[0] or "").strip().lower() not in ZXNR_NEX_FLAVORS:
+    kind = (ident[0] or "").strip().lower()
+    if kind in ZXNR_NEX_FLAVORS:
+        floor = RE_PUT_BLOCK_FLOOR
+    elif kind == "sync":
+        floor = RE_PUT_BLOCK_DOT_FLOOR
+    else:
         return False
     try:
         v = tuple(int(p) for p in str(ident[1] or "").strip().split("."))
     except ValueError:
         return False
-    return len(v) == 3 and v >= RE_PUT_BLOCK_FLOOR
+    return len(v) == 3 and v >= floor
 
 
 def re_put_block(payload, base):
@@ -6258,7 +6270,7 @@ def run_remote_listen_server(sig, cmd_queue, stop_event, port=2048,
     # Real Nexts and the dot are indifferent; the cost is one extra 5-byte
     # frame header per KB - and, over Wi-Fi, one more round trip, which is why
     # a Next with live flow control is served more since 9.7.98 (see
-    # RE_PUT_BLOCK_FLOOR).
+    # RE_PUT_BLOCK_FLOOR; the .sync5 dot from its 5.9.20).
     """Run the NextSync ``.sync5 -listen`` remote file server in a worker thread.
 
     Waits for a Next running ``.sync5 -listen`` to connect, then drives it from

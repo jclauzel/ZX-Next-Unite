@@ -1,8 +1,9 @@
 """9.7.98: a put to a ZX Next Remote 1.30.1+ whose Wi-Fi flow control is live
 goes in 1 KB blocks, and to one whose link the Pi of its accelerator carries
 in 1.5 KB blocks; that one, told by the digit of the same question what this
-side takes, sends a get in 1 KB blocks. Every other listener gets the 512-byte
-blocks, and the very frames, it always got.
+side takes, sends a get in 1 KB blocks. 9.8.3: a .sync5 dot 5.9.20+ is asked
+too and answers as ZX Next Remote does on its Wi-Fi module. Every other
+listener gets the 512-byte blocks, and the very frames, it always got.
 
 Drives the real listen worker against a fake Next whose answers are scripted,
 and records every frame the worker sends it. Headless; runs in CI."""
@@ -193,7 +194,9 @@ def test_helpers():
         check("%s 1.30.1 knows the question, 1.30.0 does not" % flavor,
               tells((flavor, "1.30.1")) and not tells((flavor, "1.30.0")))
     check("a later build knows it", tells(("n2n", "2.0.0")))
-    check("no .sync5 dot is asked, whatever its number", not tells(("sync", "9.9.9")))
+    check(".sync5 5.9.20 knows the question, 5.9.19 does not",
+          tells(("sync", "5.9.20")) and tells(("Sync ", "5.10.0")) and tells(("sync", "6.0.0"))
+          and not tells(("sync", "5.9.19")) and not tells(("sync", "1.30.1")))
     check("nor a QL", not tells(("qlnextremote", "9.9.9")) and not tells(("qlnt", "9.9.9")))
     check("nor an ident never asked, refused or malformed",
           not any(tells(i) for i in (None, ("", ""), ("n2n", ""), ("n2n", "beta"),
@@ -251,6 +254,42 @@ def test_new_peer():
           f.sizes == [SMALL] and f.files == [BLOB], f.sizes)
 
 
+def test_the_dot():
+    """9.8.3: the .sync5 dot from 5.9.20. Its put command carries the size
+    (5.9.17), the question comes once, before it."""
+    put = b"P" + REMOTE.encode() + b"\x00" + (b"%08X" % SIZE)
+    f = FakeNext(b"Osync\x005.9.20", block=b"O2", puts=2)
+    done = run(f)
+    check(".sync5 5.9.20 with flow control: asked once, before the put",
+          f.cmds == [b"Y", b"Yblock2", put, put], f.cmds)
+    check("and both files go in 1 KB blocks", f.sizes == [BIG, BIG], f.sizes)
+    check("whole, and reported", f.files == [BLOB, BLOB] and done == [(True, REMOTE)] * 2, done)
+    f = FakeNext(b"Osync\x005.9.20", block=b"O1")
+    run(f)
+    blocks = [frame(BLOB[o:o + 512], i) for i, o in enumerate(range(0, SIZE, 512))] + [frame(b"", 5)]
+    check(".sync5 5.9.20 without flow control (an N-GO): asked, and 512-byte blocks",
+          f.sizes == [SMALL] and f.files == [BLOB], f.sizes)
+    check("...the frames a 5.9.19 gets, and the question",
+          f.raw == [frame(b"Y"), frame(b"Yblock2"), frame(put)] + blocks, f.cmds)
+    f = FakeNext(b"Osync\x005.9.20", block=b"O3")
+    run(f)
+    check("a dot that said 3 would be served 1.5 KB (its frames hold 2043 bytes)",
+          f.sizes == [PI] and f.files == [BLOB], f.sizes)
+    f = FakeNext(b"Osync\x005.9.20", block=b"O2", bad={1: b"Retry"}, puts=2)
+    done = run(f)
+    check("its first 1 KB block damaged: the same packet again at 512, and the session stays there",
+          f.sizes == [[1024] + SMALL, SMALL] and f.files == [BLOB, BLOB]
+          and done == [(True, REMOTE)] * 2, f.sizes)
+    f = FakeNext(b"Osync\x005.9.20", block=b"O2", bad={2: "Restart"})
+    run(f)
+    check("its restart (a packet number that does not match): from the top, at 512",
+          f.sizes == [[1024, 1024] + SMALL] and f.files == [BLOB], f.sizes)
+    f = FakeNext(b"Osync\x005.9.20", block=b"O2")
+    run(f, ask_version=False)
+    check("a dot nobody asked the version of: no question, 512-byte blocks",
+          f.cmds == [b"P" + REMOTE.encode()] and f.sizes == [SMALL] and f.files == [BLOB], f.cmds)
+
+
 def test_the_pi():
     """The Listener's link is the Pi's: '3', and a get in 1 KB blocks."""
     for block, sizes, got in ((b"O3", PI, [1024, 1024, 452]), (b"O2", BIG, [512] * 4 + [452]),
@@ -302,6 +341,7 @@ def main():
     test_helpers()
     test_old_peers()
     test_new_peer()
+    test_the_dot()
     test_the_pi()
     test_fall_back()
     print("RESULT:", "ALL CHECKS PASSED" if not FAILS else "FAILED: %s" % FAILS)

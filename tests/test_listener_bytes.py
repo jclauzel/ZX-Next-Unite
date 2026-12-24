@@ -15,6 +15,12 @@ one whose ident is garbage: the very same bytes. And a ZX Next Remote 1.30.1
 or later, which is asked: one frame differs, "Yblock" that is now "Yblock2",
 and nothing else (its answers are an old build's, "O1" and "O2").
 
+9.8.3: the .sync5 dot is asked from its 5.9.20. Nothing was recorded for it:
+it is held to the 5.9.19 dot's recording. Without flow control (an N-GO, "O1")
+its frames are that recording's with the question (and the "Ok" given to its
+answer) added; with it ("O2") the
+same holds for every frame but the puts' data, which comes in 1 KB blocks.
+
 The idle 'I' frames are left out of the comparison - how many there are is a
 matter of milliseconds - and each is checked to be the one it always was.
 
@@ -40,6 +46,7 @@ from zxnu_workers import RemoteExplorerSignals, run_remote_listen_server
 
 GOLDEN = os.environ.get("UNITE_GOLDEN") or os.path.join(HERE, "listener_bytes.json")
 FAILS = []
+DOT_DATA = set()        # where the puts' data sits in the 5.9.19 dot's recording
 BLOB = bytes((i * 7 + i // 256) & 0xff for i in range(5000))
 IDLE = None                                     # frame(b"I"), below
 
@@ -78,13 +85,18 @@ PEERS = {
     "an ident that is no ident": (b"F", None, b""),
     "asked: 1.30.1, no flow control": (b"On2n\x001.30.1", b"O1", b""),
     "asked: 1.31.1, flow control": (b"Ozxnt\x001.31.1", b"O2", b""),
+    ".sync5 5.9.20, no flow control": (b"Osync\x005.9.20", b"O1", b""),
+    ".sync5 5.9.20, flow control": (b"Osync\x005.9.20", b"O2", b""),
 }
+#: the recording the 5.9.20 dot is held to
+DOT_BEFORE = ".sync5 5.9.19"
 
 
 class Listener:
     def __init__(self, sock, ident, block, unknown):
         self.s, self.ident, self.block, self.unknown = sock, ident, block, unknown
         self.sent, self.idles_ok = [], True     # the frames Unite sent, whole
+        self.data_at = set()                    # which of them are a put's data
         self.files = {"c:/a/one.bin": BLOB, "c:/a/two.txt": b"two"}
         self.dirs = {"c:/a", "c:/a/b", "c:/dot"}
 
@@ -168,6 +180,7 @@ class Listener:
         while True:
             self.s.sendall(b"Get")
             payload, pkt = self.rx()
+            self.data_at.add(len(self.sent) - 1)
             assert pkt == want & 0xff
             if not payload:
                 break
@@ -268,6 +281,25 @@ def main():
               and fake.sent[-1][2:3] == b"Q" and fake.files.get("c:/a/up2.bin") == BLOB, (whole, fake.idles_ok, puts))
         if record:
             golden[peer] = got
+            continue
+        if peer.startswith(".sync5 5.9.20"):
+            was = golden[DOT_BEFORE]
+            at = [i for i, f in enumerate(fake.sent) if f[2:-3] == b"Yblock2"]
+            check("%s: asked once, with the digit" % peer, len(at) == 1, at)
+            at = at[:1] + [i + 1 for i in at[:1]]       # ...and the "Ok" its answer is given
+            check("%s: its answer taken" % peer, [fake.sent[i][2:-3] for i in at[1:]] == [b"Ok"])
+            rest = [x for i, x in enumerate(got) if i not in at]
+            if fake.block == b"O1":
+                check("%s: the %d frames a 5.9.19 gets, and the question" % (peer, len(was)),
+                      rest == was, [d for d in zip(was, rest) if d[0] != d[1]][:3])
+                DOT_DATA.update(i - 2 * (i > at[0]) for i in fake.data_at)
+            else:
+                data = [fake.sent[i][2:-3] for i in sorted(fake.data_at)]
+                check("%s: outside the puts' data, the frames a 5.9.19 gets" % peer,
+                      bool(DOT_DATA) and [x for i, x in enumerate(got) if i not in at and i not in fake.data_at]
+                      == [x for i, x in enumerate(was) if i not in DOT_DATA])
+                check("%s: the data in 1 KB blocks" % peer,
+                      max(map(len, data)) == 1024 and len(data) < len(DOT_DATA), sorted(set(map(len, data))))
             continue
         was = golden[peer]
         if peer.startswith("asked"):
