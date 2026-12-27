@@ -14,6 +14,10 @@ so with two or more candidates the user picks from a list first:
     by AST and run against a fake widget: no question below two Nexts, the
     driven one preselected, a different pick asks for the baton and waits
     for that machine's listing, a switch that never lands sends nothing.
+  * a Next that is at work is never offered (9.8.4: each Next has its own
+    operation): the list holds the idle ones; when the Next on show is the
+    busy one the question says so and a pick switches away from it - unless
+    the pane cannot leave it, or every Next works, and then nothing is asked.
   * every gallery pane's send-to-image goes through the image picker, and
     every new text is in all six catalogs.
 """
@@ -96,10 +100,12 @@ class FakeInput:
     """QInputDialog.getItem, scripted: answer = an index, or None = Cancel."""
     answer = None
     calls = []
+    labels = []          # the question's text, one per call
 
     @classmethod
     def getItem(cls, _parent, title, label, items, current, editable):
         cls.calls.append((title, list(items), current, editable))
+        cls.labels.append(label)
         if cls.answer is None:
             return ("", False)
         return (items[cls.answer], True)
@@ -302,6 +308,139 @@ check("mid-operation: no question (the send reports busy itself)",
       ran == [1] and not FakeInput.calls)
 
 w = FakeWidget(PEERS, 1)
+w._precheck = {"paths": set()}
+env, logs, direct = ns_env(w)
+del FakeInput.calls[:], ran[:]
+env["_re_pick_send_session"](lambda: ran.append(1))
+check("a paste check pending, same widget: no question either",
+      ran == [1] and not FakeInput.calls and not w.requests)
+
+# ---- busy Nexts are never offered (9.8.4) ---------------------------------
+print("== _re_pick_send_session: a Next at work is not in the list ==")
+DEFAULT_TEXT = ("Several Nexts are connected to the Remote Explorer.\n"
+                "Choose the one to send to\n"
+                "(the one the Remote Explorer shows is selected by "
+                "default):")
+BUSY_TEXT = ("Several Nexts are connected to the Remote Explorer.\n"
+             "Choose the one to send to\n"
+             "(the Next the Remote Explorer shows is busy, so it is not in "
+             "the list):")
+
+
+class BusyWidget(FakeWidget):
+    """A widget of 9.8.4: it says which seats work, and whether the pane
+    may leave the one it shows."""
+
+    def __init__(self, peers, active, busy=(), can_leave=True):
+        super().__init__(peers, active)
+        self.busy = set(busy)
+        self.can_leave = can_leave
+        self.asked_leave = 0
+
+    def seat_busy(self, sid=None):
+        return (self._peer_active if sid is None else sid) in self.busy
+
+    def can_show_another(self):
+        self.asked_leave += 1
+        return self.can_leave
+
+
+def pick(widget, answer):
+    """Run the picker once; -> (then() runs, the questions asked, their
+    texts, the env's host, the log)."""
+    env_, logs_, _direct = ns_env(widget)
+    del FakeInput.calls[:], FakeInput.labels[:]
+    FakeInput.answer = answer
+    out = []
+    env_["_re_pick_send_session"](lambda: out.append(widget._peer_active))
+    return out, list(FakeInput.calls), list(FakeInput.labels), env_, logs_
+
+
+w = BusyWidget(PEERS, 1)
+out, asked, texts, env, logs = pick(w, 1)
+check("nobody busy: the three Nexts, the usual text, the driven one "
+      "preselected",
+      len(asked) == 1 and asked[0][1] == ["192.168.1.20 #1",
+                                         "192.168.1.21 #2",
+                                         "192.168.1.22 #3"]
+      and asked[0][2] == 0 and texts == [DEFAULT_TEXT]
+      and w.requests == [2] and out == [2], str((asked, texts, out)))
+
+w = BusyWidget(PEERS, 1, busy={3})
+out, asked, texts, env, logs = pick(w, 0)
+check("a benched Next at work is left out: the two idle ones are offered",
+      len(asked) == 1 and asked[0][1] == ["192.168.1.20 #1",
+                                         "192.168.1.21 #2"],
+      str(asked))
+check("...with the usual text, the driven one preselected, and picking it "
+      "switches nothing",
+      texts == [DEFAULT_TEXT] and asked[0][2] == 0 and out == [1]
+      and not w.requests and w.asked_leave == 0, str((texts, out)))
+
+w = BusyWidget(PEERS, 2, busy={1})
+out, asked, texts, env, logs = pick(w, 1)
+check("the preselection follows the driven Next within the idle list",
+      len(asked) == 1 and asked[0][1] == ["192.168.1.21 #2",
+                                         "192.168.1.22 #3"]
+      and asked[0][2] == 0 and w.requests == [3] and out == [3],
+      str((asked, w.requests, out)))
+
+w = BusyWidget(PEERS, 1, busy={1, 3})
+out, asked, texts, env, logs = pick(w, 0)
+check("the driven Next at work, one idle other: asked, with that one label",
+      len(asked) == 1 and asked[0][1] == ["192.168.1.21 #2"]
+      and asked[0][2] == 0 and asked[0][3] is False, str(asked))
+check("...and the text says why the Next on show is not in the list",
+      texts == [BUSY_TEXT] and w.asked_leave == 1, str(texts))
+check("...a pick switches to it, then sends there",
+      w.requests == [2] and out == [2] and len(logs) == 1,
+      str((w.requests, out, logs)))
+out, asked, texts, env, logs = pick(BusyWidget(PEERS, 1, busy={1, 3}), None)
+check("...and Cancel sends nothing", not out and len(asked) == 1)
+
+w = BusyWidget(PEERS, 1, busy={1})
+out, asked, texts, env, logs = pick(w, 1)
+check("the driven Next at work, two idle others: both offered, a pick "
+      "switches",
+      len(asked) == 1 and asked[0][1] == ["192.168.1.21 #2",
+                                         "192.168.1.22 #3"]
+      and texts == [BUSY_TEXT] and w.requests == [3] and out == [3],
+      str((asked, w.requests, out)))
+
+w = BusyWidget(PEERS, 1, busy={1, 3}, can_leave=False)
+out, asked, texts, env, logs = pick(w, 0)
+check("the driven Next at work and the pane cannot leave it: no question, "
+      "the send runs at once (and reports busy itself)",
+      not asked and out == [1] and not w.requests and w.asked_leave == 1,
+      str((asked, out, w.requests)))
+
+w = BusyWidget(PEERS, 1, busy={1, 2, 3})
+out, asked, texts, env, logs = pick(w, 0)
+check("every Next at work: no question, the send runs at once",
+      not asked and out == [1] and not w.requests, str((asked, out)))
+
+w = BusyWidget(PEERS[:2], 1, busy={2})
+out, asked, texts, env, logs = pick(w, 0)
+check("two Nexts, the other one at work: nothing to choose, no question",
+      not asked and out == [1] and not w.requests, str((asked, out)))
+
+w = BusyWidget(PEERS[:2], 1, busy={1})
+out, asked, texts, env, logs = pick(w, 0)
+check("two Nexts, the driven one at work: the other is offered alone",
+      len(asked) == 1 and asked[0][1] == ["192.168.1.21 #2"]
+      and texts == [BUSY_TEXT] and w.requests == [2] and out == [2],
+      str((asked, texts, out)))
+
+w = BusyWidget(PEERS, 1, busy={1, 3})
+w.grant = False
+Clock.now = 0.0
+out, asked, texts, env, logs = pick(w, 0)
+check("a switch away from the busy Next that never lands sends nothing "
+      "and says so",
+      not out and w.requests == [2] and len(env["host"].toasts) == 1,
+      str((out, env["host"].toasts)))
+
+w = FakeWidget(PEERS, 1)
 env, logs, direct = ns_env(w)
 FakeInput.answer = 0
 check("several Nexts: _re_try_send_folder asks, and counts as handled",
@@ -337,6 +476,9 @@ KEYS = [
     "Several Nexts are connected to the Remote Explorer.\n"
     "Choose the one to send to\n"
     "(the one the Remote Explorer shows is selected by default):",
+    "Several Nexts are connected to the Remote Explorer.\n"
+    "Choose the one to send to\n"
+    "(the Next the Remote Explorer shows is busy, so it is not in the list):",
     "Send via NextSync: switching the Remote Explorer to {machine} …",
     "Could not switch to that Next",
     "The Remote Explorer got no listing from {machine} in time, so nothing "

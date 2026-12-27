@@ -10592,6 +10592,9 @@ _TOAST_CATALOGS = {
         "{path} could not be loaded, so nothing was sent.": "{path} n'a pas pu être chargée, rien n'a donc été envoyé.",
         "Choose the Next": "Choisir le Next",
         "Several Nexts are connected to the Remote Explorer.\nChoose the one to send to\n(the one the Remote Explorer shows is selected by default):": "Plusieurs Next sont connectés au Remote Explorer.\nChoisissez celui qui recevra l'envoi\n(celui que le Remote Explorer affiche est sélectionné par défaut) :",
+        "Several Nexts are connected to the Remote Explorer.\nChoose the one to send to\n(the Next the Remote Explorer shows is busy, so it is not in the list):": "Plusieurs Next sont connectés au Remote Explorer.\nChoisissez celui qui recevra l'envoi\n(le Next que le Remote Explorer affiche est occupé, il n'est donc pas dans la liste) :",
+        "A transfer with a Next is still running. Stop the Remote Explorer server anyway? The transfer will be stopped.":
+            "Un transfert avec un Next est encore en cours. Arrêter le serveur Remote Explorer quand même ? Le transfert sera arrêté.",
         "Send via NextSync: switching the Remote Explorer to {machine} …": "Send via NextSync : le Remote Explorer passe à {machine} …",
         "Could not switch to that Next": "Impossible de passer à ce Next",
         "The Remote Explorer got no listing from {machine} in time, so nothing was sent.": "Le Remote Explorer n'a reçu aucun listing de {machine} à temps, rien n'a donc été envoyé.",
@@ -10619,6 +10622,17 @@ _TOAST_CATALOGS = {
         "Remote zip failed": "Échec de la compression distante",
         "Found: {emulators}.": "Détecté : {emulators}.",
         "Abort the operation in progress?": "Abandonner l'opération en cours ?",
+        # An operation of a Next that is not the one on show ended (its
+        # panel cannot say so), and the question asked when the window is
+        # closed while a Next still works.
+        "✅  Operation finished on another Next": "✅  Opération terminée sur un autre Next",
+        "{machine}: {operation} - finished.": "{machine} : {operation} - terminé.",
+        "⚠  Operation interrupted": "⚠  Opération interrompue",
+        "{machine}: the connection ended before {operation} finished.":
+            "{machine} : la connexion s'est terminée avant la fin de {operation}.",
+        "Transfer in progress": "Transfert en cours",
+        "A transfer with a Next is still running. Close ZX Next Unite anyway? The transfer will be stopped.":
+            "Un transfert avec un Next est encore en cours. Fermer ZX Next Unite quand même ? Le transfert sera arrêté.",
         "No": "Non",
         "\u26a0  Search path not valid":
             "\u26a0  Chemin de recherche non valide",
@@ -10792,6 +10806,9 @@ _TOAST_CATALOGS = {
         "{path} could not be loaded, so nothing was sent.": "No se pudo cargar {path}, así que no se envió nada.",
         "Choose the Next": "Elegir el Next",
         "Several Nexts are connected to the Remote Explorer.\nChoose the one to send to\n(the one the Remote Explorer shows is selected by default):": "Hay varios Next conectados al Remote Explorer.\nElija a cuál enviar\n(el que muestra el Remote Explorer está seleccionado por defecto):",
+        "Several Nexts are connected to the Remote Explorer.\nChoose the one to send to\n(the Next the Remote Explorer shows is busy, so it is not in the list):": "Hay varios Next conectados al Remote Explorer.\nElija a cuál enviar\n(el Next que muestra el Remote Explorer está ocupado, por eso no aparece en la lista):",
+        "A transfer with a Next is still running. Stop the Remote Explorer server anyway? The transfer will be stopped.":
+            "Todavía hay una transferencia en curso con un Next. ¿Detener el servidor de Remote Explorer de todos modos? La transferencia se detendrá.",
         "Send via NextSync: switching the Remote Explorer to {machine} …": "Send via NextSync: cambiando el Remote Explorer a {machine} …",
         "Could not switch to that Next": "No se pudo cambiar a ese Next",
         "The Remote Explorer got no listing from {machine} in time, so nothing was sent.": "El Remote Explorer no recibió a tiempo ningún listado de {machine}, así que no se envió nada.",
@@ -10819,6 +10836,14 @@ _TOAST_CATALOGS = {
         "Remote zip failed": "Falló la compresión remota",
         "Found: {emulators}.": "Encontrado: {emulators}.",
         "Abort the operation in progress?": "¿Anular la operación en curso?",
+        "✅  Operation finished on another Next": "✅  Operación terminada en otro Next",
+        "{machine}: {operation} - finished.": "{machine}: {operation} - terminado.",
+        "⚠  Operation interrupted": "⚠  Operación interrumpida",
+        "{machine}: the connection ended before {operation} finished.":
+            "{machine}: la conexión terminó antes de que finalizara {operation}.",
+        "Transfer in progress": "Transferencia en curso",
+        "A transfer with a Next is still running. Close ZX Next Unite anyway? The transfer will be stopped.":
+            "Todavía hay una transferencia en curso con un Next. ¿Cerrar ZX Next Unite de todos modos? La transferencia se detendrá.",
         "No": "No",
         "\u26a0  Search path not valid":
             "\u26a0  Ruta de búsqueda no válida",
@@ -10992,6 +11017,9 @@ _TOAST_CATALOGS = {
         "{path} could not be loaded, so nothing was sent.": "Não foi possível carregar {path}, por isso nada foi enviado.",
         "Choose the Next": "Escolher o Next",
         "Several Nexts are connected to the Remote Explorer.\nChoose the one to send to\n(the one the Remote Explorer shows is selected by default):": "Há vários Next ligados ao Remote Explorer.\nEscolha para qual enviar\n(o que o Remote Explorer mostra está selecionado por predefinição):",
+        "Several Nexts are connected to the Remote Explorer.\nChoose the one to send to\n(the Next the Remote Explorer shows is busy, so it is not in the list):": "Há vários Next ligados ao Remote Explorer.\nEscolha para qual enviar\n(o Next que o Remote Explorer mostra está ocupado, por isso não está na lista):",
+        "A transfer with a Next is still running. Stop the Remote Explorer server anyway? The transfer will be stopped.":
+            "Ainda está a decorrer uma transferência com um Next. Parar o servidor do Remote Explorer mesmo assim? A transferência será interrompida.",
         "Send via NextSync: switching the Remote Explorer to {machine} …": "Send via NextSync: a mudar o Remote Explorer para {machine} …",
         "Could not switch to that Next": "Não foi possível mudar para esse Next",
         "The Remote Explorer got no listing from {machine} in time, so nothing was sent.": "O Remote Explorer não recebeu a tempo nenhuma listagem de {machine}, por isso nada foi enviado.",
@@ -11019,6 +11047,14 @@ _TOAST_CATALOGS = {
         "Remote zip failed": "Falha na compressão remota",
         "Found: {emulators}.": "Encontrado: {emulators}.",
         "Abort the operation in progress?": "Anular a operação em curso?",
+        "✅  Operation finished on another Next": "✅  Operação concluída noutro Next",
+        "{machine}: {operation} - finished.": "{machine}: {operation} - concluído.",
+        "⚠  Operation interrupted": "⚠  Operação interrompida",
+        "{machine}: the connection ended before {operation} finished.":
+            "{machine}: a ligação terminou antes de {operation} terminar.",
+        "Transfer in progress": "Transferência em curso",
+        "A transfer with a Next is still running. Close ZX Next Unite anyway? The transfer will be stopped.":
+            "Ainda está a decorrer uma transferência com um Next. Fechar o ZX Next Unite mesmo assim? A transferência será interrompida.",
         "No": "Não",
         "\u26a0  Search path not valid":
             "\u26a0  Caminho de pesquisa inválido",
@@ -11192,6 +11228,9 @@ _TOAST_CATALOGS = {
         "{path} could not be loaded, so nothing was sent.": "Nie udało się wczytać {path}, więc nic nie wysłano.",
         "Choose the Next": "Wybierz Next",
         "Several Nexts are connected to the Remote Explorer.\nChoose the one to send to\n(the one the Remote Explorer shows is selected by default):": "Z Remote Explorerem połączonych jest kilka Nextów.\nWybierz ten, do którego wysłać\n(domyślnie zaznaczony jest ten, który pokazuje Remote Explorer):",
+        "Several Nexts are connected to the Remote Explorer.\nChoose the one to send to\n(the Next the Remote Explorer shows is busy, so it is not in the list):": "Z Remote Explorerem połączonych jest kilka Nextów.\nWybierz ten, do którego wysłać\n(Next pokazywany przez Remote Explorer jest zajęty, więc nie ma go na liście):",
+        "A transfer with a Next is still running. Stop the Remote Explorer server anyway? The transfer will be stopped.":
+            "Transfer z Next nadal trwa. Zatrzymać serwer Remote Explorera mimo to? Transfer zostanie zatrzymany.",
         "Send via NextSync: switching the Remote Explorer to {machine} …": "Send via NextSync: przełączanie Remote Explorera na {machine} …",
         "Could not switch to that Next": "Nie udało się przełączyć na ten Next",
         "The Remote Explorer got no listing from {machine} in time, so nothing was sent.": "Remote Explorer nie otrzymał na czas listy plików z {machine}, więc nic nie wysłano.",
@@ -11219,6 +11258,14 @@ _TOAST_CATALOGS = {
         "Remote zip failed": "Zdalne pakowanie nie powiodło się",
         "Found: {emulators}.": "Znaleziono: {emulators}.",
         "Abort the operation in progress?": "Przerwać trwającą operację?",
+        "✅  Operation finished on another Next": "✅  Operacja zakończona na innym Next",
+        "{machine}: {operation} - finished.": "{machine}: {operation} - zakończono.",
+        "⚠  Operation interrupted": "⚠  Operacja przerwana",
+        "{machine}: the connection ended before {operation} finished.":
+            "{machine}: połączenie zakończyło się, zanim ukończono {operation}.",
+        "Transfer in progress": "Transfer w toku",
+        "A transfer with a Next is still running. Close ZX Next Unite anyway? The transfer will be stopped.":
+            "Transfer z Next nadal trwa. Zamknąć ZX Next Unite mimo to? Transfer zostanie zatrzymany.",
         "No": "Nie",
         "\u26a0  Search path not valid":
             "\u26a0  Nieprawidłowa ścieżka wyszukiwania",
@@ -11392,6 +11439,9 @@ _TOAST_CATALOGS = {
         "{path} could not be loaded, so nothing was sent.": "Не удалось загрузить {path}, поэтому ничего не отправлено.",
         "Choose the Next": "Выберите Next",
         "Several Nexts are connected to the Remote Explorer.\nChoose the one to send to\n(the one the Remote Explorer shows is selected by default):": "К Remote Explorer подключено несколько Next.\nВыберите, на какой отправить\n(по умолчанию выбран тот, который показывает Remote Explorer):",
+        "Several Nexts are connected to the Remote Explorer.\nChoose the one to send to\n(the Next the Remote Explorer shows is busy, so it is not in the list):": "К Remote Explorer подключено несколько Next.\nВыберите, на какой отправить\n(Next, который показывает Remote Explorer, занят, поэтому его нет в списке):",
+        "A transfer with a Next is still running. Stop the Remote Explorer server anyway? The transfer will be stopped.":
+            "Передача с Next ещё выполняется. Всё равно остановить сервер Remote Explorer? Передача будет остановлена.",
         "Send via NextSync: switching the Remote Explorer to {machine} …": "Send via NextSync: переключение Remote Explorer на {machine} …",
         "Could not switch to that Next": "Не удалось переключиться на этот Next",
         "The Remote Explorer got no listing from {machine} in time, so nothing was sent.": "Remote Explorer не получил вовремя список файлов от {machine}, поэтому ничего не отправлено.",
@@ -11419,6 +11469,14 @@ _TOAST_CATALOGS = {
         "Remote zip failed": "Удалённое архивирование не удалось",
         "Found: {emulators}.": "Найдено: {emulators}.",
         "Abort the operation in progress?": "Прервать текущую операцию?",
+        "✅  Operation finished on another Next": "✅  Операция завершена на другом Next",
+        "{machine}: {operation} - finished.": "{machine}: {operation} - завершено.",
+        "⚠  Operation interrupted": "⚠  Операция прервана",
+        "{machine}: the connection ended before {operation} finished.":
+            "{machine}: соединение завершилось раньше, чем закончилась операция {operation}.",
+        "Transfer in progress": "Идёт передача",
+        "A transfer with a Next is still running. Close ZX Next Unite anyway? The transfer will be stopped.":
+            "Передача с Next ещё выполняется. Всё равно закрыть ZX Next Unite? Передача будет остановлена.",
         "No": "Нет",
         "\u26a0  Search path not valid":
             "\u26a0  Недействительный путь поиска",
@@ -11592,6 +11650,9 @@ _TOAST_CATALOGS = {
         "{path} could not be loaded, so nothing was sent.": "{path} se nepodařilo načíst, takže nebylo nic odesláno.",
         "Choose the Next": "Vyberte Next",
         "Several Nexts are connected to the Remote Explorer.\nChoose the one to send to\n(the one the Remote Explorer shows is selected by default):": "K Remote Exploreru je připojeno několik Nextů.\nVyberte, na který odeslat\n(ve výchozím stavu je vybrán ten, který Remote Explorer zobrazuje):",
+        "Several Nexts are connected to the Remote Explorer.\nChoose the one to send to\n(the Next the Remote Explorer shows is busy, so it is not in the list):": "K Remote Exploreru je připojeno několik Nextů.\nVyberte, na který odeslat\n(Next, který Remote Explorer zobrazuje, je zaneprázdněn, proto v seznamu není):",
+        "A transfer with a Next is still running. Stop the Remote Explorer server anyway? The transfer will be stopped.":
+            "Přenos s Nextem stále probíhá. Přesto zastavit server Remote Exploreru? Přenos bude zastaven.",
         "Send via NextSync: switching the Remote Explorer to {machine} …": "Send via NextSync: přepínám Remote Explorer na {machine} …",
         "Could not switch to that Next": "Na tento Next se nepodařilo přepnout",
         "The Remote Explorer got no listing from {machine} in time, so nothing was sent.": "Remote Explorer nedostal včas výpis z {machine}, takže nebylo nic odesláno.",
@@ -11619,6 +11680,14 @@ _TOAST_CATALOGS = {
         "Remote zip failed": "Vzdálené zabalení selhalo",
         "Found: {emulators}.": "Nalezeno: {emulators}.",
         "Abort the operation in progress?": "Přerušit probíhající operaci?",
+        "✅  Operation finished on another Next": "✅  Operace dokončena na jiném Nextu",
+        "{machine}: {operation} - finished.": "{machine}: {operation} - dokončeno.",
+        "⚠  Operation interrupted": "⚠  Operace přerušena",
+        "{machine}: the connection ended before {operation} finished.":
+            "{machine}: spojení skončilo dříve, než byla dokončena operace {operation}.",
+        "Transfer in progress": "Probíhá přenos",
+        "A transfer with a Next is still running. Close ZX Next Unite anyway? The transfer will be stopped.":
+            "Přenos s Nextem stále probíhá. Přesto zavřít ZX Next Unite? Přenos bude zastaven.",
         "No": "Ne",
         "\u26a0  Search path not valid":
             "\u26a0  Neplatná cesta hledání",

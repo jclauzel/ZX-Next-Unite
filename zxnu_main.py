@@ -5188,9 +5188,51 @@ class MainWindow(QMainWindow):
     Main application loop
 """
 
+def _mainwindow_close_needs_transfer_question(self, event):
+    """Must this close be confirmed first, because a Next still works?
+
+    The Remote Explorer's progress used to be a modal dialog, which made
+    closing the window mid-transfer impossible; it is a panel of the Next
+    pane now, so the window can be closed under a running operation. Asked
+    only for a close the PERSON made on a window they can see:
+
+    * `event.spontaneous()` - the title bar's X, Alt+F4, the taskbar. A
+      close the app makes itself (`window.close()` on Ctrl-C, the
+      self-updater's restart, a test) is not spontaneous and is never
+      questioned: nobody may be there to answer, and by then the servers
+      may already be going down;
+    * a visible window - the -headless app is never shown;
+    * an operation running on ANY seated Next (`any_op_active`).
+
+    Never raises: a failure here must not make the window impossible to
+    close.
+    """
+    try:
+        if not event.spontaneous() or not self.isVisible():
+            return False
+        any_op_active = getattr(getattr(self, "_re_widget", None),
+                                "any_op_active", None)
+        return bool(callable(any_op_active) and any_op_active())
+    except Exception:
+        logging.exception("close: could not tell whether a Next still works")
+        return False
+
+
 # closeEvent is defined here (outside __init__) so it is a real class method
 def _mainwindow_close_event(self, event):
     """Save the active tab and all settings when the user closes the window."""
+    # FIRST, before anything is saved or torn down: a No leaves the app
+    # exactly as it was.
+    if _mainwindow_close_needs_transfer_question(self, event):
+        if QMessageBox.question(
+                self, ui_tr_now("Transfer in progress"),
+                ui_tr_now("A transfer with a Next is still running. Close "
+                          "ZX Next Unite anyway? The transfer will be "
+                          "stopped."),
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No) != QMessageBox.Yes:
+            event.ignore()
+            return
     if hasattr(self, '_save_configuration_file'):
         self._save_configuration_file()
     super(MainWindow, self).closeEvent(event)

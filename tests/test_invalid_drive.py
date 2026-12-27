@@ -238,8 +238,14 @@ def test_widget():
 def test_wiring():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     pane = open(os.path.join(root, "zxnu_nextsync_pane.py"), encoding="utf-8").read()
+    # Since one operation per Next, every report reaches the widget with
+    # its seat: the pane connects the worker's seat_event, and the widget's
+    # table hands "invalid_drive" to on_invalid_drive.
+    wid = open(os.path.join(root, "zxnu_remote_explorer.py"), encoding="utf-8").read()
     check("the pane connects the signal to the widget",
-          "_re_sig.invalid_drive.connect(widget.on_invalid_drive)" in pane)
+          "_re_sig.seat_event.connect(widget.on_seat_event)" in pane
+          and '"invalid_drive": self.on_invalid_drive' in wid
+          and "invalid_drive" in zxnu_workers.RE_SEAT_EVENT_NAMES)
     dot = open(os.path.join(root, "nextsync", "sync", "z88dk", "nextsync.c"),
                encoding="utf-8").read()
     check("the dot's mark is the worker's",

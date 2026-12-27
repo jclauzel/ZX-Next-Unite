@@ -841,6 +841,56 @@ def build_nextsync_pane(
             return False
         return bool(fn())
 
+    # ---- one operation per seat (9.8.4) ----------------------------
+    # The widget keeps an operation per seated Next and shows its progress
+    # in a panel of the Next pane, so the user can switch to another Next
+    # while one works. These three are the worker's half of that, reached
+    # like the hooks above: the function is read from host._re_control at
+    # each call (the worker installs it when it starts), a server that is
+    # not running answers "nothing done", and nothing here raises - they
+    # are called from a click, a roster event and a timer.
+
+    def _re_detach(sid, to_sid=None):
+        # The operation of seat `sid` carries on while the pane drives
+        # another Next: the worker moves the pane's queued commands from
+        # the shared queue to that seat's own queue and, when `to_sid` is
+        # given, hands the baton to it. The number of commands moved, or
+        # None when it could not (the widget then refuses the switch).
+        fn = host._re_control.get('bench_work')
+        if fn is None or not host._re_running:
+            return None
+        try:
+            return fn(sid, to_sid)
+        except Exception:                                    # noqa: BLE001
+            logging.exception("Remote Explorer: bench_work failed")
+            return None
+
+    def _re_drain_seat(sid):
+        # Cancel of an operation that was detached: drop what is still
+        # queued for it on ITS seat's queue (None = every seat's). Returns
+        # how many commands were dropped - the widget counts them as
+        # reported, as it does for _re_drain.
+        fn = host._re_control.get('drain_seat')
+        if fn is None or not host._re_running:
+            return 0
+        try:
+            return int(fn(sid) or 0)
+        except Exception:                                    # noqa: BLE001
+            logging.exception("Remote Explorer: drain_seat failed")
+            return 0
+
+    def _re_cancel_xfer_for(sid):
+        # _re_cancel_xfer for ONE seat: the put or get in flight on seat
+        # `sid` ends, and no other seat's transfer does.
+        fn = host._re_control.get('cancel_xfer')
+        if fn is None or not host._re_running:
+            return False
+        try:
+            return bool(fn(sid))
+        except Exception:                                    # noqa: BLE001
+            logging.exception("Remote Explorer: cancel_xfer failed")
+            return False
+
     # ---- the bridge's bearer token, asked by a machine (9.7.83) ----------
     # ZX Next Remote's Settings -> Token asks GET /asktoken; the bridge
     # (zxnu_http_bridge.TokenAsk) calls _token_question on ITS thread and
@@ -1757,6 +1807,12 @@ def build_nextsync_pane(
             # dropped instead of holding the seat until its silence limit.
             drop_silent=_re_drop_silent,
             cancel_transfer=_re_cancel_xfer,
+            # One operation per seat: move a running operation's queued
+            # commands to its own seat when the pane switches to another
+            # Next, and cancel / drain that one seat only.
+            detach=_re_detach,
+            drain_to=_re_drain_seat,
+            cancel_transfer_for=_re_cancel_xfer_for,
             seat_updating=_re_seat_updating,
             emulator_launchers=_re_emulator_launchers,
             # Right-click on a strip tab also offers the remembered disk
@@ -2252,21 +2308,16 @@ def build_nextsync_pane(
             lambda: _re_notify_session_toast(True))
         host._re_sig.disconnected.connect(
             lambda: _re_notify_session_toast(False))
-        host._re_sig.listing.connect(widget.on_listing)
-        host._re_sig.ls_failed.connect(widget.on_ls_failed)
-        host._re_sig.got.connect(widget.on_got)
-        host._re_sig.put_done.connect(widget.on_put_done)
-        host._re_sig.op_done.connect(widget.on_op_done)
-        host._re_sig.os_protected.connect(widget.on_os_protected)
-        host._re_sig.invalid_drive.connect(widget.on_invalid_drive)
-        host._re_sig.next_aborted.connect(widget.on_next_aborted)
-        host._re_sig.xfer_progress.connect(widget.on_xfer_progress)
-        host._re_sig.drives.connect(widget.on_drives)
-        host._re_sig.free_space.connect(widget.on_free_space)
-        host._re_sig.ident.connect(widget.on_ident)
-        # 9.7.89: one seat's own answer, asked on its own queue - a Next
-        # that is seated but not driven is offered its update too.
-        host._re_sig.seat_ident.connect(widget.on_seat_ident)
+        # Every report of a command (listing, got, put_done, op_done,
+        # xfer_progress, drives, ident, error ...) reaches the widget
+        # through ONE signal that names the seat it comes from: the widget
+        # keeps an operation per seat, so a report must find the operation
+        # of ITS Next whichever Next the pane shows by then. The worker
+        # still emits each legacy signal first, byte for byte: the console,
+        # the toasts and the bridge state below stay on those. Never
+        # connect a per-command slot of the widget to its legacy signal as
+        # well - the report would be handled twice.
+        host._re_sig.seat_event.connect(widget.on_seat_event)
         # Terminal verdict of the remote .sync5 self-update macro: the log
         # is the durable record, the toast reaches the user whatever tab
         # is in front. The message arrives already translated (emit-site
@@ -2275,8 +2326,6 @@ def build_nextsync_pane(
         host._re_sig.dot_update.connect(_nextsync_on_dot_update)
         # The verify-after-put verdict (9.7.3): red log line + red toast.
         host._re_sig.put_verify_failed.connect(_nextsync_on_put_verify_failed)
-        host._re_sig.fsize.connect(widget.on_fsize)
-        host._re_sig.op_progress.connect(widget.on_op_progress)
         # Keep the HTTP bridge's /status state fresh. DirectConnection:
         # these run on the worker thread and only write plain fields, so
         # the bridge (its own threads) sees them without any event loop.
@@ -2290,7 +2339,6 @@ def build_nextsync_pane(
             lambda cur, ls: _bst.update(current=cur or "",
                                         drives=list(ls) if ls else None),
             Qt.DirectConnection)
-        host._re_sig.marked.connect(widget.on_marked)
         # Multi-Next roster (option B): the machine combo + switch refresh.
         host._re_sig.peers.connect(widget.on_peers)
         # 9.7.20: the roster changed (or a Next re-seated under its old sid
@@ -2298,7 +2346,7 @@ def build_nextsync_pane(
         # sid may now name a build that left.
         host._re_sig.peers.connect(lambda _p: _re_bridge_forget_idents())
         host._re_sig.log.connect(lambda s: add_nextsync_log_window(str(s)))
-        host._re_sig.error.connect(widget.on_error)
+        # The widget's half of an error rides seat_event (above).
         host._re_sig.error.connect(lambda s: add_nextsync_log_window("Remote explorer: " + str(s)))
         host._re_sig.port_in_use.connect(_nextsync_on_re_port_in_use)
         host._re_thread = threading.Thread(
@@ -2365,6 +2413,12 @@ def build_nextsync_pane(
                 # below forcing the socket shut mid-batch (a half-written
                 # file on the Next).
                 _re_drain()
+                # ...and what a seat still holds on its OWN queue: the
+                # rest of an operation that carried on while the pane
+                # drove another Next. A seat serves its own queue before
+                # the shared one, so the goodbye would wait behind that
+                # whole batch.
+                _re_drain_seat(None)
                 q.put(("quit",))
             except Exception:
                 # Load-bearing: if the goodbye can't be queued the Next is
@@ -2422,27 +2476,54 @@ def build_nextsync_pane(
         if len(peers) < 2:
             then()
             return
-        if (getattr(widget, "_op_active", False)
-                or getattr(widget, "_precheck", None) is not None):
-            # A switch is refused mid-operation; let the send report "busy".
+        # Each Next has its own operation now (9.8.4): a busy one is
+        # never offered - a send to it could only answer "busy", and the
+        # pane, once there, lists nothing until its operation ends.
+        seat_busy = getattr(widget, "seat_busy", None)
+        shown_busy = (getattr(widget, "_op_active", False)
+                      or getattr(widget, "_precheck", None) is not None)
+
+        def _busy(sid):
+            if seat_busy is not None:
+                return bool(seat_busy(sid))
+            return sid == widget._peer_active and shown_busy
+
+        shown_busy = _busy(widget._peer_active)
+        if shown_busy:
+            can_leave = getattr(widget, "can_show_another", None)
+            if can_leave is None or not can_leave():
+                # The pane cannot leave the Next it shows (a paste check,
+                # a chain that reads the pane later): the switch would be
+                # refused; let the send report "busy".
+                then()
+                return
+        idle = [(sid, addr) for sid, addr in peers if not _busy(sid)]
+        if not idle or (not shown_busy and len(idle) < 2):
+            # Nothing to choose between: the Next on show, or - every Next
+            # at work - the send's own "busy".
             then()
             return
-        labels = [widget._machine_label(sid, addr) for sid, addr in peers]
+        labels = [widget._machine_label(sid, addr) for sid, addr in idle]
         current = 0
-        for i, (sid, _addr) in enumerate(peers):
+        for i, (sid, _addr) in enumerate(idle):
             if sid == widget._peer_active:
                 current = i
                 break
         picked, okd = QInputDialog.getItem(
             host, ui_tr_now("Choose the Next"),
-            ui_tr_now("Several Nexts are connected to the Remote Explorer.\n"
-                      "Choose the one to send to\n"
-                      "(the one the Remote Explorer shows is selected by "
-                      "default):"),
+            (ui_tr_now("Several Nexts are connected to the Remote Explorer.\n"
+                       "Choose the one to send to\n"
+                       "(the Next the Remote Explorer shows is busy, so it "
+                       "is not in the list):")
+             if shown_busy else
+             ui_tr_now("Several Nexts are connected to the Remote Explorer.\n"
+                       "Choose the one to send to\n"
+                       "(the one the Remote Explorer shows is selected by "
+                       "default):")),
             labels, current, False)
         if not okd or picked not in labels:
             return
-        sid = peers[labels.index(picked)][0]
+        sid = idle[labels.index(picked)][0]
         if sid == widget._peer_active:
             then()
             return
@@ -2702,6 +2783,40 @@ def build_nextsync_pane(
         else:
             _nextsync_start_listen_server()
     host._nextsync_re_toggle_server = _nextsync_re_toggle_server
+
+    def _re_confirm_stop():
+        """True when a Stop asked for by the USER may go ahead: at once
+        with no operation running, else after a question (default No).
+
+        The modal progress dialog used to make the Stop button unreachable
+        during a transfer; with the progress in a panel it is live, and the
+        stop cuts the file in flight after its ten-second goodbye. Asked at
+        the user's two doors only (the Start / Stop button, the SD Card
+        tab's menu entry): the stop closure itself stays unquestioned for
+        the app's exit, the auto-relisten and the MCP server's tool."""
+        widget = getattr(host, "_re_widget", None)
+        try:
+            busy = bool(widget is not None and widget.any_op_active())
+        except Exception:                               # noqa: BLE001
+            busy = False
+        if not busy:
+            return True
+        return QMessageBox.question(
+            host, ui_tr_now("Transfer in progress"),
+            ui_tr_now("A transfer with a Next is still running. Stop the "
+                      "Remote Explorer server anyway? The transfer will be "
+                      "stopped."),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
+    host._re_confirm_stop = _re_confirm_stop
+
+    def _nextsync_re_start_button_clicked(*_args):
+        # The button: Stop asks first while a transfer runs. Through the
+        # host attribute, so what a caller (or a test) put there is what
+        # the click runs.
+        if host._re_running and not _re_confirm_stop():
+            return
+        host._nextsync_re_toggle_server()
 
     def _nextsync_toggle_remote_explorer(checked):
         # The NextSync experience last shown, in memory and whatever the
@@ -3108,7 +3223,8 @@ def build_nextsync_pane(
     # in place of the Prepare/Start buttons and the Sync mode group).
     host.nextsync_re_start_button = QPushButton("▶ Start Remote Explorer NextSync server", host)
     host.nextsync_re_start_button.setVisible(False)
-    host.nextsync_re_start_button.clicked.connect(host._nextsync_re_toggle_server)
+    host.nextsync_re_start_button.clicked.connect(
+        _nextsync_re_start_button_clicked)
     host.nextsync_container_log_and_sync_buttons.addWidget(host.nextsync_re_start_button)
 
     host.nextsync_re_play_label = QLabel("▶  Remote Explorer NextSync server running", host)

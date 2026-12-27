@@ -3989,9 +3989,11 @@ def inspect_phase11():
     # plus the sync-root box's history clear button (9.7.22) - a
     # CompactButton for the same reason as the rest, and this exhaustive
     # list is its guard here: a relapse to a plain QPushButton drops it.
+    # "Cancel" is the embedded operation panel's button (built hidden with
+    # the pane; it stands in for the modal progress dialog's).
     labels = sorted(b.text() for b in re_widget.findChildren(CompactButton))
     check("both navigation bars' buttons rendered",
-          labels == ["+ Drive", "Disconnect", "Refresh", "Refresh",
+          labels == ["+ Drive", "Cancel", "Disconnect", "Refresh", "Refresh",
                      "Up", "Up", "✕"], str(labels))
     # Both panes carry a name filter (9.7.33). This is the only place the
     # widget is built inside the REAL app, so it is the only place the

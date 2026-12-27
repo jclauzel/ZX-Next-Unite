@@ -1145,6 +1145,86 @@ class RemoteExplorerSignals(QObject):
     log          = Signal(str)            # a human-readable log line
     error        = Signal(str)            # a human-readable error
     port_in_use  = Signal(int)            # bind failed: the port is already taken
+    # (sid | None, signal name, args tuple): the SAME report as one of the
+    # signals above (those named in RE_SEAT_EVENT_NAMES), emitted right
+    # after it, with the seat it came from - the session that served the
+    # command, or None for the accept loop's own reports (no particular
+    # seat). The Remote Explorer pane files an operation's reports under
+    # the Next it runs on, so one Next can carry a transfer on while the
+    # pane drives another (9.8.4). See _re_seat_sig. Every legacy
+    # signal is still emitted exactly as before, so a consumer connects to
+    # one or the other, never both.
+    seat_event   = Signal(object, str, object)
+
+
+#: The reports that also go out as seat_event(sid, name, args): everything
+#: that answers a COMMAND (or says how one is going), so the pane can file
+#: it under the seat that served it. Not in the set, on purpose: connected /
+#: disconnected / peers (the roster's own events), log (the console),
+#: dot_update and put_verify_failed (toasts, with no step of an operation
+#: behind them - the put's own put_done follows the latter) and port_in_use.
+RE_SEAT_EVENT_NAMES = frozenset({
+    "listing", "ls_failed", "got", "put_done", "op_done", "os_protected",
+    "invalid_drive", "next_aborted", "xfer_progress", "drives", "free_space",
+    "ident", "seat_ident", "fsize", "op_progress", "marked", "error"})
+
+
+class _ReSeatEmit:
+    """One enveloped signal of a _ReSeatSignals: emit() is the real signal's
+    emit, then seat_event(sid, name, args). Immutable after __init__, so any
+    thread may call it."""
+    __slots__ = ("_real", "_envelope", "_sid", "_name")
+
+    def __init__(self, real, envelope, sid, name):
+        self._real = real
+        self._envelope = envelope
+        self._sid = sid
+        self._name = name
+
+    def emit(self, *args):
+        self._real.emit(*args)
+        self._envelope.emit(self._sid, self._name, args)
+
+
+class _ReSeatSignals:
+    """A RemoteExplorerSignals seen from ONE seat (see _re_seat_sig).
+
+    The enveloped signals are plain instance attributes made once, here;
+    every other name falls through __getattr__ to the real object, so
+    ``sig.log`` / ``sig.peers`` / ``sig.dot_update`` are the real signals.
+    Nothing is written after __init__: the proxy is safe to share between
+    the accept loop and the session threads."""
+
+    def __init__(self, base, sid):
+        self._re_base = base
+        self._re_sid = sid
+        envelope = base.seat_event
+        for name in RE_SEAT_EVENT_NAMES:
+            real = getattr(base, name, None)
+            if real is not None:
+                setattr(self, name, _ReSeatEmit(real, envelope, sid, name))
+
+    def __getattr__(self, name):
+        # Only reached for a name that is no instance attribute.
+        if name.startswith("_re_"):
+            raise AttributeError(name)
+        return getattr(self._re_base, name)
+
+
+def _re_seat_sig(sig, sid):
+    """``sig`` as seat ``sid`` reports through it (9.8.4).
+
+    Returns a light proxy: every signal named in RE_SEAT_EVENT_NAMES emits
+    the REAL signal exactly as before and then ``seat_event(sid, name,
+    args)``; every other attribute is the real object's. ``sid`` None is
+    "no particular seat" (the accept loop). An object with no seat_event (a
+    duck-typed fake, an older signals class) is returned unchanged, so the
+    worker runs on it as it always did; a proxy handed in is unwrapped
+    first, so there is never a proxy of a proxy."""
+    base = sig._re_base if isinstance(sig, _ReSeatSignals) else sig
+    if getattr(base, "seat_event", None) is None:
+        return base
+    return _ReSeatSignals(base, sid)
 
 
 def _re_checksums(payload):
@@ -1735,6 +1815,15 @@ RE_WRITE_CHAIN_OPS = frozenset(("get", "mark", "fsize"))
 RE_DROP_SKIP_OPS = frozenset(("ls", "drives", "free", "version",
                               "select_next", "seat_version"))
 
+#: The steps of a pane OPERATION (9.8.4): what control['drain_seat']
+#: takes off a seat's own queue when the user cancels an operation that
+#: runs there (control['bench_work'] put them on it). Only reply-less ones:
+#: a command with a BridgeReply sink is a bridge client's and stays, and so
+#: do quit / quit_app / seat_version / update_dot / version - none of them
+#: is a step the widget counts.
+RE_SEAT_WORK_OPS = ("put", "get", "mkdir", "rmdir", "rm", "rmtree",
+                    "rename", "rcpy", "mark", "fsize")
+
 #: How many Nexts may sit on the listen server at once (option B). One
 #: past the cap gets the framed "Busy" turn-away -- the option-A reply,
 #: kept as the over-capacity answer.
@@ -2109,6 +2198,49 @@ def _re_take_baton_move(q):
         return None
 
 
+def _re_queue_take(q, wanted):
+    """Take every item ``wanted(item)`` accepts off ``q`` IN PLACE and return
+    them in queue order; the others stay where they were (9.8.4).
+    Under the queue's own mutex, on its deque, like _re_purge_quit_apps and
+    for its reason: the UI thread and the bridge threads put() with no lock
+    of ours, and a drain-and-refill would let one of their items slip in
+    ahead of the ones put back. [] for anything that is not a queue.Queue.
+    The caller holds plock (the order every shared-queue pop takes)."""
+    mutex = getattr(q, 'mutex', None)
+    items = getattr(q, 'queue', None)
+    if mutex is None or not isinstance(items, deque):
+        return []
+    with mutex:
+        took = [c for c in items if wanted(c)]
+        if took:
+            keep = [c for c in items if not wanted(c)]
+            items.clear()
+            items.extend(keep)
+            q.not_full.notify(len(took))  # as get() does, per item taken
+    return took
+
+
+def _re_benchable(cmd):
+    """A command control['bench_work'] moves from the SHARED queue to a
+    seat's own: reply-less (no BridgeReply sink - a bridge client follows
+    the bridge's "active machine" contract) and not one of RE_DROP_SKIP_OPS
+    (the pane's reads and baton moves, which are for whichever Next the
+    pane shows by the time they are served). Only the Remote Explorer pane
+    queues anything else without a sink, and it belongs to the seat that
+    held the baton when it was queued."""
+    return (isinstance(cmd, tuple) and len(cmd) >= 1
+            and not isinstance(cmd[-1], BridgeReply)
+            and cmd[0] not in RE_DROP_SKIP_OPS)
+
+
+def _re_seat_work(cmd):
+    """A command control['drain_seat'] takes: a reply-less RE_SEAT_WORK_OPS
+    step."""
+    return (isinstance(cmd, tuple) and len(cmd) >= 1
+            and cmd[0] in RE_SEAT_WORK_OPS
+            and not isinstance(cmd[-1], BridgeReply))
+
+
 def _re_writes_next(cmd):
     """A queued command the write guard holds for (9.7.47): one of
     RE_WRITE_OPS, a bridge command's sink or not, or a RE_WRITE_CHAIN_OPS
@@ -2384,7 +2516,17 @@ def _re_session(sid, conn, addr, my_q, sig, cmd_queue, stop_event, shared,
     seat dialed from this PC (_re_same_host); a seat dict without it
     counts as local, i.e. today's path. The QL rule's numbers are untouched
     by it.
+
+    Since 9.8.4 every report this session makes names its seat: ``sig`` is
+    re-bound below to the seat's own view of it (_re_seat_sig), so each
+    closure here, and each helper handed ``sig``, also emits
+    seat_event(sid, name, args) behind the legacy signal. A session serves
+    its own queue whether it holds the baton or not, which is what lets
+    control['bench_work'] leave an operation running on this Next while
+    the pane drives another one: nothing below but the shared-queue pop,
+    the baton moves and the stale-seat guards reads who holds the baton.
     """
+    sig = _re_seat_sig(sig, sid)
     peers = shared['peers']
     plock = shared['lock']
     state = shared['state']
@@ -2500,6 +2642,23 @@ def _re_session(sid, conn, addr, my_q, sig, cmd_queue, stop_event, shared,
                          "QL" if _ql_self() else "Next", sid,
                          addr[0] if addr else "?")
 
+    # 9.8.4: this seat's WORK queue - the steps of the Remote Explorer
+    # operation that runs on THIS Next whichever Next the pane shows
+    # (control['bench_work'] moves them here, control['enqueue_to'] routes
+    # the later ones here). Served after my_q and before the shared queue:
+    # a targeted command (a bridge client's ?session=, the ident question,
+    # a Disconnect) is never parked behind a whole batch, as it was not
+    # when that batch sat on the shared queue. None for a bare call.
+    work_q = seat.get('work')
+
+    def _pop_work():
+        if work_q is None:
+            return None
+        try:
+            return work_q.get_nowait()
+        except queue.Empty:
+            return None
+
     def _ql_quit_is_next():
         # 9.7.45, the Disconnect drop's queue gate (QL and, since 9.7.47,
         # Next): True only when the next command this seat would take at a
@@ -2518,6 +2677,8 @@ def _re_session(sid, conn, addr, my_q, sig, cmd_queue, stop_event, shared,
             has, head = _re_queue_first_unskippable(my_q)
             if has:
                 return _re_is_quit_app(head)
+            if work_q is not None and not work_q.empty():
+                return False       # the pane's batch for this seat waits
             if (_evicted() or state['active'] != sid
                     or control.get('retry') is not None):
                 return False
@@ -2879,8 +3040,14 @@ def _re_session(sid, conn, addr, my_q, sig, cmd_queue, stop_event, shared,
             sig.invalid_drive.emit(letters)
 
     def _retry_eligible():
+        # ...and only while this seat is the driven one: the held command
+        # is re-run by whoever holds the baton when the Next dials back in.
+        # Before control['bench_work'] a seat with a shared-queue command
+        # in flight always was (a plain read: the answer is the same
+        # whichever side of a baton move it lands on).
         return (inflight is not None and not stashed
-                and inflight_attempt < RE_LINK_RETRIES and _single_seat())
+                and inflight_attempt < RE_LINK_RETRIES and _single_seat()
+                and state['active'] == sid)
 
     def _stash_retry(why):
         # Hold the command for the seat that comes back: no report now, the
@@ -2990,14 +3157,22 @@ def _re_session(sid, conn, addr, my_q, sig, cmd_queue, stop_event, shared,
             pending = None   # ("put", remote, bridge_reply|None) awaiting completion
             # Cancel (9.7.73): when the transfer in flight began, so a press
             # made BEFORE it began cannot end it (control['cancel_xfer']
-            # stamps shared['abort_at']); whether this put is being ended;
-            # and when the per-file progress last went to the UI.
+            # stamps shared['abort_at'], or - given a sid - that seat's
+            # entry of shared['abort_sid']); whether this put is being
+            # ended; and when the per-file progress last went to the UI.
             xfer_t0 = 0.0
             put_aborting = False
             progress_at = 0.0
 
             def _cancel_wanted():
-                return shared.get('abort_at', -1.0) >= xfer_t0 > 0.0
+                # Either press counts: the pane-wide one, or the one aimed
+                # at THIS seat (only its own entry is read, so cancelling
+                # one Next's transfer never ends another's).
+                if not xfer_t0 > 0.0:
+                    return False
+                if shared.get('abort_at', -1.0) >= xfer_t0:
+                    return True
+                return (shared.get('abort_sid') or {}).get(sid, -1.0) >= xfer_t0
 
             def _pane_put():
                 # a pane put: no bridge sink, no update-macro job
@@ -3726,8 +3901,10 @@ def _re_session(sid, conn, addr, my_q, sig, cmd_queue, stop_event, shared,
                         try:
                             cmd = my_q.get_nowait()
                         except queue.Empty:
-                            cmd = _pop_shared()
-                            from_shared = cmd is not None
+                            cmd = _pop_work()
+                            if cmd is None:
+                                cmd = _pop_shared()
+                                from_shared = cmd is not None
                         if cmd is None:
                             _idle()   # idle
                             continue
@@ -6479,6 +6656,12 @@ def run_remote_listen_server(sig, cmd_queue, stop_event, port=2048,
     much as the relay does). A hook that raises counts as "moving now"
     (held - the 620 s path), logged once. None = no bridge.
     """
+    # 9.8.4: the accept loop's own reports go out as "no particular
+    # seat" (seat_event's sid None); each session re-wraps the same signals
+    # object under its own sid. A signals object with no seat_event comes
+    # back as it is.
+    sig = _re_seat_sig(sig, None)
+
     def log(msg):
         sig.log.emit(msg)
 
@@ -6608,12 +6791,15 @@ def run_remote_listen_server(sig, cmd_queue, stop_event, port=2048,
         # that seat's link (a put frame served, a get's or read-back's 'D'
         # block received; seats from this PC never stamp), read by the
         # other Next seats' transfer hold (NEXT_XFER_HOLD), as is
-        # 'bridge_xfer_at' (None without a bridge hook).
+        # 'bridge_xfer_at' (None without a bridge hook). 'abort_sid' (
+        # 9.8.4): sid -> monotonic time control['cancel_xfer'](sid) was
+        # last pressed for that seat; 'abort_at', set by the same hook
+        # with no sid, is the press for every pane transfer.
         shared = {'peers': peers, 'lock': plock, 'state': state,
                   'emit_peers': _emit_peers, 'verify_crc': verify_crc,
                   'control': control, 'sessions_on': _sessions_on,
                   'gen': re_gen, 'next_rule_on': _next_rule_on,
-                  'xfer_at': {},
+                  'xfer_at': {}, 'abort_sid': {},
                   'bridge_xfer_at': (_bridge_xfer_at
                                      if bridge_xfer_at is not None else None)}
 
@@ -6627,12 +6813,22 @@ def run_remote_listen_server(sig, cmd_queue, stop_event, port=2048,
                 return (state['active'],
                         [(s, p['addr']) for s, p in sorted(peers.items())])
 
+        def _seat_put(p, cmd):
+            # A reply-less step of the pane's operation (_re_seat_work)
+            # goes on the seat's WORK queue, anything else - a bridge
+            # client's command, the ident question, a quit, an update - on
+            # its own queue, which is served first. Caller holds plock.
+            if _re_seat_work(cmd) and p.get('work') is not None:
+                p['work'].put(cmd)
+            else:
+                p['q'].put(cmd)
+
         def _enqueue_to(sid, cmd):
             with plock:
                 p = peers.get(sid)
                 if p is None:
                     return False
-                p['q'].put(cmd)
+                _seat_put(p, cmd)
                 return True
 
         def _drop_silent(sid):
@@ -6658,14 +6854,96 @@ def run_remote_listen_server(sig, cmd_queue, stop_event, port=2048,
         control['enqueue_to'] = _enqueue_to
         control['drop_silent'] = _drop_silent
 
-        def _cancel_xfer():
+        def _cancel_xfer(sid=None):
             # The pane's Cancel (9.7.73): the pane transfer in flight, if
             # any, is ended by the session serving it - see
             # RE_PUT_ABORT_FRAME. Only the time of the press is recorded;
-            # a transfer that begins after it is not touched.
-            shared['abort_at'] = time.monotonic()
+            # a transfer that begins after it is not touched. With a sid
+            # (9.8.4) the press is for THAT seat's transfer alone:
+            # each session reads only its own entry, so the transfer
+            # another Next carries on meanwhile is left alone. False for a
+            # sid that is not seated (nothing is stamped).
+            if sid is None:
+                shared['abort_at'] = time.monotonic()
+                return True
+            with plock:
+                if sid not in peers:
+                    return False
+                shared['abort_sid'][sid] = time.monotonic()
             return True
         control['cancel_xfer'] = _cancel_xfer
+
+        def _bench_work(sid, to_sid=None):
+            # 9.8.4: the Remote Explorer pane leaves the Next it
+            # drives (seat `sid`) in the middle of an operation. What is
+            # left of that operation on the SHARED queue - every reply-less
+            # command that is not one of the pane's reads or baton moves
+            # (_re_benchable) - goes, in order, to the seat's OWN queue,
+            # which its session serves whether it holds the baton or not
+            # (the Poll order: local_cmds, its own queue, the shared one).
+            # So the operation carries on on ITS Next - a put or get in
+            # flight simply continues in its thread, as an update macro
+            # does past _baton_past_update - while the shared queue is left
+            # with what is for whichever Next the pane shows. Then, with
+            # `to_sid`, the baton goes there at once (no select_next has to
+            # wait its turn behind a busy holder's Poll).
+            #
+            # Returns how many commands moved (0 is a success), or None
+            # when nothing was done: `sid` (or `to_sid`) is not seated;
+            # Sessions is Off (the one-seat model: its link-loss retries
+            # live on the shared queue, and a command on a seat's own queue
+            # is never retried); or a link-loss retry is held (it is served
+            # by whoever holds the baton, ahead of the queue - the commands
+            # behind it would run before it from the seat's own queue).
+            # The held retry itself is never touched.
+            #
+            # Taken off the shared queue IN PLACE under plock and the
+            # queue's own mutex (_re_queue_take): _pop_shared takes plock
+            # first, so no session pops while the batch moves, and a put()
+            # from the UI or a bridge thread lands behind what stays.
+            if not _sessions_on():      # a Settings hook: never under plock
+                return None
+            with plock:
+                p = peers.get(sid)
+                if p is None or (to_sid is not None and to_sid not in peers):
+                    return None
+                if control.get('retry') is not None:
+                    return None
+                moved = _re_queue_take(cmd_queue, _re_benchable)
+                for c in moved:
+                    _seat_put(p, c)
+                was = state['active']
+                switch = to_sid is not None and to_sid != was
+                if switch:
+                    state['active'] = to_sid
+            logging.info(
+                "Remote explorer: %d queued command(s) of the pane's "
+                "operation stay with seat #%s%s", len(moved), sid,
+                (" - the baton goes from #%s to #%s" % (was, to_sid))
+                if switch else "")
+            if switch:
+                _emit_peers()
+            return len(moved)
+        control['bench_work'] = _bench_work
+
+        def _drain_seat(sid):
+            # 9.8.4, Cancel for an operation that runs on a seat's
+            # OWN queue: take its reply-less steps (_re_seat_work) off it,
+            # in place, and say how many went - the widget counts each as a
+            # step that will never report. sid None = every seat's (the
+            # server's stop, so its goodbye is not parked behind a benched
+            # seat's batch). A quit, an update, a seat_version and anything
+            # a bridge client waits on stay. The command in flight is not
+            # on the queue any more: control['cancel_xfer'](sid) ends it.
+            n = 0
+            with plock:
+                for s, p in peers.items():
+                    if sid is None or s == sid:
+                        for q_ in (p.get('work'), p['q']):
+                            if q_ is not None:
+                                n += len(_re_queue_take(q_, _re_seat_work))
+            return n
+        control['drain_seat'] = _drain_seat
 
         def _updating(sid):
             # 9.7.89: is an update macro running on seat `sid`, or queued
@@ -6697,6 +6975,7 @@ def run_remote_listen_server(sig, cmd_queue, stop_event, port=2048,
                         and not p['thread'].is_alive()]
                 for d in dead:
                     del peers[d]
+                    shared['abort_sid'].pop(d, None)
                 if state['active'] not in peers:
                     state['active'] = max(peers) if peers else None
             if dead:
@@ -6836,6 +7115,7 @@ def run_remote_listen_server(sig, cmd_queue, stop_event, port=2048,
                 evicted = []
                 sid = None
                 my_q = queue.Queue()
+                my_work = queue.Queue()
                 if single and peers:
                     # Sessions Off (9.7.20): ONE seat. The newcomer is the
                     # same Next coming back over a dead link, so it takes
@@ -6876,6 +7156,27 @@ def run_remote_listen_server(sig, cmd_queue, stop_event, port=2048,
                     my_q.put(("version",))
                     for _s, _p in evicted:
                         _p['evicted'] = True
+                        # 9.8.4: the pane's batch on a seat's WORK
+                        # queue. The DRIVEN seat's moves over (the newcomer
+                        # keeps its sid, so its reports are still that
+                        # operation's). Any other seat's is dropped: such a
+                        # seat only exists here when Sessions was switched
+                        # Off while several Nexts were up, and its batch -
+                        # puts, deletes - was built for ANOTHER Next's
+                        # card. The widget ends that operation when the
+                        # seat leaves the roster.
+                        _w = _p.get('work')
+                        if _w is not None:
+                            _left = _re_queue_take(_w, lambda _c: True)
+                            if _s == sid:
+                                for _c in _left:
+                                    my_work.put(_c)
+                            elif _left:
+                                logging.info(
+                                    "Remote explorer: %d queued step(s) of "
+                                    "the operation on seat #%s are dropped "
+                                    "with it (Sessions Off: the newcomer "
+                                    "takes seat #%s)", len(_left), _s, sid)
                         if not re_ident_is_qlnr(_p.get('ident')):
                             while True:
                                 try:
@@ -6924,7 +7225,8 @@ def run_remote_listen_server(sig, cmd_queue, stop_event, port=2048,
                     state['seq'] += 1
                     sid = state['seq']
                     control['seq'] = sid   # persists across worker restarts
-                seat = {'addr': addr[0], 'q': my_q, 'thread': None,
+                seat = {'addr': addr[0], 'q': my_q, 'work': my_work,
+                        'thread': None,
                         'conn': conn, 'evicted': False, 'local': local}
                 peers[sid] = seat
                 if state['active'] is None or single:
