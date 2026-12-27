@@ -37,7 +37,8 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QColorDialog, QComboBox, QDialog,
     QDialogButtonBox, QFileSystemModel, QGridLayout, QHBoxLayout,
-    QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton,
+    QFrame, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
+    QProgressBar, QPushButton,
     QSizePolicy, QSplitter, QStyle, QTreeView, QVBoxLayout, QWidget,
 )
 
@@ -61,7 +62,7 @@ from zxnu_config import (
 from zxnu_pathhistorycombo import FolderHistoryCombo
 from zxnu_workers import (
     RE_CANCEL_GRACE_MS, RE_MAX_REMOTE_PATH, RE_UPD_EXTRA_RETRIES,
-    CompactButton, DotDotFirstProxyModel, HdfProgressDialog,
+    CompactButton, DotDotFirstProxyModel,
     as_emulator_launch, root_tree_at, tree_row_on_screen,
     expanded_dirs, local_model_idle_root, rescan_local_dir,
     bind_select_all_except_updir, os_clipboard_files, os_clipboard_is_cut,
@@ -728,6 +729,9 @@ class SessionTab(QWidget):
         # Staying enabled also keeps tooltip delivery entirely in our hands,
         # which is where the reason for the block is shown.
         self._blocked = False
+        # An operation running on this Next (see set_busy): None = idle,
+        # -1 = busy with no figure, 0..100 = how far it has got.
+        self._busy = None
         self.setCursor(Qt.PointingHandCursor)
         self.setToolTip(self._text)
         fm = QFontMetrics(self.font())
@@ -741,6 +745,26 @@ class SessionTab(QWidget):
         if active != self._active:
             self._active = active
             self.update()
+
+    def set_busy(self, value):
+        """Show that an operation runs on this Next: None = idle, -1 = busy
+        with no figure to give, 0..100 = its percentage. Painted as a thin
+        line along the tab's inner edge (the one next to the listing), so a
+        Next that works while another one is on show can be told at a
+        glance. No text: the tab's label stays the machine's name."""
+        if value is not None:
+            try:
+                value = int(value)
+            except (TypeError, ValueError):
+                value = -1
+            value = -1 if value < 0 else min(100, value)
+        if value != self._busy:
+            self._busy = value
+            self.update()
+
+    def busy(self):
+        """What set_busy was last given (None = idle)."""
+        return self._busy
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton and self._blocked:
@@ -826,6 +850,21 @@ class SessionTab(QWidget):
         box = (self.rect().adjusted(1, 1, -2, -2) if (rimmed or dashed)
                else self.rect().adjusted(0, 0, -1, -1))
         p.drawRoundedRect(box, 6, 6)
+        if self._busy is not None:
+            # The busy line: a 3px track down the inner edge, filled from
+            # the bottom (the way the label reads) up to the percentage; a
+            # busy tab with no figure shows the whole line, half lit.
+            track = QRect(1, 5, 3, max(1, self.height() - 10))
+            ink = QColor(fg)
+            ink.setAlpha(70)
+            p.fillRect(track, ink)
+            ink.setAlpha(140 if self._busy < 0 else 255)
+            if self._busy < 0:
+                p.fillRect(track, ink)
+            else:
+                done = (track.height() * self._busy) // 100
+                p.fillRect(QRect(track.x(), track.bottom() + 1 - done,
+                                 track.width(), done), ink)
         # Bottom-to-top: put the origin at the bottom-left and turn left,
         # which makes the drawing rect (height x width).
         p.translate(0, self.height())
@@ -1300,6 +1339,437 @@ def _parse_splitter_sizes(value):
         return None
 
 
+def _local_move_manifest(path):
+    """What a move of local *path* to the Next sends, noted when it is
+    queued: ``{"files": [(path, size, mtime_ns)], "dirs": [deepest first]}``
+    - the same walk as _enqueue_dir_upload's. None when *path* cannot be
+    read (the caller then removes nothing but the path itself, as before)."""
+    try:
+        if os.path.isdir(path) and not os.path.islink(path):
+            top = os.path.normpath(path)
+            files, dirs = [], []
+            for root, _dirs, names in os.walk(top):
+                dirs.append(root)
+                for name in names:
+                    fpath = os.path.join(root, name)
+                    st = os.stat(fpath)
+                    files.append((fpath, st.st_size, st.st_mtime_ns))
+            dirs.sort(key=len, reverse=True)
+            return {"files": files, "dirs": dirs}
+        st = os.stat(path)
+        return {"files": [(path, st.st_size, st.st_mtime_ns)], "dirs": []}
+    except OSError:
+        return None
+
+
+class RemoteOpPanel(QFrame):
+    """The progress of ONE Next's running operation, embedded at the bottom
+    of the Next pane: the non-modal twin of zxnu_workers.HdfProgressDialog.
+
+    The dialog it replaces was modal, so nothing else could be done while a
+    transfer ran - in particular not switching to another seated Next to
+    start a second one. This panel blocks nothing: it belongs to the
+    operation of the session on show, appears with it and goes with it, and
+    the widget re-renders it (reset + the stored status) whenever another
+    session's operation takes its place.
+
+    It keeps the dialog's surface on purpose - the same attribute names,
+    the same methods, the same Escape rule (Escape ASKS, in the Cancel
+    button's place, and never closes anything) - so every caller and every
+    test written against the dialog reads the same against the panel.
+    """
+
+    cancel_requested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._esc_asks = True
+        self._cancellable = True
+        self._cancelled = False
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        # Escape and the Y / N answers arrive as key presses, so the panel
+        # must be able to hold the focus.
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        # Never taller than it needs: it appears under the tree and must
+        # not push the path and navigation rows around.
+        self.setSizePolicy(QSizePolicy.Policy.Preferred,
+                           QSizePolicy.Policy.Maximum)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 4, 6, 4)
+        layout.setSpacing(3)
+
+        # Spinner + the operation's title (bold) + the status, on one row.
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        self._spinner_label = QLabel("", self)
+        self._spinner_label.setFixedWidth(18)
+        top.addWidget(self._spinner_label)
+        self._title_label = QLabel("", self)
+        _bold = self._title_label.font()
+        _bold.setBold(True)
+        self._title_label.setFont(_bold)
+        # A QLabel's minimum size IS its text width (the 9.7.2 trap of
+        # next_path_label): an explicit minimum lets the title clip instead
+        # of setting the Next pane's floor, and the two status labels take
+        # whatever the row has left.
+        self._title_label.setMinimumWidth(1)
+        top.addWidget(self._title_label)
+        self._action_label = QLabel("", self)
+        self._action_label.setSizePolicy(QSizePolicy.Policy.Ignored,
+                                         QSizePolicy.Policy.Preferred)
+        top.addWidget(self._action_label, 1)
+        layout.addLayout(top)
+
+        # Current file name (smaller).
+        self._file_label = QLabel("", self)
+        self._file_label.setSizePolicy(QSizePolicy.Policy.Ignored,
+                                       QSizePolicy.Policy.Preferred)
+        _font = self._file_label.font()
+        _ps = _font.pointSize()
+        if _ps <= 0:
+            _ps = 9
+        _font.setPointSize(max(_ps - 1, 8))
+        self._file_label.setFont(_font)
+        layout.addWidget(self._file_label)
+
+        # The file being moved: a second bar ABOVE the batch's own, hidden
+        # until a caller drives it (set_file_progress).
+        self._file_bar = QProgressBar(self)
+        self._file_bar.setRange(0, 100)
+        self._file_bar.setValue(0)
+        self._file_bar.setTextVisible(True)
+        self._file_bar.hide()
+        layout.addWidget(self._file_bar)
+
+        # The batch bar, with Cancel at its end.
+        bar_row = QHBoxLayout()
+        bar_row.setContentsMargins(0, 0, 0, 0)
+        self._bar = QProgressBar(self)
+        self._bar.setRange(0, 100)
+        self._bar.setValue(0)
+        self._bar.setTextVisible(True)
+        bar_row.addWidget(self._bar, 1)
+        self._cancel_btn = CompactButton("Cancel", self, floor=64)
+        self._cancel_btn.clicked.connect(self._on_cancel_clicked)
+        bar_row.addWidget(self._cancel_btn)
+        layout.addLayout(bar_row)
+
+        # The Escape question: hidden until asked, in the Cancel button's
+        # place.
+        self._ask_row = QWidget(self)
+        ask_lay = QHBoxLayout(self._ask_row)
+        ask_lay.setContentsMargins(0, 0, 0, 0)
+        self._ask_label = QLabel("", self._ask_row)
+        self._ask_label.setSizePolicy(QSizePolicy.Policy.Ignored,
+                                      QSizePolicy.Policy.Preferred)
+        ask_lay.addWidget(self._ask_label, 1)
+        self._ask_yes = QPushButton("", self._ask_row)
+        self._ask_no = QPushButton("", self._ask_row)
+        for _b in (self._ask_yes, self._ask_no):
+            _b.setMinimumWidth(56)
+            ask_lay.addWidget(_b)
+        self._ask_yes.clicked.connect(lambda: self._ask_answer(True))
+        self._ask_no.clicked.connect(lambda: self._ask_answer(False))
+        self._ask_row.hide()
+        layout.addWidget(self._ask_row)
+
+        self._spinner_frames = ["\u25f4", "\u25f7", "\u25f6", "\u25f5"]
+        self._spinner_idx = 0
+        # Runs only while the panel is on screen (showEvent / hideEvent).
+        self._anim_timer = QTimer(self)
+        self._anim_timer.setInterval(120)
+        self._anim_timer.timeout.connect(self._tick_spinner)
+        self.hide()
+
+    # ---- what the widget drives ----------------------------------------
+    def reset(self, title, cancellable=True, esc_asks=None):
+        """Back to a fresh state, for an operation: its title, bars at
+        zero, no question, Cancel enabled - and shown only when the
+        operation can be cancelled (a copy made ON the Next cannot)."""
+        self._cancelled = False
+        self._cancellable = bool(cancellable)
+        self._esc_asks = (self._cancellable if esc_asks is None
+                          else bool(esc_asks))
+        self._title_label.setText(title or "")
+        self._action_label.setText("")
+        self._file_label.setText("")
+        self._file_bar.hide()
+        self._file_bar.setRange(0, 100)
+        self._file_bar.setValue(0)
+        self._file_bar.setFormat("%p%")
+        self._bar.setRange(0, 100)
+        self._bar.setValue(0)
+        self._bar.setFormat("%p%")
+        self._ask_row.hide()
+        self._cancel_btn.setEnabled(self._cancellable)
+        self._cancel_btn.setVisible(self._cancellable)
+
+    def title(self):
+        return self._title_label.text()
+
+    def set_cancelled(self, note=None):
+        """The "Cancel was pressed" look, for an operation that is already
+        being cancelled when the panel is rendered for it (or that was
+        cancelled without the button: BREAK on the Next)."""
+        self._keep_focus()
+        self._cancelled = True
+        self._cancel_btn.setEnabled(False)
+        self._ask_row.hide()
+        self._cancel_btn.setVisible(self._cancellable)
+        self._action_label.setText("Cancelling\u2026")
+        self._file_label.setText("")
+        if note:
+            self.set_cancel_note(note)
+
+    def isVisible(self):
+        """Shown by its owner. The panel is embedded, so Qt's own answer
+        also asks whether the WINDOW is on screen - which says nothing
+        about the operation, and is never true for a widget the tests
+        build without showing it."""
+        return not self.isHidden()
+
+    # ---- Escape asks ---------------------------------------------------
+    def asking(self):
+        """The Escape question is on screen."""
+        return not self._ask_row.isHidden()
+
+    def _ask_abort(self):
+        if (self._cancelled or not self._cancellable
+                or not self._cancel_btn.isEnabled()):
+            return                     # nothing to ask
+        self._ask_label.setText(ui_tr_now("Abort the operation in progress?"))
+        self._ask_yes.setText(ui_tr_now("Yes"))
+        self._ask_no.setText(ui_tr_now("No"))
+        self._cancel_btn.hide()
+        self._ask_row.show()
+        self._ask_no.setFocus()        # Enter is the safe answer
+
+    def _keep_focus(self):
+        """Before one of the panel's own buttons is hidden or disabled
+        while it holds the focus: take the focus onto the panel itself. Qt
+        would otherwise hand it to the next widget in the tab order - the
+        machine list, where an arrow key shows another Next - and Escape
+        would stop reaching the panel."""
+        held = QApplication.focusWidget()
+        if held is not None and held is not self and self.isAncestorOf(held):
+            self.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _ask_answer(self, yes):
+        self._keep_focus()
+        self._ask_row.hide()
+        self._cancel_btn.setVisible(self._cancellable)
+        if yes:
+            self._on_cancel_clicked()
+
+    def keyPressEvent(self, event):
+        key = event.key()
+        if key == Qt.Key.Key_Escape:
+            # Asks, never closes: the operation would carry on unseen.
+            event.accept()
+            if self.asking():
+                self._ask_answer(False)
+            elif self._esc_asks:
+                self._ask_abort()
+            return
+        if self.asking() and key in (Qt.Key.Key_Y, Qt.Key.Key_N):
+            event.accept()
+            self._ask_answer(key == Qt.Key.Key_Y)
+            return
+        if self.asking() and key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            # Enter answers with the button that holds the focus - No, when
+            # it was not moved. (A QPushButton outside a dialog ignores
+            # Enter, so the key arrives here.)
+            event.accept()
+            self._ask_answer(self._ask_yes.hasFocus())
+            return
+        super().keyPressEvent(event)
+
+    def _on_cancel_clicked(self):
+        if self._cancelled or not self._cancellable:
+            return
+        self._keep_focus()
+        self._cancelled = True
+        self._cancel_btn.setEnabled(False)
+        self._action_label.setText("Cancelling\u2026")
+        self._file_label.setText("")
+        self.cancel_requested.emit()
+
+    # ---- spinner -------------------------------------------------------
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._anim_timer.start()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._anim_timer.stop()
+
+    def _tick_spinner(self):
+        if not QWidget.isVisible(self):
+            return
+        self._spinner_idx = (self._spinner_idx + 1) % len(self._spinner_frames)
+        self._spinner_label.setText(self._spinner_frames[self._spinner_idx])
+
+    # ---- progress ------------------------------------------------------
+    def set_progress(self, value):
+        """value < 0 is the busy bar."""
+        if value < 0:
+            self._bar.setRange(0, 0)
+        else:
+            if self._bar.maximum() == 0:
+                self._bar.setRange(0, 100)
+            self._bar.setValue(int(value))
+
+    def set_bar_text(self, text=None):
+        """The text drawn on the main bar: a QProgressBar format ('%p%' is
+        the percentage), or None for the plain percentage."""
+        self._bar.setFormat(text or "%p%")
+
+    def set_file_progress(self, value, text=None):
+        """Drive the per-file bar: 0..100, -1 for the busy bar (the size is
+        not known), or None to hide it. *text* is its format."""
+        if value is None:
+            self._file_bar.hide()
+            return
+        if value < 0:
+            self._file_bar.setRange(0, 0)
+        else:
+            if self._file_bar.maximum() == 0:
+                self._file_bar.setRange(0, 100)
+            self._file_bar.setValue(int(value))
+        self._file_bar.setFormat(text or "%p%")
+        if self._file_bar.isHidden():
+            self._file_bar.show()
+
+    def file_progress(self):
+        """(shown, value, busy) of the per-file bar - for the tests."""
+        return (not self._file_bar.isHidden(), self._file_bar.value(),
+                self._file_bar.maximum() == 0)
+
+    def set_status(self, text):
+        """Expects 'Action description\\nFilename or detail'. Muted once
+        Cancel was pressed, like the dialog's."""
+        if self._cancelled:
+            return
+        lines = str(text or "").split("\n", 1)
+        # An action that only repeats the title beside it is left out (the
+        # dialog's title sat in its window frame; here the two would read
+        # "Uploading… Uploading…" on one row).
+        self._action_label.setText(
+            "" if lines[0] == self._title_label.text() else lines[0])
+        self._file_label.setText(lines[1] if len(lines) > 1 else "")
+
+    def set_cancel_note(self, text):
+        """Post-cancel status line ('Explanation\\nDetail'): what
+        'Cancelling…' is waiting for."""
+        lines = str(text or "").split("\n", 1)
+        self._action_label.setText(lines[0])
+        self._file_label.setText(lines[1] if len(lines) > 1 else "")
+
+
+# ---------------------------------------------------------------------------
+#  One operation per Next (9.8.4)
+# ---------------------------------------------------------------------------
+# Everything that is one-operation-at-a-time state, per SEAT: name -> default
+# (a callable default is a factory, called per bag). The widget exposes each
+# name as a property reading the CURRENT bag (see _seat_bag_property), so
+# ``self._op_active`` / ``self._precheck`` / ``self._cut_jobs`` mean "of the
+# seat this code is running for": the driven one for a user action, the
+# reporting one while a worker report is dispatched (on_seat_event).
+_SEAT_BAG_FIELDS = {
+    # A remote "operation" is a batch of commands the user shouldn't
+    # interrupt (except via Cancel): transfers, mkdir/rename/delete, moves.
+    # Plain directory listings (ls) are NOT operations.
+    "_op_active": False,
+    "_op_total": 0,            # commands queued so far for this op
+    "_op_completed": 0,        # commands finished so far
+    "_op_cancelled": False,
+    "_op_determinate": True,   # False -> busy bar (totals may grow)
+    "_op_title": "",
+    # Failures ('F' replies / abandoned transfers) seen during the running
+    # operation, toasted as one summary when it ends. ``_op_toast_mkdir``
+    # lets a deliberate New Folder report a failed mkdir, while the many
+    # mkdirs of a recursive upload stay quiet (a failed one there just
+    # means "exists").
+    "_op_failures": list,
+    "_op_toast_mkdir": False,
+    "_op_on_done": None,
+    "_op_quiet_failures": False,
+    "_op_quiet_ui": False,
+    # Heartbeat-driven progress (rcpy): the Next pushes a named 'D' block
+    # as each file copy starts and an empty one per 64 KB inside big files.
+    "_op_bytes_total": 0,      # precheck total bytes (0 = untracked)
+    "_op_files_total": 0,      # precheck total files (0 = untracked)
+    "_op_bytes_est": 0,        # 64 KB per empty keepalive seen
+    "_op_files_seen": 0,       # named 'D' blocks seen
+    "_op_last_name": "",       # last item name the Next reported
+    "_op_file": None,          # (name, done, total) of the file moving
+    "_op_file_name": None,
+    "_op_cancel_mark": 0,      # _op_completed when the cancel grace began
+    # Free-space precheck state for a Next->Next paste (rfsize each source
+    # + a fresh free-space read of the destination drive BEFORE the rcpy is
+    # allowed to start). None when no precheck is pending.
+    "_precheck": None,
+    # In-flight cut/move jobs, oldest first. Each is a dict:
+    #   {token, src_kind, src_path, is_dir, local_copy, ok}
+    # The source is deleted only once its marker confirms a clean transfer.
+    "_cut_jobs": list,
+    # The download leg of a paste whose source is ANOTHER seated Next
+    # (9.7.61, see _xnext_begin). None when no such leg is running.
+    "_xnext": None,
+    # ---- one operation per Next -----------------------------------------
+    "_op_sid": None,           # the bag key the operation was started under
+    "_op_detachable": False,   # it may carry on while another Next is shown
+    "_op_detached": False,     # ...and it does: its work is on its own queue
+    "_op_cancellable": True,   # False: no Cancel (a copy made ON the Next)
+    "_op_status": "",          # last status text shown, to render it again
+    "_op_note": None,          # the cancel note, or None
+    "_op_panel_armed": False,  # the panel has been shown for this operation
+    "_op_t0": 0.0,             # time.monotonic() at its start
+    "_op_interrupted": False,  # ended because its Next left / server stopped
+    "_op_seq": 0,              # counts this seat's operations (stale timers)
+    # What the pane showed of this Next when it was left with its operation
+    # still running (folder, listing, drives, free space): put back when
+    # the pane comes back to it mid-operation - nothing can be listed then.
+    "_view": None,
+}
+
+
+class _SeatBag:
+    """One seat's operation state (see _SEAT_BAG_FIELDS)."""
+
+    __slots__ = tuple(_SEAT_BAG_FIELDS)
+
+    def __init__(self):
+        for _name, _default in _SEAT_BAG_FIELDS.items():
+            setattr(self, _name, _default() if callable(_default) else _default)
+
+
+def _seat_bag_property(name):
+    """``self.<name>`` on the widget = that field of the CURRENT seat bag."""
+    def _get(self):
+        return getattr(self._cur_bag(), name)
+
+    def _set(self, value):
+        setattr(self._cur_bag(), name, value)
+    return property(_get, _set)
+
+
+# "No seat context": user actions, and everything else that is not the
+# dispatch of one seat's report, act on the DRIVEN seat. A sentinel, because
+# None is a seat key of its own (the bag of a widget no roster reached yet).
+_NO_SEAT = object()
+
+# Reports that describe the VIEW (what the pane shows), not an operation:
+# from a seat that is not the driven one they are dropped - a late answer
+# from the Next the pane just left must not be adopted by the pane now on
+# show.
+# (invalid_drive is not one of them: it explains a failure of that seat's
+# own command, and its slot leaves the pane alone for a seat off show.)
+_SEAT_VIEW_EVENTS = frozenset({"listing", "ls_failed", "drives", "free_space",
+                               "ident"})
+
+
 class RemoteExplorerWidget(QWidget):
     """Dual-pane local <-> Next file manager.
 
@@ -1333,8 +1803,44 @@ class RemoteExplorerWidget(QWidget):
                  local_history=None, on_local_history_changed=None,
                  drop_silent=None, image_write_blocker=None,
                  local_browse_dir=None, on_local_dir_changed=None,
-                 cancel_transfer=None, seat_updating=None):
+                 cancel_transfer=None, seat_updating=None,
+                 detach=None, drain_to=None, cancel_transfer_for=None):
         super().__init__(parent)
+        # ONE OPERATION PER NEXT (9.8.4). The operation state lives in
+        # a bag per seat (_SeatBag, keyed by sid; None until a roster names
+        # one) and every ``self._op_*`` / ``_precheck`` / ``_cut_jobs`` /
+        # ``_xnext`` name is a property reading the CURRENT bag: the driven
+        # seat's, or - while one seat's report is being dispatched, or one
+        # of its timers runs - that seat's (_in_seat). These three must
+        # exist before anything below touches such a name.
+        self._seat_bags = {}
+        self._seat_ctx = _NO_SEAT
+        self._peer_active = None     # the driven sid (see on_peers)
+        # The bag whose operation the embedded panel is rendering, or None.
+        self._panel_bag = None
+        # The widget the block took the keyboard focus off (it gets it back
+        # when the block lifts): see _apply_next_enabled.
+        self._block_focus_back = None
+        # Whether the Next pane's working widgets are blocked by the
+        # operation of the seat on show (op_blocked).
+        self._block_on = False
+        self._drive_combo_on = False   # the drive combo's own rule says "enabled"
+        self._gone_labels = {}         # sid -> label, for seats that just left
+        self._session_tab_by_sid = {}
+        # host closure: detach(sid, to_sid) -> int | None. "Carry on with
+        # seat *sid*'s queued work on its OWN queue" - the worker moves what
+        # the pane queued for it off the shared queue - "and, when *to_sid*
+        # is given, hand the baton to that seat". The number of commands
+        # moved, or None when it could not (no server, a seat that left).
+        # Absent: a switch of Next mid-operation is refused, as before.
+        self._detach_raw = detach
+        # host closure: drain_to(sid) -> int. Cancel's drain for an
+        # operation whose work is on its seat's own queue.
+        self._drain_to_raw = drain_to
+        # host closure: cancel_transfer_for(sid) -> bool. Ends the put or
+        # get in flight on THAT seat only; without it Cancel uses
+        # cancel_transfer, which names no seat.
+        self._cancel_transfer_for_raw = cancel_transfer_for
         # host closure: cancel_transfer() -> bool (9.7.73). Cancel calls it
         # after dropping what was queued: the worker's session then ends the
         # put or get in flight instead of serving it to its last byte (see
@@ -1621,59 +2127,15 @@ class RemoteExplorerWidget(QWidget):
         # pressed. (the clip tuple itself, connection epoch, sid, address) -
         # see _clip_source. None = unknown, read as "the driven machine".
         self._clip_origin = None
-        # The download leg of a paste whose source is ANOTHER seated Next
-        # (9.7.61, see _xnext_begin). None when no such leg is running.
-        self._xnext = None
-        # In-flight cut/move jobs, oldest first. Each is a dict:
-        #   {token, src_kind, src_path, is_dir, local_copy, ok}
-        # The source is deleted only once its marker confirms a clean transfer.
-        self._cut_jobs = []
+        # The cut/move jobs, the paste check, the paste leg from another
+        # Next and every ``_op_*`` field are PER SEAT: see _SEAT_BAG_FIELDS
+        # (their defaults and what each one is) and the properties at the
+        # foot of this class. While a seat's operation runs, only that
+        # seat's Next pane is blocked - when it is the one on show - and
+        # its progress is the embedded panel (op_panel): nothing is modal,
+        # so the user can show another Next and start a second operation
+        # there (_request_machine).
         self._cut_seq = 0
-
-        # A remote "operation" is a batch of commands the user shouldn't
-        # interrupt (except via Cancel): transfers, mkdir/rename/delete, moves.
-        # While one runs the whole widget is disabled and a modal progress
-        # dialog is shown. Plain directory listings (ls) are NOT operations.
-        self._op_active = False
-        self._op_total = 0            # commands queued so far for this op
-        self._op_completed = 0        # commands finished so far
-        self._op_cancelled = False
-        self._op_determinate = True   # False -> marquee bar (totals may grow)
-        self._op_title = ""
-        self._op_dialog = None
-        # Failures ('F' replies / abandoned transfers) seen during the running
-        # operation, toasted as one summary when it ends (so a batch that fails
-        # many items shows a single toast, not a storm). ``_op_toast_mkdir`` lets
-        # a deliberate New Folder report a failed mkdir, while the many mkdirs of a
-        # recursive upload stay quiet (a failed one there just means "exists").
-        self._op_failures = []
-        self._op_toast_mkdir = False
-        # Heartbeat-driven progress (rcpy): the Next pushes a named 'D' block
-        # as each file copy starts and an empty one per 64 KB inside big
-        # files. Against the totals measured by the paste's rfsize precheck
-        # these drive a real percentage (max of the byte estimate, the file
-        # count and the command count - whichever profile fits the tree).
-        self._op_bytes_total = 0      # precheck total bytes (0 = untracked)
-        self._op_files_total = 0      # precheck total files (0 = untracked)
-        self._op_bytes_est = 0        # 64 KB per empty keepalive seen
-        self._op_files_seen = 0       # named 'D' blocks seen
-        self._op_last_name = ""       # last item name the Next reported
-        self._op_file = None          # (name, done, total) of the file moving
-        self._op_file_name = None
-        # "Close this window and continue in the background": the label the
-        # op's dialog button carries instead of "Cancel" (rcpy can't stop an
-        # in-flight Next-side copy), and whether the user pressed it. While
-        # backgrounded only the NEXT pane is blocked (with an overlay); the
-        # local pane stays usable and the outcome arrives as a toast.
-        self._op_background_label = None
-        self._op_background = False
-        self._op_quiet_failures = False
-        self._op_quiet_ui = False
-        self._next_overlay = None     # the "copy in progress" overlay QLabel
-        # Free-space precheck state for a Next->Next paste (rfsize each source
-        # + a fresh free-space read of the destination drive BEFORE the rcpy
-        # is allowed to start). None when no precheck is pending.
-        self._precheck = None
         # Drag-out staging state (see _begin_drag_stage): the current stage
         # dict, the retired-but-not-yet-deletable stage folders, whether this
         # session already swept old runs' leftovers, and how long a drop may
@@ -2026,9 +2488,13 @@ class RemoteExplorerWidget(QWidget):
         # this link is the primary way to reach the one-click update.
         self.next_path_label.linkActivated.connect(self._on_sync5_update_link)
         next_up = CompactButton("Up", self)
-        next_up.clicked.connect(self._next_up)
+        next_up.clicked.connect(self._next_up_clicked)
         refresh = CompactButton("Refresh", self, floor=72)
-        refresh.clicked.connect(self.refresh)
+        refresh.clicked.connect(self._next_refresh_clicked)
+        # Kept: both are blocked while an operation runs on the Next on
+        # show (_apply_next_enabled).
+        self._next_up_btn = next_up
+        self._next_refresh_btn = refresh
         # Drive switcher: populated from the dot's getdrives reply on connect
         # (e.g. C and M). Disabled until the drives are known; stays a single
         # "C" with an explanatory tooltip when the dot predates getdrives.
@@ -2273,10 +2739,16 @@ class RemoteExplorerWidget(QWidget):
         next_tools.addWidget(self.btn_rename)
         next_tools.addWidget(self.btn_delete)
         next_box.insertLayout(0, next_tools)       # the pane's first row (9.7.73)
+        # The pane's LAST row, under the tree: the progress of the operation
+        # running on the Next on show (RemoteOpPanel), hidden while there is
+        # none. It appears and disappears without moving the rows above it.
+        self.op_panel = RemoteOpPanel(self)
+        self.op_panel.cancel_requested.connect(self._on_op_cancel_clicked)
+        next_box.addWidget(self.op_panel)
         next_container = QWidget(self)
         next_container.setLayout(next_box)
-        # Kept for the background-copy overlay: while an rcpy continues in the
-        # background the whole right pane is disabled and covered by a label.
+        # Kept for the idle-details overlay, which covers the whole pane
+        # while no Next is connected.
         self.next_container = next_container
         next_container.installEventFilter(self)   # keep the overlay sized
 
@@ -2442,45 +2914,381 @@ class RemoteExplorerWidget(QWidget):
         # during one is genuine operation work and counts toward its progress.
         if self._op_active:
             self._op_total += 1
-        self._enqueue_raw(cmd)
+        if not (self._op_detached or self._seat_off_show()):
+            # The shared queue: the driven Next serves it. With one Next, or
+            # as long as nobody shows another one mid-operation, this is the
+            # only route there is.
+            self._enqueue_raw(cmd)
+            return
+        # The operation carries on while another Next is on show (or this
+        # is a later step of it, queued from one of its own reports): its
+        # work goes to ITS seat's own queue, which that seat serves whether
+        # it is driven or not - never to the shared one, where the Next now
+        # on show would run it on its card.
+        if self._enqueue_to(self._bag_key(), cmd):
+            return
+        # Nothing was sent (that Next left, or no targeted channel): the
+        # command can never report, so it is counted now.
+        self._log(f"Not sent, that Next is no longer on the line: "
+                  f"{cmd[0] if cmd else ''}")
+        if self._op_active:
+            self._record_op_failure(ui_tr_now(
+                "That Next is no longer on the line."))
+            self._op_completed += 1
+
+    # ==================================================================
+    #  one operation per Next: the seat bags and their context
+    # ==================================================================
+    def _bag_key(self):
+        """The seat the running code acts for: the context's while one is
+        set (_in_seat), else the driven one."""
+        ctx = self._seat_ctx
+        return self._peer_active if ctx is _NO_SEAT else ctx
+
+    def _cur_bag(self):
+        """That seat's operation state (made on first use)."""
+        key = self._bag_key()
+        bag = self._seat_bags.get(key)
+        if bag is None:
+            bag = self._seat_bags[key] = _SeatBag()
+        return bag
+
+    def _in_seat(self, key, fn, *args):
+        """Call ``fn(*args)`` with seat *key* as the context: every
+        ``self._op_*`` / ``_precheck`` / ``_cut_jobs`` / ``_xnext`` it reads
+        is that seat's. Strictly nested. Set ONLY while a worker report is
+        dispatched (on_seat_event) and inside a timer that belongs to an
+        operation (_op_timer)."""
+        prev = self._seat_ctx
+        self._seat_ctx = key
+        try:
+            return fn(*args)
+        finally:
+            self._seat_ctx = prev
+
+    def _out_of_seat(self, fn, *args):
+        """Call ``fn(*args)`` with NO seat context (= the driven seat),
+        whatever context the caller runs in. For what belongs to the pane
+        on show - a roster change, the panel - and for a modal dialog
+        raised from a report: its event loop runs other handlers, which
+        must not inherit the context of the report that raised it."""
+        prev = self._seat_ctx
+        self._seat_ctx = _NO_SEAT
+        try:
+            return fn(*args)
+        finally:
+            self._seat_ctx = prev
+
+    def _in_bag(self, bag, fn, *args):
+        """_in_seat for the seat that holds *bag* NOW (a bag can change key:
+        the None bag of a roster-less start is re-keyed by the first roster).
+        Nothing is called when the bag is gone - its seat left, or the
+        server stopped."""
+        for key, held in list(self._seat_bags.items()):
+            if held is bag:
+                return self._in_seat(key, fn, *args)
+        return None
+
+    def _op_timer(self, ms, fn, *args):
+        """A timer that belongs to the CURRENT seat's operation: it fires in
+        that seat's context, or not at all once the seat is gone."""
+        bag = self._cur_bag()
+        try:
+            QTimer.singleShot(ms, self, lambda: self._in_bag(bag, fn, *args))
+        except TypeError:
+            # A PySide6 without the (ms, context, callable) overload.
+            QTimer.singleShot(ms, lambda: self._in_bag(bag, fn, *args))
+
+    def _seat_off_show(self):
+        """True when the running code acts for a seat that is NOT the one
+        the pane shows: it must then leave the pane alone (no listing, no
+        free-space read, no move)."""
+        ctx = self._seat_ctx
+        return ctx is not _NO_SEAT and ctx != self._peer_active
+
+    def _driven_bag(self):
+        """The bag of the seat on show, or None when it has none yet."""
+        return self._seat_bags.get(self._peer_active)
+
+    def _seat_on_line(self, sid):
+        return any(s == sid for s, _addr in self._peer_map)
+
+    def _seat_text(self, key):
+        """How to name seat *key* in a toast or a log line - also just after
+        it left the roster."""
+        return (self._machine_text_for(key)
+                or self._gone_labels.get(key) or "?")
+
+    def any_op_active(self):
+        """True when ANY seat has an operation running (the quiet staging
+        downloads of a drag do not count)."""
+        return any(bag._op_active and not bag._op_quiet_ui
+                   for bag in self._seat_bags.values())
+
+    def seat_busy(self, sid=None):
+        """True when that seat's (None = the driven one's) operation is
+        running, or its paste check is pending."""
+        sid = self._peer_active if sid is None else sid
+        bag = self._seat_bags.get(sid)
+        return ((bag is not None and (bag._op_active
+                                      or bag._precheck is not None))
+                or self._seat_claimed(sid))
+
+    def can_show_another(self):
+        """Whether the pane may show another Next right now: yes when the
+        one on show is idle, or when what it runs carries on without the
+        pane (_request_machine's own rule, for a caller that wants to know
+        before it asks - the gallery sends' picker)."""
+        bag = self._driven_bag()
+        if bag is None:
+            return True
+        if bag._precheck is not None:
+            return False
+        if not bag._op_active:
+            return True
+        return (bag._op_detachable and not bag._op_quiet_ui
+                and bag._xnext is None and self._detach_raw is not None)
+
+    def _seat_claimed(self, sid):
+        """True while ANOTHER Next's paste is fetching from seat *sid*
+        (_xnext: the paste is an operation of the Next pasted into, its
+        gets run on this one). That seat is at work too: its reports are
+        the paste's (on_seat_event), so nothing else may be started on it,
+        and an update or a Disconnect would end the paste."""
+        for key, bag in self._seat_bags.items():
+            job = bag._xnext
+            if (key != sid and job is not None and bag._op_active
+                    and job.get("src_sid") == sid):
+                return True
+        return False
+
+    def _seat_op_running(self, sid):
+        bag = self._seat_bags.get(sid)
+        return ((bag is not None and bag._op_active)
+                or self._seat_claimed(sid))
+
+    def op_blocked(self):
+        """True while the Next pane's working widgets are blocked by the
+        operation of the Next on show."""
+        return self._block_on
+
+    def _block_wanted(self):
+        bag = self._driven_bag()
+        return (bag is not None and bag._op_active
+                and not bag._op_quiet_ui)
+
+    def _apply_next_enabled(self):
+        """THE place the Next pane's working widgets are enabled or not, so
+        the block and the sites that enable them can never disagree: each
+        widget gets what its own rule says, AND nothing while an operation
+        runs on the Next on show.
+
+        Blocked: the listing, the path box, New Folder / Rename / Delete,
+        Up, Refresh, the drive list, + Drive, Disconnect and the two
+        transfer arrows. Never: the machine list, its name button, the
+        session tabs, the panel, the local pane, the filter boxes - which
+        is what lets the user show another Next meanwhile."""
+        blocked = self._block_wanted()
+        on = bool(self._connected) and not blocked
+        working = (self.btn_to_next, self.btn_to_local, self.btn_new_folder,
+                   self.btn_rename, self.btn_delete, self.next_view,
+                   self.next_path_edit, self.btn_disconnect)
+        if blocked and not self._block_on:
+            # A widget about to be greyed holds the keyboard focus: Qt
+            # would hand it to the next one in the tab order, which is the
+            # machine list - where the next arrow key shows another Next
+            # (reported in review). The focus is taken off instead, and
+            # given back when the block lifts (below).
+            held = QApplication.focusWidget()
+            if held is not None and any(
+                    held is w or w.isAncestorOf(held)
+                    for w in working + (self._next_up_btn,
+                                        self._next_refresh_btn,
+                                        self.next_drive_combo,
+                                        self.next_drive_add)):
+                self._block_focus_back = held
+                held.clearFocus()
+        for w in working:
+            w.setEnabled(on)
+        self._next_up_btn.setEnabled(not blocked)
+        self._next_refresh_btn.setEnabled(not blocked)
+        self.next_drive_combo.setEnabled(on and self._drive_combo_on)
+        self.next_drive_add.setEnabled(on and bool(self._drives))
+        if self._block_on and not blocked:
+            back, self._block_focus_back = self._block_focus_back, None
+            held = QApplication.focusWidget()
+            panel = getattr(self, "op_panel", None)
+            if back is not None and (held is None or (
+                    panel is not None
+                    and (held is panel or panel.isAncestorOf(held)))):
+                # Nobody took the focus meanwhile (or only the panel did):
+                # a keyboard user is back where they were.
+                try:
+                    if back.isEnabled() and not back.isHidden():
+                        back.setFocus(Qt.FocusReason.OtherFocusReason)
+                except RuntimeError:
+                    pass                        # that widget is gone
+        self._block_on = blocked
+
+    def _sync_op_ui(self):
+        """Make the view match the Next on show: the block and the panel
+        for ITS operation, or neither. Called at an operation's start and
+        end, after every baton move or roster change, and wherever the
+        Next-pane widgets are (re)enabled."""
+        if getattr(self, "op_panel", None) is None:
+            return                         # still being built
+        self._apply_next_enabled()
+        bag = self._driven_bag()
+        busy = self._block_on
+        panel = self.op_panel
+        if busy and (bag._op_panel_armed
+                     or time.monotonic() - bag._op_t0 > 0.25):
+            if self._panel_bag is not bag or panel.isHidden():
+                self._out_of_seat(self._render_op_panel, bag)
+        elif not busy or self._panel_bag is not bag:
+            self._panel_bag = None
+            if not panel.isHidden():
+                # (The focus the panel held went back where the block took
+                # it from: _apply_next_enabled, just above.)
+                panel.hide()
+        self._refresh_tab_busy()
+
+    def _render_op_panel(self, bag):
+        """Show the panel for the operation of the Next on show, from what
+        its bag holds - at first (the 250 ms timer), or again after another
+        Next's operation, or none, was on show."""
+        panel = self.op_panel
+        bag._op_panel_armed = True
+        self._panel_bag = bag
+        panel.reset(bag._op_title, cancellable=bag._op_cancellable,
+                    esc_asks=bag._op_cancellable)
+        panel.set_progress(0 if bag._op_determinate else -1)
+        if not bag._op_status:
+            bag._op_status = "Transfer/Operation in progress…"
+        panel.set_status(bag._op_status)
+        if bag._op_cancelled:
+            panel.set_cancelled(bag._op_note)
+        if panel.isHidden():
+            # Escape and its Y / N answers are key presses, so the panel
+            # takes the focus as the modal dialog did - but only the focus
+            # the block took off the Next pane (_apply_next_enabled), and
+            # only while nobody else holds it: never from the local list,
+            # which stays in use, nor from a box the user is typing in.
+            panel.show()
+            if (self._block_focus_back is not None
+                    and QApplication.focusWidget() is None
+                    and self.window().isActiveWindow()):
+                panel.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._update_op_progress()
+
+    def _set_op_status(self, text):
+        """The status line of the current seat's operation: kept in its bag
+        (to render it again) and written to the panel when it is the one on
+        show."""
+        self._op_status = text
+        dlg = self._op_dialog
+        if dlg is not None:
+            dlg.set_status(text)
+
+    @property
+    def _op_dialog(self):
+        """The panel, when it is rendering the CURRENT seat's operation and
+        that seat is the one on show; else None - so no caller can write
+        one Next's progress into the panel while another Next is shown.
+        Assigning None disarms it."""
+        bag = self._cur_bag()
+        if (bag._op_panel_armed and self._panel_bag is bag
+                and self._bag_key() == self._peer_active):
+            return self.op_panel
+        return None
+
+    @_op_dialog.setter
+    def _op_dialog(self, _value):
+        bag = self._cur_bag()
+        bag._op_panel_armed = False
+        if self._panel_bag is bag:
+            self._panel_bag = None
+
+    def _op_busy_value(self):
+        """The current seat's operation as a session tab shows it: None
+        (idle), -1 (busy, no figure) or its percentage."""
+        if not self._op_active or self._op_quiet_ui:
+            return None
+        if self._op_file is not None and self._op_total <= 1:
+            _name, done, total = self._op_file
+            return min(100, int(100 * done / total)) if total > 0 else -1
+        pct = self._op_hb_percent()
+        if pct is not None:
+            return pct
+        if not self._op_determinate or self._op_total <= 0:
+            return -1
+        return int(100 * self._op_completed / self._op_total)
+
+    def _refresh_tab_busy(self, sid=None):
+        """Put each session tab's busy line (one seat's, or all) in step
+        with its seat's operation."""
+        tabs = getattr(self, "_session_tab_by_sid", None) or {}
+        for key, tab in tabs.items():
+            if sid is not None and key != sid:
+                continue
+            value = (self._in_seat(key, self._op_busy_value)
+                     if key in self._seat_bags else None)
+            if value is None and self._seat_claimed(key):
+                value = -1          # the source of another Next's paste
+            try:
+                tab.set_busy(value)
+            except RuntimeError:
+                pass
 
     # ==================================================================
     #  operation progress / blocking / cancel
     # ==================================================================
     def _run_op(self, title, enqueue_fn, determinate=True, toast_mkdir_fail=False,
-                on_done=None, background_label=None, quiet_failures=False,
-                bytes_total=0, files_total=0, quiet_ui=False):
-        """Run a batch of remote commands as a cancellable, blocking operation.
+                on_done=None, quiet_failures=False,
+                bytes_total=0, files_total=0, quiet_ui=False,
+                detachable=False, cancellable=True):
+        """Run a batch of remote commands as one operation of the Next on
+        show.
 
-        ``enqueue_fn`` queues the commands (via _enqueue). The widget is
-        disabled and, after a short delay, a modal progress dialog appears; both
-        are lifted once every queued command has reported back. ``toast_mkdir_fail``
-        opts a single deliberate mkdir (New Folder) into failure toasts.
-        ``on_done`` (optional) is called on the UI thread when the operation
-        ends, as ``on_done(ok, failures)`` — see _end_operation.
+        ``enqueue_fn`` queues the commands (via _enqueue). The Next pane's
+        working widgets are blocked and, after a short delay, the progress
+        panel appears under the listing; both are lifted once every queued
+        command has reported back. Nothing is modal: the local pane, the
+        session tabs and the rest of the app stay usable.
+        ``toast_mkdir_fail`` opts a single deliberate mkdir (New Folder)
+        into failure toasts. ``on_done`` (optional) is called on the UI
+        thread when the operation ends, as ``on_done(ok, failures)`` — see
+        _end_operation.
 
-        ``background_label`` replaces the dialog's Cancel button: pressing it
-        does NOT cancel — it closes the dialog and lets the operation finish in
-        the background with only the Next pane blocked (used by rcpy, whose
-        in-flight Next-side copy cannot be stopped). ``quiet_failures`` keeps
-        failures out of the end-of-op toast (the paste precheck treats a failed
-        rfsize as "size unknown", not something to alarm about).
+        ``detachable``: the operation may carry on while ANOTHER Next is on
+        show (_request_machine) - true for the plain transfers, moves,
+        deletes, renames and copies, whose every later step is queued from
+        their own reports; false for the chains that read the pane at a
+        later stage (the paste check, a paste between Nexts, the remote zip
+        and unzip, an emulator start, a size measure). ``cancellable``
+        False gives the panel no Cancel button (rcpy: a copy made ON the
+        Next cannot be stopped). ``quiet_failures`` keeps failures out of
+        the end-of-op toast (the paste precheck treats a failed rfsize as
+        "size unknown", not something to alarm about).
         ``bytes_total``/``files_total`` (from that precheck) arm the
         heartbeat-driven progress percentage — see on_op_progress.
-        ``quiet_ui`` runs the operation WITHOUT disabling the widget and
-        without the progress dialog (the drag staging download: the drag
-        gesture and both panes must stay alive while it runs). The queue
-        accounting is unchanged, and it stays safe with the panes enabled
-        because every user entry point either goes through this method's
-        no-nesting guard or through refresh(), which no-ops during an op.
+        ``quiet_ui`` runs the operation WITHOUT the block and without the
+        panel (the drag staging download: the drag gesture and both panes
+        must stay alive while it runs). The queue accounting is unchanged,
+        and it stays safe with the pane enabled because every user entry
+        point either goes through this method's no-nesting guard or through
+        refresh(), which no-ops during an op.
         """
-        if self._op_active or not self._connected or self._precheck is not None:
+        if (self._op_active or not self._connected
+                or self._precheck is not None or self._seat_off_show()
+                or self._seat_claimed(self._bag_key())):
             # Never nest, never start without a live server (with no queue the
             # commands would silently vanish and the op could never end), and
             # never start while a paste precheck is still waiting for its
             # free-space reply — its evaluation launches the rcpy op itself.
             # (The precheck's own stage-1 op sets _precheck inside enqueue_fn,
-            # after this guard has passed.)
+            # after this guard has passed.) And only ever for the Next on
+            # show: what an operation queues is built from the pane's folder.
             return
         self._op_active = True
         self._op_total = 0
@@ -2492,8 +3300,6 @@ class RemoteExplorerWidget(QWidget):
         self._op_failures = []
         self._op_toast_mkdir = toast_mkdir_fail
         self._op_on_done = on_done
-        self._op_background_label = background_label
-        self._op_background = False
         self._op_quiet_failures = quiet_failures
         self._op_quiet_ui = quiet_ui
         self._op_bytes_total = int(bytes_total or 0)
@@ -2503,57 +3309,69 @@ class RemoteExplorerWidget(QWidget):
         self._op_last_name = ""
         self._op_file = None             # (name, done, total) of the file moving
         self._op_file_name = None
+        self._op_cancel_mark = 0
+        self._op_sid = self._bag_key()
+        self._op_detachable = bool(detachable) and not quiet_ui
+        self._op_detached = False
+        self._op_cancellable = bool(cancellable)
+        self._op_status = ""
+        self._op_note = None
+        self._op_interrupted = False
+        self._op_t0 = time.monotonic()
+        self._op_seq += 1
+        self._view = None
         if not quiet_ui:
             # Any real operation may WRITE what a cached drag stage holds
             # pre-write copies of, so the reuse cache dies with the op start.
             self._invalidate_drag_stage()
-            self.setEnabled(False)       # make the whole explorer unclickable
-            # Delay the dialog so instant operations (a quick mkdir/rename)
-            # don't flash a modal box on screen.
+            self._sync_op_ui()           # block this Next's pane
+            # Delay the panel so instant operations (a quick mkdir/rename)
+            # don't flash it on screen.
             QTimer.singleShot(250, self._show_op_dialog_if_running)
         enqueue_fn()
-        if self._op_total == 0:          # nothing actually queued
-            self._end_operation()
+        if self._op_active and self._op_completed >= self._op_total:
+            self._end_operation()        # nothing actually queued
+        elif not quiet_ui:
+            # A paste fetching from ANOTHER Next names its source seat only
+            # now (_xnext_begin, inside enqueue_fn): that tab is busy too.
+            self._refresh_tab_busy()
 
     def _busy_refused(self):
-        """True when an operation (or the paste precheck) is still running —
-        the caller must then do NOTHING and return. Quiet staging ops (a
-        drag's background download) leave the panes ENABLED, so user actions
-        can now arrive mid-op where the disabled widget used to make them
-        impossible; _run_op would refuse those silently, so this guard says
-        why up front — BEFORE a confirm dialog is shown, a cut clipboard is
-        consumed, or a drop is accepted."""
-        if self._op_active or self._precheck is not None:
+        """True when an operation (or the paste precheck) is still running
+        on the Next on show — the caller must then do NOTHING and return.
+        The local pane and the menus stay usable while one runs, so user
+        actions arrive mid-op; _run_op would refuse those silently, so this
+        guard says why up front — BEFORE a confirm dialog is shown, a cut
+        clipboard is consumed, or a drop is accepted."""
+        if (self._op_active or self._precheck is not None
+                or self._seat_claimed(self._bag_key())):
             self._log("Busy - another operation is still running; "
                       "try again when it finishes.")
             return True
         return False
 
     def _show_op_dialog_if_running(self):
+        """Show the progress panel for the operation of the Next on show,
+        if one is running and it is not shown yet (the 250 ms timer of
+        _run_op; the name dates from the modal dialog the panel replaced)."""
+        self._out_of_seat(self._arm_op_panel)
+
+    def _arm_op_panel(self):
         # _op_quiet_ui also guards a stale timer here: a fast NON-quiet op can
         # end and a quiet one start inside the same 250 ms window.
         if (not self._op_active or self._op_dialog is not None
-                or self._op_background or self._op_quiet_ui):
+                or self._op_quiet_ui):
             return
-        # esc_asks: off when the button is "continue in the background"
-        # (a Next-side copy cannot be aborted - there is nothing to ask).
-        dlg = HdfProgressDialog(self._op_title, self.window(),
-                                cancel_label=(self._op_background_label or "Cancel"),
-                                esc_asks=not self._op_background_label)
-        dlg.cancel_requested.connect(self._on_op_cancel_clicked)
-        dlg.set_progress(0 if self._op_determinate else -1)
-        dlg.set_status("Transfer/Operation in progress…")
-        self._op_dialog = dlg
-        dlg.show()
-        self._update_op_progress()
+        self._render_op_panel(self._cur_bag())
+        self._sync_op_ui()
 
     def _op_step_done(self, label=None):
         """One queued command reported back (success or failure)."""
         if not self._op_active:
             return
         self._op_completed += 1
-        if label and self._op_dialog is not None:
-            self._op_dialog.set_status(f"Transfer/Operation in progress…\n{label}")
+        if label:
+            self._set_op_status(f"Transfer/Operation in progress…\n{label}")
         self._update_op_progress()
         if self._op_completed >= self._op_total:
             self._end_operation()
@@ -2577,15 +3395,13 @@ class RemoteExplorerWidget(QWidget):
         """A 'D' heartbeat arrived while a long command runs (rcpy: named =
         one file copy starting, empty = 64 KB copied inside the current file;
         rfsize: named = the directory now being scanned). Drives the progress
-        dialog — and the background overlay — instead of leaving the bar at 0%
-        for the whole copy."""
+        panel instead of leaving the bar at 0% for the whole copy."""
         if not self._op_active:
             return
         if name:
             self._op_files_seen += 1
             self._op_last_name = name
-            if self._op_dialog is not None:
-                self._op_dialog.set_status(f"{self._op_title}\n{name}")
+            self._set_op_status(f"{self._op_title}\n{name}")
         else:
             self._op_bytes_est += 65536
         self._update_op_progress()
@@ -2610,16 +3426,19 @@ class RemoteExplorerWidget(QWidget):
             total = self._listed_size(path)
         name = posixpath.basename(path.rstrip("/")) or path
         self._op_file = (name, done, total)
-        dlg = self._op_dialog
-        if dlg is not None and (name != self._op_file_name or total <= 0):
-            dlg.set_status(f"{self._op_title}\n{name}" if total > 0 else
-                           f"{self._op_title}\n{name}  —  {_human_size(done)}")
+        if name != self._op_file_name or total <= 0:
+            self._set_op_status(
+                f"{self._op_title}\n{name}" if total > 0 else
+                f"{self._op_title}\n{name}  —  {_human_size(done)}")
         self._op_file_name = name
         self._update_op_progress()
 
     def _listed_size(self, path):
         """The size the Next listing on show gives for the file at *path*,
-        or 0 when it is not a file of the folder on show."""
+        or 0 when it is not a file of the folder on show - or when the
+        listing on show is another Next's."""
+        if self._seat_off_show():
+            return 0
         want = str(path or "").replace("\\", "/").rstrip("/").lower()
         base = self._cwd_base().lower()
         for is_dir, size, name in self._next_entries:
@@ -2631,9 +3450,9 @@ class RemoteExplorerWidget(QWidget):
         return 0
 
     def _update_op_progress(self):
-        if self._op_background:
-            self._update_next_overlay_text()
-            return
+        # This seat's session tab follows its operation whether or not the
+        # panel is showing it.
+        self._refresh_tab_busy(self._bag_key())
         if self._op_dialog is None:
             return
         if self._op_file is not None:
@@ -2659,21 +3478,46 @@ class RemoteExplorerWidget(QWidget):
                 int(100 * self._op_completed / self._op_total))
 
     def _on_op_cancel_clicked(self):
-        # The dialog's single button: a real Cancel for most operations, or
-        # "Close this window and continue in the background" for rcpy.
-        if self._op_background_label:
-            self._op_background_now()
-        else:
+        # The panel's Cancel button (and Escape's Yes): the operation of the
+        # Next on show. An operation that cannot be cancelled (rcpy: a copy
+        # made ON the Next) has no button, and this does nothing for it.
+        self._out_of_seat(self._cancel_shown_op)
+
+    def _cancel_shown_op(self):
+        if self._op_active and self._op_cancellable:
             self._on_op_cancel()
+
+    def _drain_op_queue(self):
+        """Drop what the current seat's operation still has queued and
+        answer how many commands that was (they will never report)."""
+        if self._op_detached:
+            # Its work is on its seat's own queue: only that is dropped,
+            # never the shared queue - by now another Next's operation may
+            # be queued there.
+            if self._drain_to_raw is None:
+                return 0
+            try:
+                return int(self._drain_to_raw(self._bag_key()) or 0)
+            except Exception:                   # noqa: BLE001
+                logging.exception("Remote explorer: drain_to hook failed")
+                return 0
+        if self._seat_off_show():
+            # Not detached and not on show (a paste between Nexts whose
+            # destination lost the baton): nothing of it is on the shared
+            # queue, which belongs to the Next on show now.
+            return 0
+        return int((self._drain_raw() if self._drain_raw else 0) or 0)
 
     def _on_op_cancel(self):
         # Stop after the current file: drop everything still queued (the in-flight
         # transfer finishes on its own so nothing is left half-written), and don't
         # delete any further move sources.
+        # Acts on the CURRENT seat's operation: the one on show for the
+        # panel's button, the reporting seat's for a BREAK on that Next.
         if not self._op_active or self._op_cancelled:
             return
         self._op_cancelled = True
-        drained = self._drain_raw() if self._drain_raw else 0
+        drained = self._drain_op_queue()
         # ...and the transfer in flight is ended, not waited for (9.7.73).
         # After the drain, so nothing queued can start in its place.
         stopping = self._cancel_transfer_in_flight()
@@ -2698,8 +3542,11 @@ class RemoteExplorerWidget(QWidget):
             note = ui_tr_now(
                 "Cancelling — will stop once the current file has finished "
                 "transferring, to avoid file corruption…")
+        # Kept in the bag as well: the panel is rendered again from it when
+        # this Next comes back on show mid-cancel.
+        self._op_note = note
         if self._op_dialog is not None:
-            self._op_dialog.set_cancel_note(note)
+            self._op_dialog.set_cancelled(note)
         # If nothing was in flight, we're already finished.
         if self._op_completed >= self._op_total:
             self._end_operation()
@@ -2723,9 +3570,12 @@ class RemoteExplorerWidget(QWidget):
         # releases the UI; the worker's verdict follows later. Cancel is
         # bounded either way: ask, wait, and if nothing has moved, let go.
         self._op_cancel_mark = self._op_completed
-        QTimer.singleShot(RE_CANCEL_GRACE_MS, self._op_cancel_timeout)
+        # Bound to THIS seat's operation: by the time it fires another Next
+        # may be on show, with an operation of its own.
+        self._op_timer(RE_CANCEL_GRACE_MS, self._op_cancel_timeout,
+                       self._op_seq)
 
-    def _op_cancel_timeout(self):
+    def _op_cancel_timeout(self, seq=None):
         """The cancel grace period expired: stop WAITING (9.7.12).
 
         What this measures is deliberately modest, and the wording has to
@@ -2746,11 +3596,16 @@ class RemoteExplorerWidget(QWidget):
         So: no claim about WHY, and no claim that the file was lost."""
         if not self._op_active or not self._op_cancelled:
             return
+        if seq is not None and seq != self._op_seq:
+            # Armed for an EARLIER operation of this seat, which ended in
+            # time: the one running now has its own timer.
+            return
         if self._op_completed > getattr(self, "_op_cancel_mark", 0):
             # Something finished since the cancel: the batch is still landing
             # files, so leave it alone and look again later.
             self._op_cancel_mark = self._op_completed
-            QTimer.singleShot(RE_CANCEL_GRACE_MS, self._op_cancel_timeout)
+            self._op_timer(RE_CANCEL_GRACE_MS, self._op_cancel_timeout,
+                           self._op_seq)
             return
         self._log(ui_tr_now(
             "Cancelled: stopped waiting for the transfer in flight after "
@@ -2759,112 +3614,83 @@ class RemoteExplorerWidget(QWidget):
             "check.").format(seconds=int(RE_CANCEL_GRACE_MS / 1000)))
         self._end_operation()
 
-    # ---- background mode: dialog closed, only the Next pane blocked ----
-    def _op_background_now(self):
-        """Close the progress dialog and let the operation finish in the
-        background: the local pane becomes usable again, the Next pane is
-        covered by a "copy in progress" overlay until the op ends (a Next-side
-        rcpy cannot actually be interrupted, so this is the honest offer)."""
-        if not self._op_active or self._op_background:
-            return
-        self._op_background = True
-        if self._op_dialog is not None:
-            self._op_dialog.close()
-            self._op_dialog = None
-        self.setEnabled(True)
-        self._update_next_overlay_text()
-        self._log("Remote copy continues in the background; the Next pane "
-                  "unlocks when it completes.")
-
-    def _update_next_overlay_text(self):
-        pct = self._op_hb_percent()
-        text = "Remote copy in progress…"
-        if pct is not None:
-            text += f"  {pct}%"
-        text += "\nplease wait"
-        if self._op_last_name:
-            text += "\n\n" + self._op_last_name
-        self._set_next_overlay(text)
-
-    def _set_next_overlay(self, text):
-        """Cover (text) or free (None) the whole Next pane. The overlay both
-        says what is going on and swallows interaction; the pane's widgets are
-        disabled underneath it for good measure."""
-        if text is None:
-            if self._next_overlay is not None:
-                self._next_overlay.deleteLater()
-                self._next_overlay = None
-                self.next_container.setEnabled(True)
-            return
-        self.next_container.setEnabled(False)
-        if self._next_overlay is None:
-            lbl = QLabel(self.next_container)
-            lbl.setAlignment(Qt.AlignCenter)
-            lbl.setWordWrap(True)
-            lbl.setStyleSheet(
-                "QLabel { background-color: rgba(15, 15, 15, 175);"
-                " color: #ffd54a; font-weight: bold; font-size: 13pt;"
-                " border-radius: 8px; }")
-            lbl.setGeometry(self.next_container.rect())
-            lbl.show()
-            self._next_overlay = lbl
-        self._next_overlay.setText(text)
-
     def eventFilter(self, obj, event):
-        # Keep the background-copy and idle-details overlays covering the
-        # Next pane through resizes / splitter drags.
+        # Keep the idle-details overlay covering the Next pane through
+        # resizes / splitter drags.
         if (obj is getattr(self, "next_container", None)
                 and event.type() == QEvent.Type.Resize):
-            if self._next_overlay is not None:
-                self._next_overlay.setGeometry(self.next_container.rect())
             if self._idle_info_overlay is not None:
                 self._idle_info_overlay.setGeometry(self.next_container.rect())
         return super().eventFilter(obj, event)
 
     def _end_operation(self):
-        was_bg = self._op_background
-        self._op_background = False
-        self._op_background_label = None
+        """The CURRENT seat's operation is over (every command reported, a
+        cancel ran out, or its Next left). Runs in that seat's context: the
+        seat on show for most, a benched one for an operation that carried
+        on while another Next was shown."""
+        key = self._bag_key()
+        on_show = not self._seat_off_show()
+        title = self._op_title
+        cancelled = self._op_cancelled
+        interrupted = self._op_interrupted
+        quiet_ui = self._op_quiet_ui
+        detachable = self._op_detachable
         self._op_active = False
-        if self._op_dialog is not None:
-            self._op_dialog.close()
-            self._op_dialog = None
-        self._set_next_overlay(None)
-        self.setEnabled(True)
+        self._op_detached = False
+        self._op_detachable = False
+        self._op_interrupted = False
+        self._op_dialog = None           # disarm the panel for this seat
+        self._op_status = ""
+        self._op_note = None
+        self._view = None
+        # The block and the panel follow the Next on show: lifted when this
+        # was its operation, untouched when it was another Next's.
+        self._sync_op_ui()
+        machine = "" if on_show else self._seat_text(key)
         # Tell the user about any Next-side failures this operation hit (one toast
         # for the whole batch). A user cancel is expected, so don't cry failure.
         fails, self._op_failures = self._op_failures, []
-        if fails and not self._op_cancelled and not self._op_quiet_failures:
-            self._toast_failures(fails)
-        # A backgrounded operation has no dialog left to announce its end, so
-        # the outcome arrives as a toast (failures already toasted red above).
-        if was_bg and not self._op_cancelled:
-            if not self._connected:
-                self._on_toast("⚠  Remote copy interrupted",
-                               "The connection to the Next ended before the "
-                               "copy finished; its state is unknown.", "red")
+        if fails and not cancelled and not self._op_quiet_failures:
+            self._toast_failures(fails, machine)
+        # An operation that ends while ANOTHER Next is on show has no panel
+        # to announce it, so the outcome arrives as a toast naming its
+        # machine (failures already toasted red above).
+        if not on_show and not cancelled and not quiet_ui:
+            if interrupted:
+                self._on_toast(
+                    "⚠  Operation interrupted",
+                    ui_tr_now("{machine}: the connection ended before "
+                              "{operation} finished.").format(
+                                  machine=machine, operation=title),
+                    "red")
             elif not fails:
-                n = self._op_completed
-                self._on_toast("✅  Remote copy complete",
-                               ui_tr_now("Copied {n} item(s) on the Next.")
-                               .format(n=n), "green")
+                self._on_toast(
+                    "✅  Operation finished on another Next",
+                    ui_tr_now("{machine}: {operation} - finished.").format(
+                        machine=machine, operation=title),
+                    "green")
         # Report the batch outcome to an interested caller (see send_local_paths).
         # ok requires every queued command to have reported back with no failure
         # and no cancel; a mid-batch disconnect ends the op early with
         # _connected already False, so it can never masquerade as success.
+        # Nor can an operation whose Next left, or one that was not built to
+        # carry on unseen and ended while another Next was on show: its next
+        # stage would read that other Next's pane.
         cb, self._op_on_done = getattr(self, "_op_on_done", None), None
         if cb is not None:
-            ok = (self._connected and not self._op_cancelled and not fails
+            ok = (self._connected and not interrupted and not cancelled
+                  and not fails and (on_show or detachable)
                   and self._op_completed >= self._op_total)
             try:
                 cb(ok, fails)
             except Exception:
                 pass
-        # One listing now that the batch is done (suppressed during the op).
-        self.refresh()
-        # Transfers/deletes changed the drive's fill level: re-read it so the
-        # free-space figure in the path label stays honest.
-        self._query_free()
+        if on_show:
+            # One listing now that the batch is done (suppressed during the op).
+            self.refresh()
+            # Transfers/deletes changed the drive's fill level: re-read it so the
+            # free-space figure in the path label stays honest.
+            self._query_free()
 
     # ==================================================================
     #  failure reporting  (toast the user, with context)
@@ -2875,13 +3701,17 @@ class RemoteExplorerWidget(QWidget):
         if desc and desc not in self._op_failures and len(self._op_failures) < 100:
             self._op_failures.append(desc)
 
-    def _toast_failures(self, fails):
-        """Toast a summary of the failures collected during an operation."""
+    def _toast_failures(self, fails, machine=""):
+        """Toast a summary of the failures collected during an operation.
+        *machine* names the Next, for an operation that ended while another
+        one was on show."""
         shown = fails[:5]
         body = "\n".join(shown)
         if len(fails) > len(shown):
             body += "\n" + ui_tr_now("…and {n} more").format(
                 n=len(fails) - len(shown))
+        if machine:
+            body = f"{machine}\n{body}"
         title = ("A Next operation failed" if len(fails) == 1
                  else ui_tr_now("{n} Next operations failed").format(
                      n=len(fails)))
@@ -2968,10 +3798,6 @@ class RemoteExplorerWidget(QWidget):
         # is _set_connected(False) + on_connected) the same remote path can
         # name DIFFERENT content — even another machine's SD card.
         self._invalidate_drag_stage()
-        for w in (self.btn_to_next, self.btn_to_local, self.btn_new_folder,
-                  self.btn_rename, self.btn_delete, self.next_view,
-                  self.next_path_edit, self.btn_disconnect):
-            w.setEnabled(on)
         if not on:
             self.next_model.removeRows(0, self.next_model.rowCount())
             self.next_path_label.setText(self._idle_status_text())
@@ -2985,13 +3811,16 @@ class RemoteExplorerWidget(QWidget):
             self._resume_pending = None
             self._resume_try = None
             self._invalid_drives = set()
-            self.next_drive_add.setEnabled(False)
+            self._drive_combo_on = False
             self._drive_combo_guard = True
             try:
                 self.next_drive_combo.clear()
-                self.next_drive_combo.setEnabled(False)
             finally:
                 self._drive_combo_guard = False
+        # The pane's working widgets: enabled while connected - and not
+        # while an operation runs on the Next on show, which a baton move
+        # back to a busy Next reaches through here (_apply_next_enabled).
+        self._sync_op_ui()
         self._update_idle_info_overlay()
 
     # ---- worker signal slots (UI thread) ------------------------------
@@ -3003,6 +3832,78 @@ class RemoteExplorerWidget(QWidget):
             if _sid == self._peer_active:
                 return _addr
         return None
+
+    def _seat_slot_table(self):
+        """The worker's report names -> the slot each one is for. Built
+        once; the slots themselves stay public (the tests, and a host that
+        wires the per-report signals, call them directly)."""
+        table = getattr(self, "_seat_slots", None)
+        if table is None:
+            table = self._seat_slots = {
+                "listing": self.on_listing,
+                "ls_failed": self.on_ls_failed,
+                "got": self.on_got,
+                "put_done": self.on_put_done,
+                "op_done": self.on_op_done,
+                "os_protected": self.on_os_protected,
+                "invalid_drive": self.on_invalid_drive,
+                "next_aborted": self.on_next_aborted,
+                "xfer_progress": self.on_xfer_progress,
+                "drives": self.on_drives,
+                "free_space": self.on_free_space,
+                "ident": self.on_ident,
+                "seat_ident": self.on_seat_ident,
+                "fsize": self.on_fsize,
+                "op_progress": self.on_op_progress,
+                "marked": self.on_marked,
+                "error": self.on_error,
+            }
+        return table
+
+    def on_seat_event(self, sid, name, args):
+        """ONE report of the worker, with the seat it comes from (the
+        worker's seat_event): *name* is the report's signal name, *args*
+        its arguments, *sid* the seat - None for one that names no seat.
+
+        This is where several Nexts at work are told apart. A report about
+        an OPERATION (a put landed, a step done, an error...) is handed to
+        its slot in the context of the seat it came from, so it counts
+        toward THAT seat's operation - whichever Next the pane shows. A
+        report about the VIEW (a listing, the drives, the free space, the
+        ident) is the pane's: it is taken from the Next on show and dropped
+        from any other, since a late answer from the Next the pane just
+        left must not be adopted by the pane now showing another one."""
+        slot = self._seat_slot_table().get(name)
+        if slot is None:
+            return None
+        args = tuple(args or ())
+        if sid is None or self._peer_active is None or name == "seat_ident":
+            # No particular seat (or no roster yet): the driven one's, as
+            # the plain signals always meant. seat_ident names its seat in
+            # its own arguments.
+            return self._out_of_seat(slot, *args)
+        if name in _SEAT_VIEW_EVENTS:
+            if sid != self._peer_active:
+                return None
+            return self._out_of_seat(slot, *args)
+        key = sid
+        for other, bag in self._seat_bags.items():
+            job = bag._xnext
+            if (other != sid and job is not None
+                    and job.get("src_sid") == sid):
+                # A paste between Nexts runs as an operation of the Next
+                # pasted INTO, with its gets on this seat: what this seat
+                # reports meanwhile is that paste's.
+                key = other
+                break
+        fresh = key not in self._seat_bags
+        try:
+            return self._in_seat(key, slot, *args)
+        finally:
+            if fresh and not self._seat_on_line(key):
+                # A last word from a seat that already left: no bag is
+                # kept for it.
+                self._seat_bags.pop(key, None)
 
     def on_connected(self):
         self._set_connected(True)
@@ -3083,6 +3984,11 @@ class RemoteExplorerWidget(QWidget):
         self.refresh()
 
     def on_disconnected(self):
+        # A roster event is the pane's business, whatever report was being
+        # dispatched when it arrived (a modal raised from one runs this).
+        self._out_of_seat(self._on_disconnected)
+
+    def _on_disconnected(self):
         self._conn_epoch += 1      # 9.7.47: see _disconnect_session
         self._set_connected(False)
         self._next_ident = ("", "")
@@ -3092,6 +3998,24 @@ class RemoteExplorerWidget(QWidget):
         self._update_prompted.clear()      # a new connection may be offered again
         self._update_prompt_wait.clear()
         self._ident_asked.clear()          # a fresh worker deals fresh sids
+        # EVERY seat's work ended with the server, not only the one on
+        # show's: an operation may be running on a Next that is not shown.
+        for key in sorted(self._seat_bags,
+                          key=lambda k: (k != self._peer_active, str(k))):
+            if key in self._seat_bags:
+                self._in_seat(key, self._seat_disconnected)
+        self._seat_bags.clear()
+        self._panel_bag = None
+        # The roster died with the worker: forget it, so a fresh worker's
+        # sids can never collide with stale ones (the auto-relisten spins
+        # a new worker whose sequence restarts at 1).
+        self._peer_map = []
+        self._peer_active = None
+        self._gone_labels = {}
+        self._sync_op_ui()
+
+    def _seat_disconnected(self):
+        """on_disconnected's half for ONE seat (run in its context)."""
         # A pending paste precheck can never complete now.
         self._precheck = None
         # Abandon any in-flight moves: their transfers can't complete, so their
@@ -3103,14 +4027,97 @@ class RemoteExplorerWidget(QWidget):
         # window doesn't stay blocked.
         if self._op_active:
             self._log("Connection ended; stopped the running operation.")
+            self._op_interrupted = True
             self._end_operation()
-        # The roster died with the worker: forget it, so a fresh worker's
-        # sids can never collide with stale ones (the auto-relisten spins
-        # a new worker whose sequence restarts at 1).
-        self._peer_map = []
-        self._peer_active = None
+
+    def _seat_left(self, was_shown=False):
+        """on_peers' half for a seat that is no longer on the roster (run
+        in its context): nothing of it can complete now. *was_shown*: it
+        was the Next on show until this roster, so what the shared queue
+        still holds is its."""
+        if self._precheck is not None:
+            self._precheck = None
+            self._log("A Next left mid-check; the paste was not started.")
+        if self._cut_jobs:
+            self._log("Connection ended; unfinished moves kept their "
+                      "sources.")
+            self._cut_jobs.clear()
+        if not self._op_active:
+            return
+        if was_shown and not self._op_detached and self._drain_raw:
+            # The rest of its batch is still on the SHARED queue: dropped,
+            # so it can never be served to another Next's card. (Only for
+            # the seat that was on show: any other seat has nothing there,
+            # and the queue holds the work of the one that is.)
+            try:
+                self._drain_raw()
+            except Exception:                   # noqa: BLE001
+                logging.exception("Remote explorer: drain hook failed")
+        self._log(f"{self._seat_text(self._bag_key())} left; stopped its "
+                  f"running operation.")
+        self._op_interrupted = True
+        self._end_operation()
+
+    def _seat_benched(self, prev):
+        """on_peers' half for the seat the baton just LEFT while it is still
+        on the roster (run in its context)."""
+        if self._precheck is not None:
+            # 9.7.47: finished on the Next now on show, the check would
+            # start the copy on ITS card.
+            self._precheck = None
+            self._log("A Next left mid-check; the paste was not started.")
+        if self._op_active and not self._op_detached:
+            # The baton was moved by somebody else (the MCP server's
+            # next_select; _request_machine detaches before it asks): the
+            # operation's queued work must follow its own Next.
+            moved = self._detach(prev, None)
+            if moved is not None:
+                self._op_detached = True
+                self._log(f"{self._op_title} carries on on "
+                          f"{self._seat_text(prev)} while another Next is "
+                          f"shown.")
+            elif self._xnext is None:
+                # It cannot: what it still has queued would be run by the
+                # Next now on show, on that Next's card. Dropped, and the
+                # operation ends here (a paste between Nexts has nothing on
+                # the shared queue - it waits for its source seat's answer).
+                if self._drain_raw:
+                    try:
+                        self._drain_raw()
+                    except Exception:           # noqa: BLE001
+                        logging.exception(
+                            "Remote explorer: drain hook failed")
+                self._log(f"Another Next is shown now and {self._op_title} "
+                          f"could not carry on without the pane; it was "
+                          f"stopped.")
+                self._op_interrupted = True
+                self._end_operation()
+        if self._cut_jobs and not (self._op_active and self._op_detached):
+            # 9.7.47: a move's mark answered by another Next would delete
+            # THAT Next's file. Kept only for an operation that carries on
+            # on its own seat, whose marks come back under its own sid.
+            self._log("Connection ended; unfinished moves kept their "
+                      "sources.")
+            self._cut_jobs.clear()
+
+    def _detach(self, sid, to_sid):
+        """The host's detach hook: seat *sid*'s queued work onto its own
+        queue and, with *to_sid*, the baton to that seat. The number of
+        commands moved, or None when it could not (or no hook is wired);
+        never raises."""
+        if self._detach_raw is None or sid is None:
+            return None
+        try:
+            moved = self._detach_raw(sid, to_sid)
+        except Exception:                       # noqa: BLE001
+            logging.exception("Remote explorer: detach hook failed")
+            return None
+        return None if moved is None else int(moved or 0)
 
     def on_peers(self, payload):
+        self._out_of_seat(self._on_peers, payload)
+
+    def _on_peers(self, payload):
         """The worker's connected-Nexts roster (multi-Next, option B):
         ``(active_sid, [(sid, address), ...])``. Rebuilds the machine combo
         (hidden below two Nexts) and, when the ACTIVE session changed — a
@@ -3144,8 +4151,23 @@ class RemoteExplorerWidget(QWidget):
         # the OLD active sid against the roster we held until now) and
         # before the baton-move reconnect below (whose on_connected looks
         # up the NEW active machine's folder).
+        # How the seats on the roster we held were named: a seat that just
+        # left can still be named in the toast about its operation.
+        self._gone_labels = {sid: self._machine_label(sid, addr)
+                             for sid, addr in self._peer_map}
         self._peer_map = [(sid, addr) for sid, addr in plist]
         self._peer_active = active
+        # A widget driven with no roster keeps its state under the key None
+        # (the tests do exactly that; the app's worker sends the roster
+        # before anything else). The first roster names the seat it was.
+        if active is not None and None in self._seat_bags:
+            none_bag = self._seat_bags.pop(None)
+            held = self._seat_bags.get(active)
+            if held is None or not (held._op_active or held._precheck
+                                    or held._cut_jobs):
+                self._seat_bags[active] = none_bag
+                if none_bag._op_active:
+                    none_bag._op_sid = active
         # A session that left the roster takes its remembered ident with
         # it: within one worker the sid sequence never repeats, but a
         # stale entry would still offer a dot update for a machine that
@@ -3171,27 +4193,118 @@ class RemoteExplorerWidget(QWidget):
         finally:
             self._peer_guard = False
         self._rebuild_session_strip()
+        on_line = {sid for sid, _addr in self._peer_map}
         # 9.7.61: a paste fetching from ANOTHER seated Next cares about the
         # roster itself, not only the baton - its source may be the seat
-        # that just left, with a get still parked on its queue.
-        self._xnext_roster_changed()
-        if active is not None and prev is not None and active != prev:
-            # The baton moved: this pane now drives a DIFFERENT machine.
-            # 9.7.47: a paste check or a move still in flight belonged to
-            # the machine that left - _request_machine refuses a user pick
-            # while either is live, so a move WITH one is always a
-            # departure (a reaped or dropped seat). Its answers would now
-            # come from the new holder's card: a check finished there would
-            # start the rcpy on it, a move's mark would delete ITS file.
-            if self._precheck is not None:
-                self._precheck = None
-                self._log("A Next left mid-check; the paste was not started.")
-            if self._cut_jobs:
-                self._log("Connection ended; unfinished moves kept their "
-                          "sources.")
-                self._cut_jobs.clear()
+        # that just left, with a get still parked on its queue. Every seat
+        # with such a paste is asked, in its own context.
+        for key, bag in list(self._seat_bags.items()):
+            if bag._xnext is not None and self._seat_bags.get(key) is bag:
+                self._in_seat(key, self._xnext_roster_changed)
+        # (a) The seats that LEFT the roster: nothing of theirs can complete
+        # now - the paste check, the unfinished moves, the operation.
+        for key in [k for k in self._seat_bags
+                    if k is not None and k not in on_line]:
+            bag = self._seat_bags.get(key)
+            if bag is None:
+                continue
+            if not on_line and key == prev and None not in self._seat_bags:
+                # The roster is EMPTY and no `disconnected` came with it:
+                # the worker is still listening for this Next to dial back
+                # in - Sessions Off holds the command its link died under
+                # (9.7.20) and re-runs it on the seat that returns, which
+                # is given a NEW sid. Nothing of the operation is over, so
+                # it is neither ended nor drained (the drain would drop the
+                # held retry): it waits under the roster-less key, where
+                # the give-up report (it names no seat) finds it, and the
+                # roster of the returning seat names it again, as for a
+                # widget driven with no roster at all. When nobody comes
+                # back, `disconnected` follows and ends it.
+                del self._seat_bags[key]
+                self._seat_bags[None] = bag
+                if bag._op_active:
+                    bag._op_sid = None
+                continue
+            job = bag._xnext
+            if (bag._op_active and job is not None
+                    and job.get("inflight") is not None
+                    and job.get("src_sid") in on_line):
+                # A paste between Nexts whose DESTINATION left while a get
+                # is out on the source seat (_xnext_roster_changed above
+                # stopped everything else of it): that get still reports,
+                # and ends the operation. It waits under the SOURCE seat,
+                # where the report will arrive - ended here, its stage
+                # folder would be removed under a download still writing
+                # into it.
+                src = job["src_sid"]
+                held = self._seat_bags.get(src)
+                if held is None or not (held._op_active or held._precheck
+                                        or held._cut_jobs):
+                    del self._seat_bags[key]
+                    bag._op_sid = src
+                    self._seat_bags[src] = bag
+                    continue
+            self._in_seat(key, self._seat_left, key == prev)
+            self._seat_bags.pop(key, None)
+        moved = active is not None and prev is not None and active != prev
+        # (b) The baton left a seat that is STILL on the roster: its paste
+        # check is dropped, and an operation still running there carries on
+        # on its own queue (_request_machine arranged that for a switch the
+        # user asked for; anybody else's is caught up with here).
+        if moved and prev in on_line and prev in self._seat_bags:
+            self._in_seat(prev, self._seat_benched, prev)
+            left = self._seat_bags.get(prev)
+            if left is not None and left._op_active and self._connected:
+                # Its operation carries on: keep what the pane shows of it,
+                # for when the pane comes back before it ends.
+                left._view = self._busy_view_snapshot()
+        if moved:
+            # (c) The baton moved: this pane now shows a DIFFERENT machine.
             self._set_connected(False)     # drop the old card's listing
             self.on_connected()            # drives + listing of the new one
+            back = self._driven_bag()
+            if (back is not None and back._op_active
+                    and not back._op_quiet_ui):
+                self._show_busy_view(back)
+        self._sync_op_ui()
+
+    def _busy_view_snapshot(self):
+        """What the pane shows of the Next on show, to put back later
+        (_show_busy_view)."""
+        return {"cwd": self._cwd,
+                "entries": list(self._next_entries),
+                "drives": list(self._drives or []),
+                "default_drive": self._default_drive,
+                "free": dict(self._free_space),
+                "ident": self._next_ident}
+
+    def _show_busy_view(self, bag):
+        """The pane is back on a Next whose operation is still running.
+        Nothing can be listed now - refresh() is held until the operation
+        ends, and the Next serves its own batch before anything asked of
+        the pane - so the pane shows this Next as it was left: its folder,
+        its listing, its drives. Without this it stayed empty under the
+        "waiting for .sync5" line of a Next that is not there (reported in
+        review), and a folder on another drive than C: was forgotten. The
+        version and drives asked by on_connected still arrive, after the
+        batch; the listing is read again when the operation ends."""
+        view, bag._view = bag._view, None
+        self._resume_pending = None
+        self._resume_try = None
+        self._parked_dir = None
+        if view:
+            self._cwd = view["cwd"]
+            self._drives = list(view["drives"])
+            self._default_drive = view["default_drive"]
+            self._free_space = dict(view["free"])
+            self._next_ident = view["ident"]
+            self._next_entries = list(view["entries"])
+            self._rebuild_drive_combo()
+            self._sync_drive_combo()
+            self._rebuild_next_rows()
+        else:
+            self._next_entries = []
+        self._update_next_path_label()
 
     def _ask_benched_idents(self):
         """Ask every seated Next that is NOT driven, once, who it is
@@ -3246,6 +4359,24 @@ class RemoteExplorerWidget(QWidget):
                 machine=self._machine_text_for(sid) or "?")
         self._log(msg)
         self._on_toast("Update already running", msg, "yellow")
+        return True
+
+    def _refuse_if_seat_busy(self, sid):
+        """True (and says so) when an operation is running on seat *sid*.
+        Every door into the update macro asks, before any dialog: an
+        update's swap ends that Next's session, and the transfer running
+        on it would die with it."""
+        if not self._seat_op_running(sid):
+            return False
+        self._log("Busy - another operation is still running; "
+                  "try again when it finishes.")
+        # On screen too: these doors are reached from a toast, a tab's menu
+        # and the itch.io tab, none of which shows the NextSync console.
+        self._on_toast(
+            "Remote Explorer is busy",
+            ui_tr_now("Another transfer is still running — wait for it to "
+                      "finish, then try again."),
+            "yellow")
         return True
 
     def refresh_emulator_strip(self):
@@ -3420,6 +4551,9 @@ class RemoteExplorerWidget(QWidget):
             tab.setParent(None)
             tab.deleteLater()
         self._session_tabs = []
+        # sid -> tab, beside the list: an operation's progress refreshes
+        # its own seat's tab (_refresh_tab_busy).
+        self._session_tab_by_sid = {}
         show = len(self._peer_map) >= 2
         self.next_session_strip.setVisible(show)
         if not show:
@@ -3446,6 +4580,9 @@ class RemoteExplorerWidget(QWidget):
             tab.setToolTip(self._machine_label(sid, addr))
             self._session_strip_box.insertWidget(i, tab)
             self._session_tabs.append(tab)
+            self._session_tab_by_sid[sid] = tab
+        # The tabs are new: which Next is busy is put back from the bags.
+        self._refresh_tab_busy()
 
     def _machine_label(self, sid, addr):
         """One combo entry: "addr #sid", plus " - Name" when the host
@@ -3457,7 +4594,7 @@ class RemoteExplorerWidget(QWidget):
 
     def _disconnect_peer(self):
         """The Disconnect button: the DRIVEN Next (see _disconnect_session)."""
-        if not self._connected:
+        if not self._connected or self._nav_refused():
             return
         self._disconnect_session(None)
 
@@ -3533,7 +4670,25 @@ class RemoteExplorerWidget(QWidget):
 
     def _cancel_transfer_in_flight(self):
         """Ask the host to end the put or get in flight (9.7.73). False when
-        no hook is wired or the server is not running; never raises."""
+        no hook is wired or the server is not running; never raises.
+
+        The CURRENT seat's transfer, through cancel_transfer_for(sid) when
+        the host wired it and the seat has a sid: with several Nexts at
+        work, cancelling one's transfer must not end another's. Otherwise
+        the hook that names no seat, as before."""
+        key = self._bag_key()
+        job = self._xnext
+        if job is not None and job.get("inflight") is not None:
+            # A paste between Nexts: the transfer in flight is the get on
+            # its SOURCE seat.
+            key = job.get("src_sid")
+        if self._cancel_transfer_for_raw is not None and key is not None:
+            try:
+                return bool(self._cancel_transfer_for_raw(key))
+            except Exception:                   # noqa: BLE001
+                logging.exception(
+                    "Remote explorer: cancel_transfer_for hook failed")
+                return False
         if self._cancel_transfer_raw is None:
             return False
         try:
@@ -3768,6 +4923,9 @@ class RemoteExplorerWidget(QWidget):
             # downgrade warning. No hook wired -> the newest install, which
             # is what this action always sent.
             pkg = ""
+            if (self._refuse_if_updating(sid)
+                    or self._refuse_if_seat_busy(sid)):
+                return             # said so before the build is asked for
             if self._zxnr_choose_package is not None:
                 pkg, _ver = (self._zxnr_choose_package(zxnr_flavor, zxnr_old)
                              or ("", ""))
@@ -3778,7 +4936,10 @@ class RemoteExplorerWidget(QWidget):
         elif act_qlnr is not None and chosen == act_qlnr:
             self._update_qlnr_on_session(sid, qlnr_old)
         elif chosen == act_disc:
-            self._disconnect_session(sid)
+            # Not while that Next works, like the Disconnect button: its
+            # quit would wait behind the batch. Cancel first.
+            if not self._refuse_if_seat_busy(sid):
+                self._disconnect_session(sid)
 
     def _update_dot_on_session(self, sid, old_version):
         """Kick off the resolve of the current dotN build for ONE session's
@@ -3799,7 +4960,7 @@ class RemoteExplorerWidget(QWidget):
         """
         if self._sync5_update_source is None:
             return
-        if self._refuse_if_updating(sid):
+        if self._refuse_if_updating(sid) or self._refuse_if_seat_busy(sid):
             return
         if self._sync5_resolving:
             self._log(ui_tr_now(
@@ -3884,6 +5045,8 @@ class RemoteExplorerWidget(QWidget):
                     QMessageBox.Yes | QMessageBox.No,
                     QMessageBox.No) != QMessageBox.Yes:
                 return
+        if self._refuse_if_seat_busy(sid):
+            return                 # it started working while we asked
         cmd = ("update_dot", path, target, version)
         if self._enqueue_to_raw is None:
             if sid == self._peer_active:
@@ -3981,7 +5144,7 @@ class RemoteExplorerWidget(QWidget):
         downgrade as an upgrade until the next ident cleared it."""
         if self._zxnr_update_source is None and package is None:
             return False
-        if self._refuse_if_updating(sid):
+        if self._refuse_if_updating(sid) or self._refuse_if_seat_busy(sid):
             return False
         if package:
             path, version, reason = zxnextremote_package_binary(package,
@@ -4179,6 +5342,8 @@ class RemoteExplorerWidget(QWidget):
         # manifest; since 9.7.7 a ZXNR update always has a companion: the
         # httpbridge and n2n builds are due from 0.8.0, so at least one of
         # them is always a sibling).
+        if self._refuse_if_seat_busy(sid):
+            return False           # it started working while we asked
         cmd = ("update_dot", path, rdir, version, base,
                "ZXNextRemote", True, extras)
         if self._enqueue_to_raw is None:
@@ -4226,7 +5391,7 @@ class RemoteExplorerWidget(QWidget):
         default would send qlnextremote_exe to a QL Next Transfer machine."""
         if self._qlnr_update_source is None:
             return False
-        if self._refuse_if_updating(sid):
+        if self._refuse_if_updating(sid) or self._refuse_if_seat_busy(sid):
             return False
         _sid_ident = self._peer_idents.get(sid)
         flavor = (str(_sid_ident[0] or "").strip().lower()
@@ -4425,6 +5590,8 @@ class RemoteExplorerWidget(QWidget):
                     files=n_files, folders=n_dirs, dir=rdir,
                     items=", ".join(s[-1] for s in extras
                                     if s[0] != "sibling")))
+        if self._refuse_if_seat_busy(sid):
+            return False           # it started working while we asked
         cmd = ("update_dot", path, rdir, version, base,
                "QLNextRemote", True, extras)
         if self._enqueue_to_raw is None:
@@ -4504,19 +5671,50 @@ class RemoteExplorerWidget(QWidget):
         different rules about when a switch is allowed."""
         if sid is None or sid == self._peer_active:
             return
-        if self._op_active or self._precheck is not None:
-            self._log("Finish the running operation before switching Next.")
-            self._peer_guard = True
-            try:
-                for i in range(self.next_machine_combo.count()):
-                    if (self.next_machine_combo.itemData(i)
-                            == self._peer_active):
-                        self.next_machine_combo.setCurrentIndex(i)
-                        break
-            finally:
-                self._peer_guard = False
+        self._out_of_seat(self._request_machine_now, sid)
+
+    def _request_machine_now(self, sid):
+        if not (self._op_active or self._precheck is not None):
+            self._enqueue_raw(("select_next", sid))
             return
-        self._enqueue_raw(("select_next", sid))
+        # An operation is running on the Next on show. A plain transfer,
+        # move, delete, rename or copy carries on without the pane: the host
+        # moves what is queued for it onto that seat's OWN queue and hands
+        # the baton over in one step (so nothing queued here can be served
+        # to the other Next in between), and the roster that follows shows
+        # the other Next. Anything else - the paste check, a chain that
+        # reads the pane at a later stage, a paste between Nexts, a drag's
+        # staging - has to finish first, as before.
+        if (self._precheck is None and self._op_active
+                and self._op_detachable and not self._op_quiet_ui
+                and self._xnext is None):
+            # Marked BEFORE the hook is called, on the bag itself: the
+            # worker's hook emits the new roster from THIS thread, so
+            # on_peers runs to its end inside the call - by the time it
+            # returns the pane shows the other Next, and "the current
+            # seat" is no longer the one that was detached (reported in
+            # review: the flag landed on the other Next's bag, and
+            # _seat_benched asked for a second detach).
+            bag = self._cur_bag()
+            shown, title = self._peer_active, self._op_title
+            name = self._seat_text(shown)
+            bag._op_detached = True
+            moved = self._detach(shown, sid)
+            if moved is not None:
+                self._log(f"{title} carries on on {name} while another "
+                          f"Next is shown.")
+                return
+            bag._op_detached = False
+        self._log("Finish the running operation before switching Next.")
+        self._peer_guard = True
+        try:
+            for i in range(self.next_machine_combo.count()):
+                if (self.next_machine_combo.itemData(i)
+                        == self._peer_active):
+                    self.next_machine_combo.setCurrentIndex(i)
+                    break
+        finally:
+            self._peer_guard = False
 
     def on_ident(self, rtype, number):
         """The 'Y' version reply: remember it and refresh the top bar, which
@@ -4570,14 +5768,21 @@ class RemoteExplorerWidget(QWidget):
         except Exception:                       # noqa: BLE001
             return
         driven = sid is None or sid == self._peer_active
-        if QApplication.activeModalWidget() is not None:
-            # A dialog holds the UI (a transfer's progress box, a colour
-            # picker, an earlier accept's target prompt): a toast under
-            # it cannot be clicked and would expire unseen. Deferred, not
+        if (QApplication.activeModalWidget() is not None
+                or self._seat_op_running(self._peer_active if driven
+                                         else sid)):
+            # A dialog holds the UI (a colour picker, an earlier accept's
+            # target prompt): a toast under it cannot be clicked and would
+            # expire unseen. Or an operation is running on the Next the
+            # offer is for: an update's swap ends its session, and the
+            # transfer with it (the modal progress box used to cover this
+            # case by being a dialog). Deferred, not
             # dropped - on a single Next no further ident would ever come
             # to offer it again (review). One retry chain at a time; each
-            # retry re-reads every gate.
-            self._update_prompt_wait.add(None if driven else sid)
+            # retry re-reads every gate. The offer owed names its SEAT, the
+            # driven one's too: by the retry another Next may be on show,
+            # and "the driven one" would then be the wrong machine.
+            self._update_prompt_wait.add(self._peer_active if driven else sid)
             if not self._update_prompt_retry:
                 self._update_prompt_retry = True
                 QTimer.singleShot(1000, self._retry_prompt_update)
@@ -4717,8 +5922,10 @@ class RemoteExplorerWidget(QWidget):
     def _query_free(self, drive=""):
         """Ask the Next for a drive's free space ('Z', dot v5.2+). Read-only
         and tiny, so it rides _enqueue_raw: it must never count toward a
-        running operation's progress (its reply emits no op_done)."""
-        if self._connected:
+        running operation's progress (its reply emits no op_done). The
+        figure is the pane's: nothing is asked on behalf of a Next that is
+        not the one on show."""
+        if self._connected and not self._seat_off_show():
             self._enqueue_raw(("free", drive or self._cwd_drive()))
 
     def on_free_space(self, drive, nbytes):
@@ -4982,14 +6189,17 @@ class RemoteExplorerWidget(QWidget):
             self.next_drive_combo.clear()
             if known:
                 self.next_drive_combo.addItems(known)
-                self.next_drive_combo.setEnabled(len(known) > 1)
+                self._drive_combo_on = len(known) > 1
             else:
                 # Old dot: show the one drive we're implicitly on.
                 self.next_drive_combo.addItem(self._cwd_drive())
-                self.next_drive_combo.setEnabled(False)
+                self._drive_combo_on = False
         finally:
             self._drive_combo_guard = False
-        self.next_drive_add.setEnabled(self._connected and bool(self._drives))
+        # The combo is enabled with more than one drive to pick from and
+        # '+ Drive' once the Next reported its drives - and neither while an
+        # operation runs on the Next on show: on_drives can land during one.
+        self._apply_next_enabled()
         self._sync_drive_combo()
 
     def _add_drive_clicked(self):
@@ -4998,6 +6208,8 @@ class RemoteExplorerWidget(QWidget):
         The Next cannot discover these itself — and it must never guess:
         merely opening a path on an unmounted drive crashes the dot, which is
         why adding one is an explicit, warned, user decision."""
+        if self._nav_refused():
+            return
         letter, ok = QInputDialog.getText(
             self, ui_tr_now("Add Next drive"),
             ui_tr_now("Drive letter of the additional SD reader/partition (D..P):"))
@@ -5073,7 +6285,8 @@ class RemoteExplorerWidget(QWidget):
         later command (ls/get/put/mkdir/rm/rmdir/rename/rmtree, drag-drops
         included) builds its paths from the cwd, so the drive prefix rides
         along automatically."""
-        if self._drive_combo_guard or not self._connected:
+        if (self._drive_combo_guard or not self._connected
+                or self._nav_refused()):
             return
         drive = (text or "").strip().upper()[:1]
         if not drive or drive == _re_drive_of(self._cwd):
@@ -5375,7 +6588,7 @@ class RemoteExplorerWidget(QWidget):
         if self._op_active and not self._op_cancelled:
             self._op_cancelled = True
             self._op_quiet_failures = False
-            drained = self._drain_raw() if self._drain_raw else 0
+            drained = self._drain_op_queue()
             # + the gets a paste from another Next had not sent yet (9.7.61):
             # they sit in no queue, so the drain cannot count them.
             self._op_completed += (int(drained or 0)
@@ -5418,6 +6631,13 @@ class RemoteExplorerWidget(QWidget):
                       "Mount it on the Next, then reconnect.").format(
                           letter=letter),
             "yellow")
+        # A Next that is NOT the one on show said so (its operation carries
+        # on while another Next is shown): the pane, its folder and its
+        # drive memory are the other Next's - left alone. Tolerant of a
+        # bare stand-in object (the tests drive this method on one).
+        _off_show = getattr(self, "_seat_off_show", None)
+        if _off_show is not None and _off_show():
+            return
         # 9.7.69: a pane sitting on that drive always goes back to C:/ and
         # its root. The letter is remembered for this connection so the
         # listing failure that follows the same refusal does not send the
@@ -5471,7 +6691,8 @@ class RemoteExplorerWidget(QWidget):
         if not job.get("ok", False):
             self._log(f"Move: transfer failed, kept {job['src_path']}")
         elif job["src_kind"] == "local":
-            self._delete_local_after_move(job["src_path"])
+            self._delete_local_after_move(job["src_path"],
+                                          job.get("manifest"))
         else:
             self._delete_remote_after_move(job)
         self._op_step_done()
@@ -5558,10 +6779,38 @@ class RemoteExplorerWidget(QWidget):
         self.local_view.viewport().update()
 
     def refresh(self):
-        # Suppressed while an operation runs (a single listing happens when it
-        # ends), so mid-batch completions don't flood the queue with listings.
-        if self._connected and not self._op_active:
-            self._enqueue(("ls", self._cwd))
+        # The listing is the pane's: nothing is asked on behalf of a Next
+        # that is not the one on show (a report of its operation, which
+        # carries on while another Next is shown, lands here too).
+        if self._seat_off_show():
+            return
+        # Suppressed while an operation runs on the Next on show (a single
+        # listing happens when it ends), so mid-batch completions don't
+        # flood the queue with listings. An operation on ANOTHER Next
+        # suppresses nothing: the Next on show lists normally.
+        if self._connected and not self._block_refresh():
+            self._enqueue_raw(("ls", self._cwd))
+
+    def _block_refresh(self):
+        bag = self._driven_bag()
+        return bag is not None and bag._op_active
+
+    def _next_refresh_clicked(self):
+        """The Next pane's Refresh button."""
+        if not self._nav_refused():
+            self.refresh()
+
+    def _next_up_clicked(self):
+        """The Next pane's Up button."""
+        if not self._nav_refused():
+            self._next_up()
+
+    def _nav_refused(self):
+        """True while an operation runs on the Next on show: the pane's
+        navigation is blocked with its widgets (_apply_next_enabled), and
+        the entry points that have no guard of their own ask here as well -
+        what a running operation queues is built from the folder shown."""
+        return self._block_wanted()
 
     def _at_drive_root(self):
         """True when the cwd is a root ("/" or "X:/") — nowhere further up."""
@@ -5583,7 +6832,7 @@ class RemoteExplorerWidget(QWidget):
         refused with a pointer at '+ Drive' instead of being probed. A
         folder that turns out not to exist is handled like any dead
         listing (on_listing_failed backs off to the drive root)."""
-        if not self._connected:
+        if not self._connected or self._nav_refused():
             return
         raw = (self.next_path_edit.text() or "").strip().strip('"')
         self.next_path_edit.setModified(False)
@@ -5607,7 +6856,7 @@ class RemoteExplorerWidget(QWidget):
 
     def _next_double_clicked(self, index):
         item = self.next_model.itemFromIndex(index.siblingAtColumn(0))
-        if item is None:
+        if item is None or self._nav_refused():
             return
         if item.data(RE_PATH_ROLE) == "..":
             self._next_up()
@@ -5723,7 +6972,7 @@ class RemoteExplorerWidget(QWidget):
             target = _posix_join(self._cwd, name.strip())
             self._run_op("Creating folder on the Next…",
                          lambda: self._enqueue(("mkdir", target)),
-                         toast_mkdir_fail=True)
+                         toast_mkdir_fail=True, detachable=True)
 
     def _rename_selected(self):
         if not self._connected or self._busy_refused():
@@ -5745,7 +6994,8 @@ class RemoteExplorerWidget(QWidget):
         parent = _re_norm_dir(posixpath.dirname(path.rstrip("/")) or "/")
         target = _posix_join(parent, new_name)
         self._run_op("Renaming on the Next…",
-                     lambda: self._enqueue(("rename", path, target)))
+                     lambda: self._enqueue(("rename", path, target)),
+                     detachable=True)
 
     def _get_size_selected(self):
         """rfsize: measure the selected file or whole folder ON the Next
@@ -5781,7 +7031,10 @@ class RemoteExplorerWidget(QWidget):
         if data is None:
             return
         n = int(data.get("bytes", 0))
-        QMessageBox.information(
+        # Out of the seat context: the dialog's event loop runs other
+        # handlers, which must not inherit this report's seat.
+        self._out_of_seat(
+            QMessageBox.information,
             self, ui_tr_now("Size on the Next"),
             f"{path}\n\n"
             + ui_tr_now("Files:  {files}\nFolders:  {folders}\n"
@@ -5808,7 +7061,7 @@ class RemoteExplorerWidget(QWidget):
         def go():
             for path, is_dir in entries:
                 self._enqueue(("rmtree" if is_dir else "rm", path))
-        self._run_op("Deleting on the Next…", go)
+        self._run_op("Deleting on the Next…", go, detachable=True)
 
     def _next_key_press(self, event):
         # Ctrl+C / Ctrl+X copy or cut the Next selection; Ctrl+V pastes local
@@ -5915,10 +7168,11 @@ class RemoteExplorerWidget(QWidget):
             if mode == "cut":
                 self._run_op("Moving to the Next…",
                              lambda: self._move_local_paths_to_next(paths),
-                             determinate=False)
+                             determinate=False, detachable=True)
             else:
                 self._run_op("Uploading to the Next…",
-                             lambda: self._put_paths(paths))
+                             lambda: self._put_paths(paths),
+                             detachable=True)
             return
         if self._clip[0] == "next":
             _kind, entries, mode = self._clip
@@ -5972,10 +7226,10 @@ class RemoteExplorerWidget(QWidget):
             self._clip = None            # a cut is consumed by its paste
             self._run_op("Moving to the Next…",
                          lambda: self._move_local_paths_to_next(paths),
-                         determinate=False)
+                         determinate=False, detachable=True)
         else:
             self._run_op("Uploading to the Next…",
-                         lambda: self._put_paths(paths))
+                         lambda: self._put_paths(paths), detachable=True)
 
     # ==================================================================
     #  Next -> Next paste: free-space precheck, then the rcpy itself
@@ -6024,7 +7278,8 @@ class RemoteExplorerWidget(QWidget):
         if pc["free_seen"]:
             self._precheck_evaluate()
         else:
-            QTimer.singleShot(20000, lambda pc=pc: self._precheck_free_timeout(pc))
+            # Bound to this seat: it reads THIS seat's pending check.
+            self._op_timer(20000, self._precheck_free_timeout, pc)
 
     def _precheck_free_timeout(self, pc):
         if self._precheck is pc and not pc["free_seen"]:
@@ -6046,7 +7301,10 @@ class RemoteExplorerWidget(QWidget):
             over = total - free
             self._log(f"rcpy refused: needs {total:,} bytes but drive {drive} "
                       f"has only {free:,} free ({over:,} bytes short).")
-            QMessageBox.critical(
+            # Out of the seat context, like every dialog raised from a
+            # report (see _out_of_seat).
+            self._out_of_seat(
+                QMessageBox.critical,
                 self, ui_tr_now("Not enough space on the Next"),
                 ui_tr_now("This copy needs {need} bytes ({need_h}), "
                           "but drive {drive}: only has {free} bytes "
@@ -6068,9 +7326,11 @@ class RemoteExplorerWidget(QWidget):
     def _start_rcpy(self, jobs, bytes_total, files_total):
         """The rcpy operation proper. With totals from the precheck the
         progress bar is driven by the Next's 'D' heartbeats (see
-        on_op_progress); without them it shows the busy marquee. Its dialog
-        button doesn't Cancel — a Next-side copy can't be interrupted — it
-        closes the window and lets the copy finish in the background."""
+        on_op_progress); without them it shows the busy bar. Its panel has
+        no Cancel button — a Next-side copy can't be interrupted. Nothing
+        else is blocked meanwhile but this Next's pane: the local pane stays
+        usable and another Next can be shown (the "continue in the
+        background" button the modal dialog needed is gone with it)."""
         def go():
             for path, dst in jobs:
                 self._enqueue(("rcpy", path, dst))
@@ -6078,8 +7338,8 @@ class RemoteExplorerWidget(QWidget):
         self._run_op(
             "Copying on the Next…", go,
             determinate=bool(bytes_total or files_total),
-            background_label="Close this window and continue in the background",
-            bytes_total=bytes_total, files_total=files_total)
+            bytes_total=bytes_total, files_total=files_total,
+            detachable=True, cancellable=False)
 
     # ==================================================================
     #  a Next clipboard pasted while ANOTHER Next is driven (9.7.61)
@@ -6239,11 +7499,23 @@ class RemoteExplorerWidget(QWidget):
             self._xnext_abort("the Next the paste was made on is no longer "
                               "the driven one")
 
+    def _xnext_source_busy(self, src_sid):
+        """True (and says so) when the Next a paste would fetch FROM has an
+        operation of its own running. The paste runs as an operation of the
+        Next on show, with its gets on the source seat - whose reports are
+        then this paste's (on_seat_event): two operations reporting from
+        one seat could not be told apart."""
+        if not self._seat_op_running(src_sid):
+            return False
+        self._log("Busy - another operation is still running; "
+                  "try again when it finishes.")
+        return True
+
     def _paste_other_next_into_local(self, src_sid, entries):
         """Paste (copy) a clipboard filled on ANOTHER seated Next into the
         local pane: a download from that machine, the pane staying on the
         one it drives."""
-        if not self._connected:
+        if not self._connected or self._xnext_source_busy(src_sid):
             return
         dest = self._local_dir()
         source = self._machine_text_for(src_sid) or "the other Next"
@@ -6266,6 +7538,8 @@ class RemoteExplorerWidget(QWidget):
         stage 2 uploads that folder's content here (_xnext_upload). The
         destination folder and machine are fixed NOW; every abort path
         removes the stage and leaves the destination untouched."""
+        if self._xnext_source_busy(src_sid):
+            return
         dst_dir = self._cwd
         base = self._cwd_base()
         tmp = tempfile.mkdtemp(prefix="zxnu_xnext_")
@@ -6448,7 +7722,7 @@ class RemoteExplorerWidget(QWidget):
             self._clip = None
             self._run_op("Moving from the Next…",
                          lambda: self._move_next_entries_to_local(entries),
-                         determinate=False)
+                         determinate=False, detachable=True)
         else:
             dest = self._local_dir()
 
@@ -6457,7 +7731,7 @@ class RemoteExplorerWidget(QWidget):
                     self._prepare_local_download_dir(dest, path, is_dir)
                     self._enqueue(("get", path, dest))
                 self._log(f"Downloading {len(entries)} item(s) to {dest} …")
-            self._run_op("Downloading from the Next…", go)
+            self._run_op("Downloading from the Next…", go, detachable=True)
 
     # ==================================================================
     #  cut / move (transfer, then delete the source only once confirmed)
@@ -6480,6 +7754,10 @@ class RemoteExplorerWidget(QWidget):
         base = self._cwd if self._cwd.endswith("/") else self._cwd + "/"
         n = 0
         for p in paths:
+            # What exactly is being sent, noted BEFORE it is queued: the
+            # source is deleted from this note, never by its folder (see
+            # _delete_local_after_move).
+            manifest = _local_move_manifest(p)
             if os.path.isdir(p):
                 self._enqueue_dir_upload(p, base)
             elif os.path.isfile(p):
@@ -6489,7 +7767,8 @@ class RemoteExplorerWidget(QWidget):
             token = self._new_cut_token()
             self._cut_jobs.append({"token": token, "src_kind": "local",
                                    "src_path": p, "is_dir": os.path.isdir(p),
-                                   "local_copy": None, "ok": True})
+                                   "local_copy": None, "ok": True,
+                                   "manifest": manifest})
             self._enqueue(("mark", token))
             n += 1
         if n:
@@ -6514,15 +7793,54 @@ class RemoteExplorerWidget(QWidget):
         if n:
             self._log(f"Moving {n} item(s) to {dest} …")
 
-    def _delete_local_after_move(self, path):
-        try:
-            if os.path.isdir(path) and not os.path.islink(path):
-                shutil.rmtree(path)
-            else:
-                os.remove(path)
+    def _delete_local_after_move(self, path, manifest=None):
+        """Remove the local source of a move whose upload landed.
+
+        With *manifest* (_local_move_manifest, taken when the move was
+        queued) ONLY what was sent goes: each file as it was then - one
+        that changed size or date since is kept, the Next holds the older
+        content - and each folder once it is empty. The local pane stays
+        in use while a move runs, so a file put into the folder meanwhile
+        was never uploaded: removing the folder as a whole deleted it
+        (reported in review). Without a manifest: the path itself, as
+        before."""
+        if manifest is None:
+            try:
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path)
+                else:
+                    os.remove(path)
+                self._log(f"Moved (removed local {path})")
+            except OSError as ex:
+                self._log(f"Move: uploaded but could not remove local "
+                          f"{path}: {ex}")
+            return
+        kept = 0
+        for fpath, size, mtime in manifest["files"]:
+            try:
+                st = os.stat(fpath)
+                if st.st_size != size or st.st_mtime_ns != mtime:
+                    kept += 1                   # changed since it was sent
+                    continue
+                os.remove(fpath)
+            except FileNotFoundError:
+                pass                            # already gone: nothing to do
+            except OSError as ex:
+                kept += 1
+                self._log(f"Move: uploaded but could not remove local "
+                          f"{fpath}: {ex}")
+        for dpath in manifest["dirs"]:          # deepest first
+            try:
+                os.rmdir(dpath)                 # only when it is empty
+            except FileNotFoundError:
+                pass
+            except OSError:
+                kept += 1                       # something new is in it
+        if kept or os.path.lexists(path):
+            self._log(f"Moved; kept what changed or was added in {path} "
+                      f"meanwhile (it was not sent).")
+        else:
             self._log(f"Moved (removed local {path})")
-        except OSError as ex:
-            self._log(f"Move: uploaded but could not remove local {path}: {ex}")
 
     def _delete_remote_after_move(self, job):
         path = job["src_path"]
@@ -6578,7 +7896,7 @@ class RemoteExplorerWidget(QWidget):
                 self._prepare_local_download_dir(dest, path, is_dir)
                 self._enqueue(("get", path, dest))
             self._log(f"Downloading {len(entries)} item(s) to {dest} …")
-        self._run_op("Downloading from the Next…", go)
+        self._run_op("Downloading from the Next…", go, detachable=True)
 
     def _put_selected(self):
         paths = [p for p in self._selected_local_paths() if os.path.exists(p)]
@@ -6587,7 +7905,8 @@ class RemoteExplorerWidget(QWidget):
             return
         if self._busy_refused():
             return
-        self._run_op("Uploading to the Next…", lambda: self._put_paths(paths))
+        self._run_op("Uploading to the Next…", lambda: self._put_paths(paths),
+                     detachable=True)
 
     def _put_paths(self, paths):
         """Upload files and/or whole folders to the current Next directory.
@@ -6654,12 +7973,18 @@ class RemoteExplorerWidget(QWidget):
         the widget, so callers typically only act on ok."""
         if not self._connected:
             return "offline"
-        if self._op_active:
+        if self.seat_busy():
+            # _run_op's own rule, said here: an operation on the Next on
+            # show, its paste check still pending, or another Next's paste
+            # fetching from it. _run_op refuses those without a word, and
+            # "queued" for a batch that was not would leave the caller
+            # waiting for an on_done that never comes.
             return "busy"
         paths = [p for p in (paths or []) if p and os.path.exists(p)]
         if not paths:
             return "empty"
-        self._run_op(title, lambda: self._put_paths(paths), on_done=on_done)
+        self._run_op(title, lambda: self._put_paths(paths), on_done=on_done,
+                     detachable=True)
         return "queued"
 
     def send_package_plan(self, plan, remote_dir,
@@ -6685,7 +8010,12 @@ class RemoteExplorerWidget(QWidget):
         exactly like :meth:`send_local_paths`."""
         if not self._connected:
             return "offline"
-        if self._op_active:
+        if self.seat_busy():
+            # _run_op's own rule, said here: an operation on the Next on
+            # show, its paste check still pending, or another Next's paste
+            # fetching from it. _run_op refuses those without a word, and
+            # "queued" for a batch that was not would leave the caller
+            # waiting for an on_done that never comes.
             return "busy"
         steps = [st for st in (plan or [])
                  if st and st[0] in ("mkdir", "put") and st[-1]]
@@ -6701,7 +8031,7 @@ class RemoteExplorerWidget(QWidget):
                               rem, RE_MAX_REMOTE_PATH))
                 return "too-long"
         self._run_op(title, lambda: self._put_plan(steps, base),
-                     on_done=on_done)
+                     on_done=on_done, detachable=True)
         return "queued"
 
     def _put_plan(self, steps, base):
@@ -7813,7 +9143,8 @@ class RemoteExplorerWidget(QWidget):
             event.ignore()
             return
         event.acceptProposedAction()
-        self._run_op("Uploading to the Next…", lambda: self._put_paths(paths))
+        self._run_op("Uploading to the Next…", lambda: self._put_paths(paths),
+                     detachable=True)
 
     # How long a finished stage stays reusable for a re-drag of the same
     # selection (seconds). Covers "the drop landed before the download
@@ -8075,4 +9406,15 @@ class RemoteExplorerWidget(QWidget):
                 self._prepare_local_download_dir(dest, path, is_dir)
                 self._enqueue(("get", path, dest))
             self._log(f"Downloading {len(entries)} item(s) to {dest} …")
-        self._run_op("Downloading from the Next…", go)
+        self._run_op("Downloading from the Next…", go, detachable=True)
+
+
+# ``w._op_active``, ``w._precheck``, ``w._cut_jobs``, ``w._xnext`` ... : each
+# per-seat field as a property of the widget, reading and writing the bag of
+# the CURRENT seat (RemoteExplorerWidget._cur_bag). Everything written before
+# there was one operation per Next - in this file, in its tests and outside
+# (zxnu_retro_ui and extra/tour_capture read ``_op_active``) - keeps reading
+# the seat on show under the name it always used.
+for _field in _SEAT_BAG_FIELDS:
+    setattr(RemoteExplorerWidget, _field, _seat_bag_property(_field))
+del _field

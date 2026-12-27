@@ -142,8 +142,18 @@ def build_sidebar_anim(host):
             return (False, False)
         transferring = bool(getattr(host, "_nextsync_transfer_active", False))
         _rew = getattr(host, "_re_widget", None)
-        if _rew is not None and getattr(_rew, "_op_active", False):
-            transferring = True
+        if _rew is not None:
+            # An operation on ANY seated Next counts, not only on the one
+            # the pane shows: each Next has its own. A widget without the
+            # method answers for the one it has.
+            _any = getattr(_rew, "any_op_active", None)
+            try:
+                _busy = (_any() if callable(_any)
+                         else getattr(_rew, "_op_active", False))
+            except Exception:
+                _busy = False
+            if _busy:
+                transferring = True
         return (True, transferring)
     host._tab_sidebar.set_sync_activity_getter(_sidebar_sync_activity)
 

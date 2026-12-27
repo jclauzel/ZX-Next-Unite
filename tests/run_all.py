@@ -123,6 +123,18 @@ SUITES = [
     ("test_layout_and_background.py", 120, None),   # 9.7.73: path rows on top, Random once, inverted selection
     ("test_cancel_transfer.py",  180, None),   # 9.7.73: Cancel ends the put/get in flight; per-file progress bar
     ("test_search_paths.py",     120, None),   # 9.7.73: additional search paths for the emulators and hdfmonkey
+    # One operation per seated Next (9.8.4). The worker's half: every
+    # report names its seat, a seat's work moves to its own queue when the
+    # pane drives another Next, one seat's drain and cancel.
+    ("test_seat_work.py",        180, None),
+    # The widget's half: an operation per session, its progress in a panel
+    # of the Next pane, the block of that pane alone, switching Next while
+    # one works.
+    ("test_session_ops.py",      180, None),
+    # The glue: the pane wires the one seat signal and the three per-seat
+    # hooks, Stop drains the seats before its goodbye, the question asked
+    # when the window is closed under a running operation, the catalogs.
+    ("test_seat_wiring.py",      180, None),
     # The same three pieces for a ZX Spectrum Next dialing from another
     # machine (9.7.47): its fakes patch _re_same_host to count as real
     # hardware. ~280 s on its own (with the write-chain, bridge-hold and

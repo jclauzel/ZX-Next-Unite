@@ -13,7 +13,8 @@ scripted fakes inside the module's namespace, so nothing ever blocks.
 Covers: connection state + drive combo (getdrives/extra drives/free space),
 listing rendering + both panes' sort persistence, navigation (up/double-click/
 ls-failure fallback), the operation lifecycle (_run_op/step/cancel/disconnect/
-background rcpy overlay), transfers (get/put incl. recursive folder upload),
+the embedded progress panel and the Next-pane block; several Nexts at work at
+once are tests/test_session_ops.py), transfers (get/put incl. recursive folder upload),
 copy/cut/paste in all four directions (with move markers deleting sources
 only after confirmation), the rcpy free-space precheck, sync-root handling,
 local file operations (new folder/rename/delete/copy-paste/zip round-trip)
@@ -55,7 +56,7 @@ from PySide6.QtCore import (QEvent, QItemSelectionModel, QMimeData,
 from PySide6.QtGui import QColor, QDropEvent, QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (QApplication, QDialog, QMessageBox,
-                               QPushButton)
+                               QPushButton, QWidget)
 
 import zxnu_config
 from zxnu_config import TREE_FONT_MIN_PT
@@ -229,7 +230,15 @@ def make_widget(**kw):
         on_local_dir_changed=calls["local_dir"].append,
         # Cancel's "end the transfer in flight" hook (9.7.73); absent
         # unless a test hands one in.
-        cancel_transfer=kw.get("cancel_transfer"))
+        cancel_transfer=kw.get("cancel_transfer"),
+        # One operation per Next (9.8.4): the three hooks that let an
+        # operation carry on while another Next is shown. Absent unless a
+        # test hands them in (tests/test_session_ops.py), so every other
+        # test keeps the widget exactly as an older host built it.
+        detach=kw.get("detach"),
+        drain_to=kw.get("drain_to"),
+        cancel_transfer_for=kw.get("cancel_transfer_for"),
+        seat_updating=kw.get("seat_updating"))
     return w, calls
 
 
@@ -1585,11 +1594,11 @@ def test_op_lifecycle_new_folder_rename_delete():
     w._new_folder()
     check("new folder queues mkdir and blocks the UI",
           drain(calls) == [("mkdir", "/Games2")] and w._op_active
-          and not w.isEnabled())
+          and w.op_blocked())
     w.on_op_done(True, "mkdir", "/Games2")
     check("op ends with one refresh + free re-read",
           drain(calls) == [("ls", "/"), ("free", "C")] and not w._op_active
-          and w.isEnabled() and calls["toasts"] == [])
+          and not w.op_blocked() and calls["toasts"] == [])
 
     # New Folder: cancelled prompt starts nothing.
     FakeInput.queue = [("", False)]
@@ -1934,21 +1943,35 @@ def test_rcpy_precheck_and_background():
     check("fitting copy launches rcpy",
           ("rcpy", "/GAMES", "/dst/GAMES") in q and w._op_active)
 
-    # Background mode: the dialog button hands the op to the overlay.
+    # A copy made ON the Next cannot be stopped: its panel has no Cancel
+    # button, and nothing is blocked but this Next's pane (the "continue in
+    # the background" button and its overlay went with the modal dialog).
     w.on_op_progress("copy", "/dst/GAMES/f1.bin")
+    w._show_op_dialog_if_running()
+    panel = w._op_dialog
+    check("rcpy: the panel shows, without a Cancel button",
+          panel is w.op_panel and not panel.isHidden()
+          and panel._cancel_btn.isHidden()
+          and "f1.bin" in panel._file_label.text(),
+          panel._file_label.text() if panel is not None else None)
     w._on_op_cancel_clicked()
-    check("backgrounded: local pane free, Next pane covered",
-          w.isEnabled() and w._op_background
-          and not w.next_container.isEnabled()
-          and w._next_overlay is not None
-          and "Remote copy in progress" in w._next_overlay.text())
+    QTest.keyClick(panel, Qt.Key_Escape)
+    check("...and neither its button's slot nor Escape cancels or asks",
+          w._op_active and not w._op_cancelled and not panel.asking())
+    check("rcpy: only this Next's pane is blocked, the widget stays enabled",
+          w.isEnabled() and w.op_blocked()
+          and w.next_container.isEnabled()
+          and not w.next_view.isEnabled()
+          and w.local_view.isEnabled()
+          and not hasattr(w, "_next_overlay")
+          and not hasattr(w, "_op_background"))
     calls["toasts"].clear()
     w.on_op_done(True, "copy", "/dst/GAMES")
-    check("backgrounded op ends with a green toast",
-          not w._op_active and w._next_overlay is None
-          and w.next_container.isEnabled()
-          and any(t[2] == "green" and "Remote copy complete" in t[0]
-                  for t in calls["toasts"]))
+    check("rcpy ends: the panel goes, the pane is free, no toast is needed",
+          not w._op_active and not w.op_blocked()
+          and w.op_panel.isHidden() and w._op_dialog is None
+          and w.next_view.isEnabled() and calls["toasts"] == [],
+          calls["toasts"])
 
     # Not enough space: the copy is refused before any rcpy is queued.
     w.on_listing("/dst2", [])
@@ -2281,7 +2304,7 @@ def test_cancel_and_disconnect_mid_op():
     calls["toasts"].clear()
     w._on_op_cancel()
     check("cancel drains the queue and ends the op",
-          drained["n"] == 1 and not w._op_active and w.isEnabled()
+          drained["n"] == 1 and not w._op_active and not w.op_blocked()
           and logged(calls, "Cancelling remote operation"))
     check("a cancelled op never toasts failures", calls["toasts"] == [])
 
@@ -2293,7 +2316,7 @@ def test_cancel_and_disconnect_mid_op():
     check("move op running", w._op_active and len(w._cut_jobs) == 1)
     w.on_disconnected()
     check("disconnect ends the op and abandons moves",
-          not w._op_active and w.isEnabled() and w._cut_jobs == []
+          not w._op_active and not w.op_blocked() and w._cut_jobs == []
           and os.path.exists(fa)
           and logged(calls, "unfinished moves kept their sources")
           and logged(calls, "stopped the running operation"))
@@ -3337,7 +3360,7 @@ def _drag_out_staging_body(w, calls, root, fake_tmp):
           st is not None and not st['done'] and w._op_active
           and len(gets) == 1 and gets[0][1] == "/boot.bas")
     check("quiet staging op leaves the widget enabled (no dialog, no freeze)",
-          w.isEnabled() and w._op_dialog is None)
+          w.isEnabled() and not w.op_blocked() and w._op_dialog is None)
 
     check("the stage names its files before a byte is downloaded",
           st['expect'] and all(p.startswith(st['dir']) for p in st['expect'])
@@ -3643,18 +3666,35 @@ def test_arrow_pulse_and_overlay_resize():
     check("hide stops the pulse", w._arrow_pulse_timer is None
           and w.btn_to_next.styleSheet() == "")
 
-    # The overlay follows the Next pane through resizes (eventFilter path).
-    connect_widget(w, calls)
-    w._set_next_overlay("busy")
+    # The idle-details overlay follows the Next pane through resizes (the
+    # eventFilter path). The "copy in progress" overlay that shared it is
+    # gone: a running operation shows in the panel under the listing, and
+    # that panel is laid out with the pane - it covers nothing.
+    w.set_idle_details_provider(lambda: "10.0.0.1")
     w.show()
     w.next_container.resize(300, 200)
     QApplication.processEvents()
     check("overlay tracks the pane size",
-          w._next_overlay is not None
-          and w._next_overlay.size() == w.next_container.size())
-    w._set_next_overlay(None)
-    check("overlay removable", w._next_overlay is None
+          w._idle_info_overlay is not None
+          and w._idle_info_overlay.size() == w.next_container.size())
+    connect_widget(w, calls)
+    check("overlay removable", w._idle_info_overlay is None
           and w.next_container.isEnabled())
+    check("no operation overlay is left on the widget",
+          not hasattr(w, "_next_overlay")
+          and not hasattr(w, "_set_next_overlay"))
+    w._run_op("Uploading to the Next…",
+              lambda: w._enqueue(("put", "x", "/up.bin")))
+    w._show_op_dialog_if_running()
+    QApplication.processEvents()
+    check("a running operation's panel sits under the listing, in the pane",
+          w.op_panel.parentWidget() is w.next_container
+          and QWidget.isVisible(w.op_panel)
+          and w.op_panel.geometry().top() >= w.next_view.geometry().bottom()
+          and w.next_container.rect().contains(w.op_panel.geometry()),
+          (w.op_panel.geometry(), w.next_view.geometry()))
+    w.on_put_done(True, "/up.bin")
+    check("...and goes with it", w.op_panel.isHidden())
     w.hide()
 
 
@@ -3726,9 +3766,12 @@ def test_compact_buttons_fit_translated_labels():
     # The sync-root box's '\u2715' (9.7.22) is a CompactButton for exactly
     # the same reason - it is built inside FolderHistoryCombo, which this
     # file's AST scan does not reach, so the live list is its only net.
+    # Cancel is the embedded progress panel's (RemoteOpPanel), a
+    # CompactButton too: it sits at the end of the bar's row and its label
+    # is translated like the others.
     check("both bars' Up/Refresh (+ Drive) and the path box '\u2715' are "
           "CompactButtons",
-          labels == ["+ Drive", "Disconnect", "Refresh", "Refresh",
+          labels == ["+ Drive", "Cancel", "Disconnect", "Refresh", "Refresh",
                      "Up", "Up", "\u2715"], str(labels))
     for button in compact:
         if button.text() != "Up":
@@ -4628,7 +4671,7 @@ def test_os_protection_stops_and_explains():
           "OS protection" in calls["toasts"][0][1]
           and "restricted directory" in calls["toasts"][0][1])
     check("the rest of the batch was drained and the op ended",
-          drained["n"] == 1 and not w._op_active and w.isEnabled())
+          drained["n"] == 1 and not w._op_active and not w.op_blocked())
     check("the block is logged", logged(calls, "BLOCKED by remote OS protection"))
 
 

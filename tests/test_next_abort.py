@@ -222,9 +222,18 @@ def test_widget_wiring():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     pane = open(os.path.join(root, "zxnu_nextsync_pane.py"), encoding="utf-8").read()
     wid = open(os.path.join(root, "zxnu_remote_explorer.py"), encoding="utf-8").read()
-    check("the pane hands the signal to the widget",
-          "next_aborted.connect(widget.on_next_aborted)" in pane)
-    body = wid.split("def on_next_aborted", 1)[1].split("\n    def ", 1)[0]
+    # One operation per seated Next (9.8.4): the pane no longer
+    # connects next_aborted itself. Every report reaches the widget through
+    # the one seat_event signal, and the widget's table sends the name to
+    # the slot - so the stop lands on the operation of the Next that
+    # pressed BREAK, whichever Next the pane shows.
+    check("the pane hands the worker's seat reports to the widget",
+          "seat_event.connect(widget.on_seat_event)" in pane)
+    check("the pane does not handle the report a second time",
+          "next_aborted.connect(widget.on_next_aborted)" not in pane)
+    check("the widget's table sends next_aborted to its slot",
+          '"next_aborted": self.on_next_aborted' in wid)
+    body =wid.split("def on_next_aborted", 1)[1].split("\n    def ", 1)[0]
     check("the widget stops what is still queued, the Cancel button's way",
           "self._on_op_cancel()" in body)
 

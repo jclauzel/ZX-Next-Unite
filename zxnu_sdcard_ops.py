@@ -2090,6 +2090,11 @@ def build_local_explorer_ops(
         closure is idempotent and handles the in-flight transfer)."""
         stop = getattr(host, "_nextsync_stop_listen_server_fn", None)
         if stop is not None and getattr(host, "_re_running", False):
+            # A transfer with a Next may be running (its progress is a
+            # panel of the Remote Explorer now, not a modal dialog): ask.
+            confirm = getattr(host, "_re_confirm_stop", None)
+            if confirm is not None and not confirm():
+                return
             stop()
 
     # Copies the selected file to image

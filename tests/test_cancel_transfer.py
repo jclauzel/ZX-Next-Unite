@@ -501,8 +501,14 @@ def test_escape_asks():
     check("the question and its No are in all six catalogs",
           all(lang_has(k) for k in ("Abort the operation in progress?", "No", "Yes")))
     wid = open(os.path.join(ROOT, "zxnu_remote_explorer.py"), encoding="utf-8").read()
-    check("the Remote Explorer's background-copy dialog opts out",
-          "esc_asks=not self._op_background_label" in wid)
+    # The Remote Explorer's operations show in an embedded panel now
+    # (RemoteOpPanel), reset for each one with whether Escape may ask: not
+    # for an operation that cannot be cancelled (a copy made ON the Next,
+    # which used to be the "continue in the background" dialog).
+    reset_call = wid.split("panel.reset(", 1)[1].split(")", 1)[0] if "panel.reset(" in wid else ""
+    check("the Remote Explorer's panel opts out for a copy on the Next",
+          "esc_asks=" in reset_call and "cancellable" in reset_call
+          and "cancellable=False" in wid, reset_call)
 
 
 def lang_has(key):
@@ -624,9 +630,14 @@ def test_widget():
     finally:
         w.deleteLater()
     pane = open(os.path.join(ROOT, "zxnu_nextsync_pane.py"), encoding="utf-8").read()
+    wid = open(os.path.join(ROOT, "zxnu_remote_explorer.py"), encoding="utf-8").read()
+    # The progress reaches the widget with its seat (the worker's
+    # seat_event -> on_seat_event -> on_xfer_progress): one operation per
+    # Next, so a report has to say which Next it is about.
     check("the pane wires the hook and the signal",
           "cancel_transfer=_re_cancel_xfer" in pane
-          and "xfer_progress.connect(widget.on_xfer_progress)" in pane
+          and "seat_event.connect(widget.on_seat_event)" in pane
+          and '"xfer_progress": self.on_xfer_progress' in wid
           and "host._re_control.get('cancel_xfer')" in pane)
 
 
