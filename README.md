@@ -105,8 +105,13 @@ emulator launch buttons below:
   pane shows is the NextSync sync root: there is nothing to set. Run `.sync5`
   on the Next to connect, and launch the app with the
   `-start-remote-explorer-listener` switch to have the listen server running
-  from startup with no clicks. See the
-  [Wiki](https://github.com/jclauzel/ZX-Next-Unite/wiki#remote-file-explorer).
+  from startup with no clicks. Since 9.8.4 a transfer's progress is a panel
+  under the Next's file list, not a dialog over the window: the local pane
+  and the rest of the app stay usable, and with several Nexts connected you
+  can click another one's tab and start a second transfer while the first
+  carries on. See the
+  [Wiki](https://github.com/jclauzel/ZX-Next-Unite/wiki#remote-file-explorer)
+  and [While a transfer runs](https://github.com/jclauzel/ZX-Next-Unite/wiki/NextSync-tab#while-a-transfer-runs).
 - ⭐ **`.sync5` deployed into your disk image for you** — emulator users
   need the Next-side half of NextSync, the `.sync5` dot command, in the
   image's `/dot` folder before the Remote Explorer can talk to the emulated
