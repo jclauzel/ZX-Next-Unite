@@ -258,6 +258,8 @@ static const unsigned short prescalar_values[] = {
 };
 
 // Uart setup based on code by D. ‘Xalior’ Rimron-Soutter
+// (it came inside Jari Komppa's NextSync, under its Unlicense: see
+// THIRD-PARTY-NOTICES.md)
 void setupuart(char mode)
 {
    unsigned short prescalar = prescalar_values[mode * 8 + (readnextreg(0x11) & 0x07)];

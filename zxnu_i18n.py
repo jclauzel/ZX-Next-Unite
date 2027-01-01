@@ -709,6 +709,9 @@ CATALOGS = {
         "⬇  Download": "⬇  Descargar",
         "⬇  Install MAME": "⬇  Instalar MAME",
         "🎮 Retro": "🎮 Retro",
+        "📄 Licences": "📄 Licencias",
+        "Show the licences of ZX Next Unite and of the software in it":
+            "Muestra las licencias de ZX Next Unite y del software que contiene",
         "💾  Send to SD card": "💾  Enviar a la tarjeta SD",
         "🔁  Send via NextSync": "🔁  Enviar por NextSync",
         "🕹  Launch CSpect": "🕹  Iniciar CSpect",
@@ -1701,10 +1704,6 @@ CATALOGS = {
             "El binario opcional precompilado de Windows de zx-next-unite se construye con PyInstaller, del PyInstaller Development Team, que empaqueta la aplicación y todas sus dependencias en un único ejecutable independiente. Muchas gracias a sus autores - ver https://pyinstaller.org y https://github.com/pyinstaller/pyinstaller.",
         "PyInstaller is distributed under its GPL 2.0 license with a special exception that explicitly permits packaging applications of any license. It is a build-time tool only - used to produce the pre-compiled binary - and is not needed when running zx-next-unite from source with a manual python install.":
             "PyInstaller se distribuye bajo su licencia GPL 2.0 con una excepción especial que permite explícitamente empaquetar aplicaciones de cualquier licencia. Es solo una herramienta de construcción - usada para producir el binario precompilado - y no se necesita al ejecutar zx-next-unite desde el código fuente con una instalación manual de python.",
-        "The pre-compiled Windows binary is additionally compressed with UPX (the Ultimate Packer for eXecutables) by Markus Oberhumer, Laszlo Molnar and John Reiser. Many thanks to its authors - see https://upx.github.io and https://github.com/upx/upx.":
-            "El binario precompilado de Windows se comprime además con UPX (the Ultimate Packer for eXecutables), de Markus Oberhumer, Laszlo Molnar y John Reiser. Muchas gracias a sus autores - ver https://upx.github.io y https://github.com/upx/upx.",
-        "UPX is distributed under its own liberal license (based on the GPL, with a special exception covering the compressed executables it produces). Like PyInstaller it is a build-time tool only and is not needed when running from source.":
-            "UPX se distribuye bajo su propia licencia liberal (basada en la GPL, con una excepción especial que cubre los ejecutables comprimidos que produce). Como PyInstaller, es solo una herramienta de construcción y no se necesita al ejecutar desde el código fuente.",
         "Setup & How to:":
             "Instalación y guía:",
         "Check out the main setup & demo video available at: https://youtu.be/-gUxV4fM1yo  (and the full python install is covered in the old py-hdfm-gooey since ZX-Next-Unite is an evolution of it : https://youtu.be/FJG-Z0DCIjQ )":
@@ -2425,6 +2424,9 @@ CATALOGS = {
         "⬇  Download": "⬇  Transferir",
         "⬇  Install MAME": "⬇  Instalar o MAME",
         "🎮 Retro": "🎮 Retro",
+        "📄 Licences": "📄 Licenças",
+        "Show the licences of ZX Next Unite and of the software in it":
+            "Mostra as licenças do ZX Next Unite e do software que contém",
         "💾  Send to SD card": "💾  Enviar para o cartão SD",
         "🔁  Send via NextSync": "🔁  Enviar via NextSync",
         "🕹  Launch CSpect": "🕹  Iniciar o CSpect",
@@ -3417,10 +3419,6 @@ CATALOGS = {
             "O binário opcional pré-compilado para Windows do zx-next-unite é construído com o PyInstaller, do PyInstaller Development Team, que empacota a aplicação e todas as dependências num único executável autónomo. Muito obrigado aos autores - ver https://pyinstaller.org e https://github.com/pyinstaller/pyinstaller.",
         "PyInstaller is distributed under its GPL 2.0 license with a special exception that explicitly permits packaging applications of any license. It is a build-time tool only - used to produce the pre-compiled binary - and is not needed when running zx-next-unite from source with a manual python install.":
             "O PyInstaller é distribuído sob a sua licença GPL 2.0 com uma exceção especial que permite explicitamente empacotar aplicações de qualquer licença. É apenas uma ferramenta de build - usada para produzir o binário pré-compilado - e não é necessária ao executar o zx-next-unite a partir do código fonte com uma instalação manual de python.",
-        "The pre-compiled Windows binary is additionally compressed with UPX (the Ultimate Packer for eXecutables) by Markus Oberhumer, Laszlo Molnar and John Reiser. Many thanks to its authors - see https://upx.github.io and https://github.com/upx/upx.":
-            "O binário pré-compilado para Windows é ainda comprimido com o UPX (the Ultimate Packer for eXecutables), de Markus Oberhumer, Laszlo Molnar e John Reiser. Muito obrigado aos autores - ver https://upx.github.io e https://github.com/upx/upx.",
-        "UPX is distributed under its own liberal license (based on the GPL, with a special exception covering the compressed executables it produces). Like PyInstaller it is a build-time tool only and is not needed when running from source.":
-            "O UPX é distribuído sob a sua própria licença liberal (baseada na GPL, com uma exceção especial que cobre os executáveis comprimidos que produz). Como o PyInstaller, é apenas uma ferramenta de build e não é necessário ao executar a partir do código fonte.",
         "Setup & How to:":
             "Instalação e guia:",
         "Check out the main setup & demo video available at: https://youtu.be/-gUxV4fM1yo  (and the full python install is covered in the old py-hdfm-gooey since ZX-Next-Unite is an evolution of it : https://youtu.be/FJG-Z0DCIjQ )":
@@ -4137,6 +4135,9 @@ CATALOGS = {
         "⬇  Download": "⬇  Pobierz",
         "⬇  Install MAME": "⬇  Zainstaluj MAME",
         "🎮 Retro": "🎮 Retro",
+        "📄 Licences": "📄 Licencje",
+        "Show the licences of ZX Next Unite and of the software in it":
+            "Pokaż licencje ZX Next Unite i zawartego w nim oprogramowania",
         "💾  Send to SD card": "💾  Wyślij na kartę SD",
         "🔁  Send via NextSync": "🔁  Wyślij przez NextSync",
         "🕹  Launch CSpect": "🕹  Uruchom CSpect",
@@ -5129,10 +5130,6 @@ CATALOGS = {
             "Opcjonalny prekompilowany plik binarny Windows zx-next-unite jest budowany PyInstallerem od PyInstaller Development Team, który pakuje aplikację i wszystkie zależności w jeden samodzielny plik wykonywalny. Wielkie dzięki dla autorów - zobacz https://pyinstaller.org i https://github.com/pyinstaller/pyinstaller.",
         "PyInstaller is distributed under its GPL 2.0 license with a special exception that explicitly permits packaging applications of any license. It is a build-time tool only - used to produce the pre-compiled binary - and is not needed when running zx-next-unite from source with a manual python install.":
             "PyInstaller jest rozpowszechniany na licencji GPL 2.0 ze specjalnym wyjątkiem, który wprost pozwala pakować aplikacje na dowolnej licencji. To narzędzie wyłącznie do budowania - użyte do stworzenia prekompilowanego binarium - i nie jest potrzebne przy uruchamianiu zx-next-unite ze źródeł przy ręcznej instalacji pythona.",
-        "The pre-compiled Windows binary is additionally compressed with UPX (the Ultimate Packer for eXecutables) by Markus Oberhumer, Laszlo Molnar and John Reiser. Many thanks to its authors - see https://upx.github.io and https://github.com/upx/upx.":
-            "Prekompilowane binarium Windows jest dodatkowo kompresowane UPX-em (the Ultimate Packer for eXecutables) autorstwa Markusa Oberhumera, Laszlo Molnara i Johna Reisera. Wielkie dzięki dla autorów - zobacz https://upx.github.io i https://github.com/upx/upx.",
-        "UPX is distributed under its own liberal license (based on the GPL, with a special exception covering the compressed executables it produces). Like PyInstaller it is a build-time tool only and is not needed when running from source.":
-            "UPX jest rozpowszechniany na własnej liberalnej licencji (opartej na GPL, ze specjalnym wyjątkiem obejmującym skompresowane pliki wykonywalne, które tworzy). Jak PyInstaller, jest narzędziem wyłącznie do budowania i nie jest potrzebny przy uruchamianiu ze źródeł.",
         "Setup & How to:":
             "Instalacja i porady:",
         "Check out the main setup & demo video available at: https://youtu.be/-gUxV4fM1yo  (and the full python install is covered in the old py-hdfm-gooey since ZX-Next-Unite is an evolution of it : https://youtu.be/FJG-Z0DCIjQ )":
@@ -5851,6 +5848,9 @@ CATALOGS = {
         "⬇  Download": "⬇  Скачать",
         "⬇  Install MAME": "⬇  Установить MAME",
         "🎮 Retro": "🎮 Ретро",
+        "📄 Licences": "📄 Лицензии",
+        "Show the licences of ZX Next Unite and of the software in it":
+            "Показать лицензии ZX Next Unite и входящих в него программ",
         "💾  Send to SD card": "💾  Отправить на SD-карту",
         "🔁  Send via NextSync": "🔁  Отправить через NextSync",
         "🕹  Launch CSpect": "🕹  Запустить CSpect",
@@ -6843,10 +6843,6 @@ CATALOGS = {
             "Необязательный предсобранный двоичный файл Windows для zx-next-unite собирается PyInstaller от PyInstaller Development Team, который упаковывает приложение и все зависимости в один автономный исполняемый файл. Большое спасибо авторам - см. https://pyinstaller.org и https://github.com/pyinstaller/pyinstaller.",
         "PyInstaller is distributed under its GPL 2.0 license with a special exception that explicitly permits packaging applications of any license. It is a build-time tool only - used to produce the pre-compiled binary - and is not needed when running zx-next-unite from source with a manual python install.":
             "PyInstaller распространяется по своей лицензии GPL 2.0 со специальным исключением, прямо разрешающим упаковывать приложения под любой лицензией. Это инструмент только для сборки - им создаётся предсобранный двоичный файл - и он не нужен при запуске zx-next-unite из исходников с ручной установкой python.",
-        "The pre-compiled Windows binary is additionally compressed with UPX (the Ultimate Packer for eXecutables) by Markus Oberhumer, Laszlo Molnar and John Reiser. Many thanks to its authors - see https://upx.github.io and https://github.com/upx/upx.":
-            "Предсобранный двоичный файл Windows дополнительно сжат UPX (the Ultimate Packer for eXecutables) от Markus Oberhumer, Laszlo Molnar и John Reiser. Большое спасибо авторам - см. https://upx.github.io и https://github.com/upx/upx.",
-        "UPX is distributed under its own liberal license (based on the GPL, with a special exception covering the compressed executables it produces). Like PyInstaller it is a build-time tool only and is not needed when running from source.":
-            "UPX распространяется по собственной либеральной лицензии (на основе GPL, со специальным исключением для создаваемых им сжатых исполняемых файлов). Как и PyInstaller, это инструмент только для сборки, не нужный при запуске из исходников.",
         "Setup & How to:":
             "Установка и инструкции:",
         "Check out the main setup & demo video available at: https://youtu.be/-gUxV4fM1yo  (and the full python install is covered in the old py-hdfm-gooey since ZX-Next-Unite is an evolution of it : https://youtu.be/FJG-Z0DCIjQ )":
@@ -7561,6 +7557,9 @@ CATALOGS = {
         "⬇  Download": "⬇  Stáhnout",
         "⬇  Install MAME": "⬇  Nainstalovat MAME",
         "🎮 Retro": "🎮 Retro",
+        "📄 Licences": "📄 Licence",
+        "Show the licences of ZX Next Unite and of the software in it":
+            "Zobrazit licence ZX Next Unite a softwaru, který obsahuje",
         "💾  Send to SD card": "💾  Odeslat na kartu SD",
         "🔁  Send via NextSync": "🔁  Odeslat přes NextSync",
         "🕹  Launch CSpect": "🕹  Spustit CSpect",
@@ -8553,10 +8552,6 @@ CATALOGS = {
             "Volitelný předkompilovaný binární soubor pro Windows se sestavuje nástrojem PyInstaller od PyInstaller Development Team, který zabalí aplikaci a všechny závislosti do jediného samostatného spustitelného souboru. Velké díky autorům - viz https://pyinstaller.org a https://github.com/pyinstaller/pyinstaller.",
         "PyInstaller is distributed under its GPL 2.0 license with a special exception that explicitly permits packaging applications of any license. It is a build-time tool only - used to produce the pre-compiled binary - and is not needed when running zx-next-unite from source with a manual python install.":
             "PyInstaller je šířen pod licencí GPL 2.0 se zvláštní výjimkou, která výslovně dovoluje balit aplikace s jakoukoli licencí. Je to nástroj jen pro sestavení - vytváří předkompilovaný binární soubor - a při spouštění zx-next-unite ze zdrojáků s ruční instalací pythonu není potřeba.",
-        "The pre-compiled Windows binary is additionally compressed with UPX (the Ultimate Packer for eXecutables) by Markus Oberhumer, Laszlo Molnar and John Reiser. Many thanks to its authors - see https://upx.github.io and https://github.com/upx/upx.":
-            "Předkompilovaný binární soubor pro Windows je navíc komprimován nástrojem UPX (the Ultimate Packer for eXecutables) od Markuse Oberhumera, Laszla Molnara a Johna Reisera. Velké díky autorům - viz https://upx.github.io a https://github.com/upx/upx.",
-        "UPX is distributed under its own liberal license (based on the GPL, with a special exception covering the compressed executables it produces). Like PyInstaller it is a build-time tool only and is not needed when running from source.":
-            "UPX je šířen pod vlastní liberální licencí (založenou na GPL, se zvláštní výjimkou pro komprimované spustitelné soubory, které vytváří). Stejně jako PyInstaller je to nástroj jen pro sestavení a při spouštění ze zdrojáků není potřeba.",
         "Setup & How to:":
             "Instalace a návody:",
         "Check out the main setup & demo video available at: https://youtu.be/-gUxV4fM1yo  (and the full python install is covered in the old py-hdfm-gooey since ZX-Next-Unite is an evolution of it : https://youtu.be/FJG-Z0DCIjQ )":
@@ -9279,6 +9274,9 @@ CATALOGS = {
         "⬇  Download": "⬇  Télécharger",
         "⬇  Install MAME": "⬇  Installer MAME",
         "🎮 Retro": "🎮 Rétro",
+        "📄 Licences": "📄 Licences",
+        "Show the licences of ZX Next Unite and of the software in it":
+            "Afficher les licences de ZX Next Unite et des logiciels qu'il contient",
         "💾  Send to SD card": "💾  Envoyer vers la carte SD",
         "🔁  Send via NextSync": "🔁  Envoyer via NextSync",
         "🕹  Launch CSpect": "🕹  Lancer CSpect",
@@ -10272,10 +10270,6 @@ CATALOGS = {
             "Le binaire Windows précompilé optionnel de zx-next-unite est construit avec PyInstaller, du PyInstaller Development Team, qui regroupe l'application et toutes ses dépendances en un seul exécutable autonome. Un grand merci à ses auteurs - voir https://pyinstaller.org et https://github.com/pyinstaller/pyinstaller.",
         "PyInstaller is distributed under its GPL 2.0 license with a special exception that explicitly permits packaging applications of any license. It is a build-time tool only - used to produce the pre-compiled binary - and is not needed when running zx-next-unite from source with a manual python install.":
             "PyInstaller est distribué sous sa licence GPL 2.0 avec une exception spéciale autorisant explicitement l'empaquetage d'applications sous n'importe quelle licence. C'est un outil de build uniquement - servant à produire le binaire précompilé - inutile pour lancer zx-next-unite depuis les sources avec une installation python manuelle.",
-        "The pre-compiled Windows binary is additionally compressed with UPX (the Ultimate Packer for eXecutables) by Markus Oberhumer, Laszlo Molnar and John Reiser. Many thanks to its authors - see https://upx.github.io and https://github.com/upx/upx.":
-            "Le binaire Windows précompilé est en outre compressé avec UPX (the Ultimate Packer for eXecutables), de Markus Oberhumer, Laszlo Molnar et John Reiser. Un grand merci à ses auteurs - voir https://upx.github.io et https://github.com/upx/upx.",
-        "UPX is distributed under its own liberal license (based on the GPL, with a special exception covering the compressed executables it produces). Like PyInstaller it is a build-time tool only and is not needed when running from source.":
-            "UPX est distribué sous sa propre licence libérale (basée sur la GPL, avec une exception spéciale couvrant les exécutables compressés qu'il produit). Comme PyInstaller, c'est un outil de build uniquement, inutile pour une exécution depuis les sources.",
         "Setup & How to:":
             "Installation et guide :",
         "Check out the main setup & demo video available at: https://youtu.be/-gUxV4fM1yo  (and the full python install is covered in the old py-hdfm-gooey since ZX-Next-Unite is an evolution of it : https://youtu.be/FJG-Z0DCIjQ )":

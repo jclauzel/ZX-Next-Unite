@@ -15,6 +15,13 @@ under the **Unlicense** (effectively public domain — see
 [nextsync/LICENSE](nextsync/LICENSE)). The `nextsync/` subtree of this
 repository retains his original files and license headers.
 
+The UART set-up in both `nextsync.c` files is based on code by
+D. "Xalior" Rimron-Soutter, as its comment says. It came inside Jari Komppa's
+NextSync, under the same Unlicense, which sets no condition; the credit is kept
+as a courtesy. The ports it writes are documented by the ZX Spectrum Next
+project (`ports.txt` of the NextZXOS distribution), and the speed tables are
+the machine's clock divided by the wanted rate.
+
 The Sync4/Sync5 protocol extensions, the `.sync5` dot command builds,
 `nextsync5.py`, the Remote Explorer and the HTTP bridge are by Julien Clauzel
 and are covered by this project's MIT license.
@@ -49,6 +56,13 @@ that were installed at build time; because the complete source code of
 ZX-Next-Unite is published, anyone can rebuild the executables with modified
 versions of these libraries.
 
+**The full licence texts of everything in a release** are in the release
+itself: the Help tab's *Licences* button shows them, and the same file is
+attached to each release as `THIRD-PARTY-LICENSES-<platform>.txt`. It also says
+where the source code of Qt, PySide6 and pygame-ce is. The texts that those
+packages do not carry themselves are in
+[extra/licences/texts](extra/licences/texts).
+
 | Library | License | Role |
 |---|---|---|
 | [PySide6 / Qt for Python](https://www.qt.io/qt-for-python) (The Qt Company) | LGPL v3 | GUI toolkit (Qt 6) — required |
@@ -56,6 +70,11 @@ versions of these libraries.
 | [Flask](https://flask.palletsprojects.com/) (Pallets team) | BSD-3-Clause | optional — the web server behind the NextSync HTTP bridge |
 | [Send2Trash](https://github.com/arsenetar/send2trash) (Andrew Senetar and contributors) | BSD-3-Clause | optional — sends locally-deleted files to the Recycle Bin / Trash |
 | [itch-dl](https://github.com/DragoonAethis/itch-dl) (Dragoon Aethis) | MIT | optional — powers installs from the itch.io tab |
+| [Python](https://www.python.org/) (Python Software Foundation) | PSF License | in the release executables |
+| [PyInstaller](https://pyinstaller.org/) (PyInstaller Development Team) | GPL v2 with an exception for the programs it packs | its start-up code is in the release executables |
+
+The libraries that these bring with them (SDL, FreeType, lxml, requests and
+others) are listed, with their versions and licences, in the same file.
 
 ## External tools (separate programs, launched as subprocesses)
 

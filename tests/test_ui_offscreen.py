@@ -593,7 +593,7 @@ os.environ.setdefault("QT_QPA_OFFSCREEN_NO_DND", "1")
 sys.path.insert(0, REPO)
 
 from PySide6.QtWidgets import (QApplication, QComboBox, QHBoxLayout, QLabel,
-                               QLineEdit)
+                               QLineEdit, QPlainTextEdit)
 from PySide6.QtCore import QTimer, QCoreApplication
 
 def settings_row(name):
@@ -2902,6 +2902,16 @@ def inspect_phase7():
           str([l for l in cfg_lines() if l.startswith("dotn_last_version")]))
     check("no advisory popup on first run",
           not any(".sync5" in t for t in seen), str(seen))
+
+    # ---- the Help tab's Licences button -----
+    win.help_licences_button.click()
+    QApplication.processEvents()
+    shown = win._licences_dialog.findChildren(QPlainTextEdit)
+    texts = [w.toPlainText() for w in shown]
+    check("the Licences button shows the notices (the whole texts in a release)",
+          win._licences_dialog.isVisible() and any("PySide6" in t and "LGPL" in t for t in texts),
+          str([t[:60] for t in texts]))
+    win._licences_dialog.close()
 
     # ---- the MAME Settings rows exist with NO MAME detected (9.7.53) -----
     # The premise: this phase dropped the scratch's downloads/ junction, so

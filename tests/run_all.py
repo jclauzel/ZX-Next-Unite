@@ -35,6 +35,8 @@ SUITES = [
     ("test_deploypak.py",       120, None),
     ("test_path_history.py",    120, None),
     ("test_packaging.py",       120, None),
+    # The licences of everything in a release, gathered, packed and shown.
+    ("test_licences.py",        120, None),
     ("test_sync5_img_deploy.py", 120, None),
     ("test_nextzxos_image.py",  120, None),
     ("test_hdfmonkey_discovery.py", 120, None),
