@@ -34,7 +34,7 @@ RULE = "=" * 78
 # What the app imports (REQUIREMENTS.txt without its two development tools), and what PyInstaller adds to a build
 ROOTS = ("PySide6", "pygame-ce", "itch-dl", "Send2Trash", "flask", "setuptools", "pyinstaller")
 QT = ("LGPL-3.0.txt", "GPL-3.0.txt")
-OURS = {"pyside6": (), "pyside6-essentials": (), "pyside6-addons": (), "shiboken6": (), "pygame-ce": ()}      # their part is Qt's, pygame's
+OURS = ("pyside6", "shiboken6", "pygame-ce")              # packages so named, or begun so, have their part from texts/
 NOT_A_LICENCE = ("LicenseRef-Qt-Commercial.txt",)          # the other licence Qt is sold under: not the one used here
 GPL_ONLY = ("libreadline", "libgdbm")                      # Python modules bring them; the app needs neither: --exclude-module
 SYSTEM = ("/usr/lib/", "/lib/", "/usr/lib64/", "/lib64/")
@@ -217,7 +217,7 @@ and run from source it uses the libraries you have installed. Nothing here forbi
         part("pygame-ce: GNU LGPL 2.1", texts("LGPL-2.1.txt"))
         part("The libraries inside pygame-ce (not all of them are in every release)", texts("pygame-third-party.txt"))
     for name, d in dists.items():
-        if name in OURS:
+        if name.startswith(OURS):
             continue
         own = own_texts(d)
         if not own:
