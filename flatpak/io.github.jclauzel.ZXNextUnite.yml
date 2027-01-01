@@ -150,6 +150,8 @@ modules:
       - cp *.py /app/lib/zx-next-unite/
       - cp *.png /app/lib/zx-next-unite/
       - cp REQUIREMENTS.txt LICENSE THIRD-PARTY-NOTICES.md /app/lib/zx-next-unite/
+      # The licence texts the PySide6 and pygame-ce wheels do not carry.
+      - cp -r extra/licences/texts /app/lib/zx-next-unite/licences
       # The NextSync dot-command builds (pushable to the Next from the
       # Remote Explorer) and the .sync client sources.
       - cp -r nextsync /app/lib/zx-next-unite/nextsync

@@ -17,6 +17,7 @@ __pycache__/
 build/
 dist/
 zx-next-unite.spec
+/THIRD-PARTY-LICENSES.txt
 
 # Files the app / NextSync server create at runtime next to themselves
 hdfg.cfg

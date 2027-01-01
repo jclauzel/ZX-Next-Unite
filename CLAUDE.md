@@ -177,8 +177,16 @@ Create a standalone executable manually with PyInstaller:
 
 ```
 pip install pyinstaller
-pyinstaller --clean --onefile --windowed --noupx --icon zx-next-unite.ico zx-next-unite.py
+python extra/licences/gather_licences.py THIRD-PARTY-LICENSES.txt
+pyinstaller --clean --onefile --windowed --noupx --icon zx-next-unite.ico --add-data THIRD-PARTY-LICENSES.txt:. zx-next-unite.py
 ```
+
+The first command writes the licences of everything the executable will hold
+(the PySide6 and pygame-ce wheels do not carry their LGPL texts: see
+`extra/licences/README.md`); never publish a build without that file in it. The
+Help tab's **Licences** button shows it, and release.yml also attaches it as
+`THIRD-PARTY-LICENSES-<platform>.txt`. A new dependency: add it to `ROOTS` in
+`gather_licences.py` (`tests/test_licences.py` checks).
 
 `--icon zx-next-unite.ico` (Windows) is the icon Explorer, the taskbar and a pinned
 shortcut show for the exe; regenerate it from `zx-next-unite.png` with
@@ -202,7 +210,7 @@ in by a bare `import itch_dl`, and the in-process installer in `zxnu_itchio.py`
 imports `itch_dl.config` / `handlers` / `downloader` / `keys` / `api`):
 
 ```
-pyinstaller --clean --onefile --windowed --noupx --icon zx-next-unite.ico --collect-all itch_dl --collect-all bs4 zx-next-unite.py
+pyinstaller --clean --onefile --windowed --noupx --icon zx-next-unite.ico --collect-all itch_dl --collect-all bs4 --add-data THIRD-PARTY-LICENSES.txt:. zx-next-unite.py
 ```
 
 Note: in a frozen build `sys.executable` is the GUI exe, not a Python

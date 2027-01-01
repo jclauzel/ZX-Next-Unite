@@ -50,13 +50,12 @@
     * Start zx-next-unite.py
         python zx-next-unite.py
 
-    * Windows executables can be created using pyinstaller and upx https://upx.github.io/ & https://github.com/upx/upx/: 
+    * Windows executables can be created using pyinstaller (the release's own commands: .github/workflows/release.yml):
     To update embedded images use: pyside6-rcc rc_backgrounds.qrc -o rc_backgrounds.py
 
     pip install pyinstaller
-    pyinstaller --onefile --windowed --upx-dir C:\\upx --collect-all itch_dl --collect-all bs4 zx-next-unite.py
-    pyinstaller --onefile --windowed --upx-dir C:\\upx zx-next-unite.py
-    pyinstaller --onefile --windowed --noupx zx-next-unite.py
+    python extra/licences/gather_licences.py THIRD-PARTY-LICENSES.txt
+    pyinstaller --onefile --windowed --noupx --collect-all itch_dl --collect-all bs4 --add-data THIRD-PARTY-LICENSES.txt:. zx-next-unite.py
 """
 
 # Standard library imports
@@ -353,6 +352,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -4355,13 +4355,47 @@ class MainWindow(QMainWindow):
             "an animated starfield with green Consolas text.\n"
             "Requires the optional 'pygame-ce' package.")
 
+        # The licences of everything in a release (THIRD-PARTY-LICENSES.txt,
+        # made by extra/licences/gather_licences.py, packed by release.yml).
+        # A source install has no such file: its libraries came by pip, with
+        # their own, and the notices are shown instead.
+        self.help_licences_button = QPushButton("📄 Licences")
+        self.help_licences_button.setToolTip(
+            "Show the licences of ZX Next Unite and of the software in it")
+
+        def _show_licences():
+            here = os.path.dirname(os.path.abspath(__file__))
+            text = THIRD_PARTY_NOTICES_URL
+            for name in ("THIRD-PARTY-LICENSES.txt", "THIRD-PARTY-NOTICES.md"):
+                try:
+                    with open(os.path.join(here, name), encoding="utf-8") as f:
+                        text = f.read()
+                    break
+                except OSError:
+                    continue
+            dialog = QDialog(self)
+            dialog.setAttribute(Qt.WA_DeleteOnClose)
+            dialog.setWindowTitle(ui_tr_now("📄 Licences"))
+            dialog.resize(820, 560)
+            view = QPlainTextEdit(text, dialog)
+            view.setReadOnly(True)
+            view.setLineWrapMode(QPlainTextEdit.NoWrap)
+            view.setFont(QFont("Consolas" if os.name == "nt" else "Monospace", 9))
+            QVBoxLayout(dialog).addWidget(view)
+            self._licences_dialog = dialog      # tests look at it
+            dialog.open()
+        self.help_licences_button.clicked.connect(_show_licences)
+
         self.help_log_stack = QStackedWidget(self)
         self.help_log_stack.addWidget(self.listWidgetHelp)   # page 0 = classic list
 
         grid_tab_Help = QVBoxLayout(zxnextunite_Help_tab)
         grid_tab_Help.setContentsMargins(0, 0, 0, 0)
         grid_tab_Help.setSpacing(2)
-        grid_tab_Help.addWidget(self.help_pygame_button)
+        help_buttons = QHBoxLayout()
+        help_buttons.addWidget(self.help_pygame_button, 1)
+        help_buttons.addWidget(self.help_licences_button)
+        grid_tab_Help.addLayout(help_buttons)
         grid_tab_Help.addWidget(self.help_log_stack)
 
         # ── Help-tab retro pygame log (extracted to zxnu_retro_ui.py). ──
