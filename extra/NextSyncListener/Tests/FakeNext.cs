@@ -192,7 +192,7 @@ namespace NextSync.Listener.Tests
                         ServeLs(arg, argNp);
                         break;
                     case 'G':
-                        ServeGet(arg);
+                        if (!ServeGet(arg)) return;
                         break;
                     case 'P':
                         {
@@ -331,7 +331,8 @@ namespace NextSync.Listener.Tests
             return pl.ToArray();
         }
 
-        private void ServeGet(string arg)
+        /// <summary>False when it hung up: the loop must not touch the socket again.</summary>
+        private bool ServeGet(string arg)
         {
             // A directory get streams every file with its FULL Next path, exactly
             // as the dot's send_dir does.
@@ -342,7 +343,7 @@ namespace NextSync.Listener.Tests
                 Push("FOSP", 0);
                 Push("B", 1);
                 GetOsp.Add(arg);
-                return;
+                return true;
             }
             if (arg.TrimEnd('/').EndsWith("/lev"))
             {
@@ -359,7 +360,7 @@ namespace NextSync.Listener.Tests
                     Push("E", pkt++);
                 }
                 Push("B", pkt);
-                return;
+                return true;
             }
             string name = arg.TrimEnd('/');
             int slash = name.LastIndexOf('/');
@@ -371,22 +372,23 @@ namespace NextSync.Listener.Tests
             {
                 // The stream ends with the file still open: no 'E'.
                 Push("B", 2);
-                return;
+                return true;
             }
             if (name == "brk.bin")
             {
                 // ZX Next Remote 1.14.0: its user aborted - no 'E', 'B'+BRK.
                 Push("BBRK", 2);
-                return;
+                return true;
             }
             if (name == "drop.bin")
             {
                 // The link dies under the file.
                 sock.Close();
-                return;
+                return false;
             }
             Push("E", 2);
             Push("B", 3);
+            return true;
         }
 
         private static byte[] NewFileBlock(string name, int length)
