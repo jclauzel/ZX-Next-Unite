@@ -928,11 +928,17 @@ def rescan_local_dir(source_model, path, also=()):
     growing).
 
     Only the root itself is read, not the folders under it: *also* names the
-    ones to read too (expanded_dirs)."""
+    ones to read too (expanded_dirs).
+
+    Qt does not see a new size under an unchanged mtime; the panes' own model
+    does, when asked (ColoredFileSystemModel.recheck_sizes, 9.8.5)."""
     here = QDir.cleanPath(path or "") or QDir.rootPath()
     away = QDir.rootPath()
     if QDir(here) == QDir(away):
         away = QDir.homePath()
+    recheck = getattr(source_model, "recheck_sizes", None)
+    if recheck is not None:
+        recheck((*also, here))
     for folder in (*also, here):
         source_model.setRootPath(folder)
         source_model.setRootPath(away)
