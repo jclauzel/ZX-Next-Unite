@@ -359,9 +359,21 @@ try:
     # As both local panes are built: the model rooted at the idle root, only
     # the VIEW on the folder. The first Refresh used to read nothing there,
     # and a file listed while it was still empty stayed at 0 bytes (until 9.8.1).
+    # Each file is filled UNDER THE SAME MTIME, which Qt takes for unchanged:
+    # until 9.8.5 it stayed at 0 then, and this failed now and then on the
+    # Linux runners, whose clock moves every few ms.
+    from zxnu_remote_explorer import (ColoredFileSystemModel,
+                                      _default_item_colors)
+
+    def fill(f):
+        then = os.stat(f.name).st_mtime_ns
+        f.write(b"x" * 6912)
+        f.close()
+        os.utime(f.name, ns=(then, then))
+
     grown = os.path.join(HERE, "grown.bin")
     for start in (local_model_idle_root(), "/"):
-        m2 = QFileSystemModel()
+        m2 = ColoredFileSystemModel(_default_item_colors())
         m2.setRootPath(start)
         p2 = DotDotFirstProxyModel(recursiveFilteringEnabled=True,
                                    filterRole=QFileSystemModel.FileNameRole)
@@ -380,11 +392,21 @@ try:
                 time.sleep(0.01)
             return False
 
+        def listed_empty(path):
+            """Qt has read the empty file (an index alone also says size 0)."""
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                QCoreApplication.processEvents()
+                if m2.lastModified(m2.index(path)).isValid():
+                    return True
+                time.sleep(0.01)
+            return False
+
         root_tree_at(v2, p2, m2, HERE_FWD)
         with open(grown, "wb") as f:
             check(f"model rooted at {start}: a file is listed while empty",
-                  size_is(0, 10))
-            f.write(b"x" * 6912)
+                  size_is(0, 10) and listed_empty(grown))
+            fill(f)
         rescan_local_dir(m2, HERE_FWD)
         check("...and ONE rescan gives its real size", size_is(6912, 10),
               str(m2.size(m2.index(grown))))
@@ -400,14 +422,24 @@ try:
                 QCoreApplication.processEvents()
                 time.sleep(0.01)
             check("a file in an expanded subfolder is listed while empty",
-                  size_is(0, 10))
-            f.write(b"x" * 6912)
+                  size_is(0, 10) and listed_empty(grown))
+            fill(f)
         check("...the folder is named by expanded_dirs, and only it",
               expanded_dirs(v2, p2, m2) == [HERE_FWD + "/sub"],
               str(expanded_dirs(v2, p2, m2)))
         rescan_local_dir(m2, HERE_FWD, expanded_dirs(v2, p2, m2))
         check("...and one rescan gives that file its real size too",
               size_is(6912, 10), str(m2.size(m2.index(grown))))
+        check("...which the pane shows",
+              m2.data(m2.index(grown).siblingAtColumn(1)) not in ("", "0 B"),
+              m2.data(m2.index(grown).siblingAtColumn(1)))
+        # A later change that Qt does see is Qt's to tell again.
+        with open(grown, "ab") as f:
+            f.write(b"y" * 88)
+        os.utime(grown, (1_700_000_000, 1_700_000_000))
+        rescan_local_dir(m2, HERE_FWD, [HERE_FWD + "/sub"])
+        check("...until the file changes again", size_is(7000, 10),
+              str(m2.size(m2.index(grown))))
         check("...with the folder still expanded, the root unmoved",
               v2.isExpanded(p2.mapFromSource(m2.index(HERE_FWD + "/sub")))
               and m2.rootPath() == HERE_FWD, m2.rootPath())

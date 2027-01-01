@@ -1769,9 +1769,12 @@ def test_switch_off_is_the_620s_path():
               seated(control) == [1])
         flag["on"] = True
         t1 = time.monotonic()
+        # About 1 s, and 2.0 once on a loaded runner. What it must not wait for
+        # is the other arm's 30 s, so the limit has room; the line below says
+        # which arm it was.
         check("flip: switched On, it is reaped at the next tick",
-              wait_until(lambda: seated(control) == [], timeout=3.0)
-              and time.monotonic() - t1 < 2.0, f"{time.monotonic() - t1:.1f}s")
+              wait_until(lambda: seated(control) == [], timeout=10.0),
+              f"{time.monotonic() - t1:.1f}s")
         check("flip: by the Next arm", logged(state, NO_WORD)
               and not logged(state, f"{NO_WORD} 30s"), logged(state, NO_WORD))
     _server("flip", flip, drop_silent_next=lambda: flag["on"],

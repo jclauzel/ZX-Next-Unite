@@ -313,6 +313,58 @@ class ColoredFileSystemModel(QFileSystemModel):
     def __init__(self, colours, parent=None):
         super().__init__(parent)
         self._colours = colours
+        self._recheck = set()       # folders whose sizes the next listing checks
+        self._sizes = {}            # path -> (mtime in ms, size) where Qt is wrong
+        self.directoryLoaded.connect(self._check_sizes)
+
+    # ---- the sizes Qt misses (9.8.5) --------------------------------------
+    # Re-reading a folder, Qt takes a file for unchanged when its name, type,
+    # permissions and mtime are (QExtendedInformation::operator==): its SIZE is
+    # not compared. A file listed while empty and filled within one step of the
+    # disk's clock - 2 s on FAT, some ms on older Linux kernels - stayed at
+    # "0 B" through every Refresh. So a Refresh (zxnu_workers.rescan_local_dir)
+    # has the folder's sizes read here once Qt has listed it, and size()
+    # answers with those that differ, for as long as the mtime is that one.
+    def recheck_sizes(self, folders):
+        """Check the sizes in *folders* when Qt has next listed each."""
+        self._recheck.update(QDir.cleanPath(f) for f in folders)
+
+    def _check_sizes(self, folder):
+        folder = QDir.cleanPath(folder)
+        if folder not in self._recheck:
+            return
+        self._recheck.discard(folder)
+        prefix = folder.rstrip("/") + "/"
+        self._sizes = {p: v for p, v in self._sizes.items()
+                       if p[:p.rfind("/") + 1] != prefix}
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    try:
+                        if not entry.is_file():
+                            continue
+                        st = entry.stat()
+                    except OSError:
+                        continue
+                    index = self.index(prefix + entry.name)
+                    ms = st.st_mtime_ns // 1_000_000
+                    if (index.isValid() and self._mtime_ms(index) == ms
+                            and QFileSystemModel.size(self, index) != st.st_size):
+                        self._sizes[prefix + entry.name] = (ms, st.st_size)
+                        cell = index.siblingAtColumn(1)
+                        self.dataChanged.emit(cell, cell)
+        except OSError:
+            pass                    # gone or unreadable: Qt's own answer stands
+
+    def _mtime_ms(self, index):
+        return self.lastModified(index).toMSecsSinceEpoch()
+
+    def size(self, index):
+        if self._sizes:
+            ms, size = self._sizes.get(self.filePath(index), (None, 0))
+            if ms is not None and ms == self._mtime_ms(index):
+                return size
+        return QFileSystemModel.size(self, index)
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         if (role == Qt.ItemDataRole.DisplayRole and index.isValid()
