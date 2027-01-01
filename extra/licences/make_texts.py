@@ -39,6 +39,10 @@ PYGAME_LIBS = ("sdl2", "sdl2_image", "sdl2_mixer", "sdl_gfx", "freetype", "jpeg"
 PYGAME_MORE = {"SDL2_ttf": "https://raw.githubusercontent.com/libsdl-org/SDL_ttf/SDL2/LICENSE.txt",
                "HarfBuzz (in SDL2_ttf)": "https://raw.githubusercontent.com/harfbuzz/harfbuzz/main/COPYING",
                "libxmp": "https://raw.githubusercontent.com/libxmp/libxmp/master/docs/COPYING",
+               "libsndfile (its LGPL 2.1 is pygame-ce's own, above)": "https://raw.githubusercontent.com/libsndfile/libsndfile/master/AUTHORS",
+               "Brotli": "https://raw.githubusercontent.com/google/brotli/master/LICENSE",
+               "zlib-ng": "https://raw.githubusercontent.com/zlib-ng/zlib-ng/develop/LICENSE.md",
+               "ncurses": "https://raw.githubusercontent.com/mirror/ncurses/master/COPYING",
                "WavPack": "https://raw.githubusercontent.com/dbry/WavPack/master/COPYING"}
 PDFIUM = "https://pdfium.googlesource.com/pdfium/+/refs/heads/main/LICENSE?format=TEXT"
 MESA = """Mesa 3D Graphics Library (opengl32sw.dll, the software OpenGL beside Qt on Windows)

@@ -156,17 +156,19 @@ jobs:
       - name: Gather the licences of the system's libraries (Linux)
         if: matrix.platform == 'linux'
         run: |
-          pyinstaller --clean --onefile --windowed --noupx --collect-all itch_dl --collect-all bs4 zx-next-unite.py
+          pyinstaller --clean --onefile --windowed --noupx --exclude-module readline --collect-all itch_dl --collect-all bs4 zx-next-unite.py
           python extra/licences/gather_licences.py THIRD-PARTY-LICENSES.txt --toc build/zx-next-unite/Analysis-00.toc
       - name: Build with PyInstaller
         # Same command as the CLAUDE.md packaging notes: itch_dl/bs4 must be
         # collected wholesale because the in-process installer imports their
         # submodules lazily.
+        # --exclude-module readline: on Linux it brings GNU readline (GPL v3)
+        # for Python's interactive prompt, which a windowed app has no use for.
         # --icon on Windows only: it is what Explorer, the taskbar and a
         # pinned shortcut show for the .exe (regenerate the .ico from
         # zx-next-unite.png with extra/make_app_icon.py). Linux executables
         # carry no icon; macOS would need an .icns.
-        run: pyinstaller --clean --onefile --windowed --noupx --collect-all itch_dl --collect-all bs4 --add-data THIRD-PARTY-LICENSES.txt:. ${{ matrix.platform == 'windows' && '--icon zx-next-unite.ico' || '' }} zx-next-unite.py
+        run: pyinstaller --clean --onefile --windowed --noupx --exclude-module readline --collect-all itch_dl --collect-all bs4 --add-data THIRD-PARTY-LICENSES.txt:. ${{ matrix.platform == 'windows' && '--icon zx-next-unite.ico' || '' }} zx-next-unite.py
       - name: Package (Windows)
         if: matrix.platform == 'windows'
         shell: bash

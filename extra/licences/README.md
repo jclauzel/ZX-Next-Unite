@@ -27,4 +27,6 @@ holds no licence file at all.
 On Linux PyInstaller also takes libraries of the build machine's own system.
 `release.yml` builds twice there: the first build tells which ones
 (`--toc build/zx-next-unite/Analysis-00.toc`), and the copyright files of
-their Debian packages are added.
+their Debian packages are added. GNU readline must stay out (GPL v3, for an
+interactive prompt the app does not have): `--exclude-module readline`, and the
+script stops the build if it finds it.

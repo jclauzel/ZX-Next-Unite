@@ -36,6 +36,7 @@ ROOTS = ("PySide6", "pygame-ce", "itch-dl", "Send2Trash", "flask", "setuptools",
 QT = ("LGPL-3.0.txt", "GPL-3.0.txt")
 OURS = {"pyside6": (), "pyside6-essentials": (), "pyside6-addons": (), "shiboken6": (), "pygame-ce": ()}      # their part is Qt's, pygame's
 NOT_A_LICENCE = ("LicenseRef-Qt-Commercial.txt",)          # the other licence Qt is sold under: not the one used here
+GPL_ONLY = ("libreadline", "libgdbm")                      # Python modules bring them; the app needs neither: --exclude-module
 SYSTEM = ("/usr/lib/", "/lib/", "/usr/lib64/", "/lib64/")
 
 
@@ -121,18 +122,38 @@ def from_system(toc):
                 break
         else:
             lost.append(path)
-    out, seen = [], {}
+    out, seen, common = [], {}, set()
+    lost.extend("%s (GPL: leave it out of the build)" % pack for pack in owners if pack.startswith(GPL_ONLY))
     for pack, libs in sorted(owners.items()):
         path = "/usr/share/doc/%s/copyright" % pack
         if not os.path.isfile(path):
             lost.extend(libs)
             continue
         text = read(path)
+        for name in re.findall(r"/usr/share/common-licenses/([A-Za-z0-9.-]+)", text):
+            name = name.rstrip(".")                         # (the end of a sentence; and some write GPL-2.0 for GPL-2)
+            for p in (os.path.join("/usr/share/common-licenses", n) for n in (name, re.sub(r"\.0$", "", name))):
+                if os.path.isfile(p):
+                    common.add(os.path.realpath(p))
+                    break
+            else:
+                lost.append("%s (named by %s)" % (name, pack))
         if text in seen:
             text = "(the same text as %s's)\n" % seen[text]
         else:
             seen[text] = pack
         out.append("%s\n%s (of the system this was built on: %s)\n%s\n\n%s" % (RULE, pack, ", ".join(sorted(libs)), RULE, text))
+    if out:
+        out.insert(0, """%s
+The libraries of the system this was built on
+%s
+
+They are not modified. Their source code is the distribution's own: "apt-get source <name>" on the same system (Ubuntu
+22.04 for the releases), or https://packages.ubuntu.com/. The licences they name as /usr/share/common-licenses/... are
+after them.
+""" % (RULE, RULE))
+    for path in sorted(common):
+        out.append("%s\n%s\n%s\n\n%s" % (RULE, path, RULE, read(path)))
     return out, lost
 
 
